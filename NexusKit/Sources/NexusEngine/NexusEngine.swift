@@ -619,8 +619,8 @@ public actor NexusEngine {
                 return .done(message: try await addWordPressWorkspaceLines(host: host, lines: lines))
             case .backgroundPreset(let host):
                 return .backgroundPreset(try await backgroundPreset(host: host))
-            case .retryWorkspace(let host, let name):
-                return .done(message: try await retryWorkspace(host: host, name: name))
+            case .retryWorkspace(let host, let name, let newCommands):
+                return .done(message: try await retryWorkspace(host: host, name: name, newCommands: newCommands == true))
             case .createWorktree(let folder, let branch, let databases):
                 return .done(message: try await createWorktree(folder: folder, branch: branch, databases: databases))
             case .createWorkspace(let folder, let databases):
@@ -1316,9 +1316,33 @@ public actor NexusEngine {
         let nginxPortKeys = [ServiceCatalog.httpPortKey, ServiceCatalog.httpsPortKey]
         let service = nginxPortKeys.contains(id) ? ServiceCatalog.nginxID : Self.mailPortKeys.contains(id) ? ServiceCatalog.mailID : id
         let earlierConflict = portConflicts[service]
+        let isServer = Self.herdServerKinds.contains { id.hasPrefix("\($0)-") }
+        let statePort = await stateStore.current().ports[id]
+        let oldPort = isServer ? publishedServices?.services.first { $0.id == id }?.ports.first ?? statePort : nil
         let message = try await applyPort(id, port, of: service)
         clearConflict(of: service, ifStill: earlierConflict)
-        return message
+
+        guard let oldPort, oldPort != port else {
+            return message
+        }
+
+        let hosts = Self.sitesNaming(port: oldPort, in: resolvedSites(await stateStore.current()).map(\.site))
+        return hosts.isEmpty ? message : "\(message)\n\(Self.oldPortText(hosts: hosts, port: oldPort))"
+    }
+
+    // nexus port changes no .env (A11 of group 12). So the message names each Laravel site whose
+    // .env still names the old port of a database or Redis server, with the command that changes it.
+    static func sitesNaming(port: Int, in sites: [Site]) -> [String] {
+        sites.filter { $0.kind == .php && PHPProject.type(of: $0) == .laravel }.compactMap { site in
+            let env = EnvFile.values(of: URL(filePath: ProjectFolder.projectFolder(of: site), directoryHint: .isDirectory).appending(path: ".env"))
+            let ports = [env["DB_PORT"], env["REDIS_PORT"]].compactMap { $0.flatMap(Int.init) }
+            return ports.contains(port) ? site.host : nil
+        }
+    }
+
+    static func oldPortText(hosts: [String], port: Int) -> String {
+        let command = hosts.count == 1 ? "nexus site use-nexus \(hosts[0])" : "nexus site use-nexus <host>"
+        return "The .env of \(EnglishList.joined(hosts)) still \(hosts.count == 1 ? "names" : "name") port \(port). Change it with: \(command)"
     }
 
     // The conflict goes only after a change that worked. A failed change keeps it, so the app still

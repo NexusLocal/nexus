@@ -15,7 +15,7 @@ extension NexusRequest {
         case .setSiteLines(let host, _): "setSiteLines \(host)"
         case .restartApp(let host, let workspace): "restartApp \(host)\(workspace.map { " \($0)" } ?? "")"
         case .setAccount(let instance, _): "setAccount \(instance)"
-        case .retryWorkspace(let host, let name): "retryWorkspace \(host) \(name)"
+        case .retryWorkspace(let host, let name, let newCommands): "retryWorkspace \(host) \(name)\(newCommands == true ? " new commands" : "")"
         case .removeWorkspace(let host, let name, _): "removeWorkspace \(host) \(name)"
         case .removeWorkspaces(let host, let names): "removeWorkspaces \(host) \(names.joined(separator: " "))"
         case .stopWorkspace(let host, let name): "stopWorkspace \(host) \(name)"
@@ -45,7 +45,7 @@ extension NexusRequest {
     // they give nil.
     public var namedWorkspace: (host: String, name: String)? {
         switch self {
-        case .databaseConnections(let host, let name?), .restartApp(let host, let name?), .retryWorkspace(let host, let name), .startWorkspace(let host, let name, _), .setKeepAwake(let host, let name, _):
+        case .databaseConnections(let host, let name?), .restartApp(let host, let name?), .retryWorkspace(let host, let name, _), .startWorkspace(let host, let name, _), .setKeepAwake(let host, let name, _):
             (host, name)
         case .serverDatabases(let target), .createDatabase(let target, _):
             Self.workspace(of: target)

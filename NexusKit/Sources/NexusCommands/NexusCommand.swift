@@ -527,7 +527,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "workspace",
         abstract: "Makes, shows, stops, starts and removes the workspaces of the sites.",
-        subcommands: [List.self, Create.self, Wait.self, Info.self, Stop.self, Start.self, Remove.self, Env.self, Retry.self],
+        subcommands: [List.self, Create.self, Wait.self, Info.self, Stop.self, Start.self, Remove.self, Env.self, Retry.self, Settings.self],
         defaultSubcommand: List.self
     )
 
@@ -698,23 +698,102 @@ struct WorkspaceCommand: AsyncParsableCommand {
         }
     }
 
+    // A retry keeps the commands that ran (decision 9 of group 12). The host and the name stay
+    // possible as two arguments, as before.
     struct Retry: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Sets up a workspace again, for example after you fix the reason why it is not isolated.")
+        static let configuration = CommandConfiguration(
+            abstract: "Sets up a workspace again, for example after you fix the reason why it is not isolated.",
+            discussion: "A retry does not run a command of the site again that ended well in this workspace, because a command such as a change of a domain cannot always run two times. It also does not run a command that the site got after the setup. --new-commands runs each command that did not run in this workspace yet, for example one from nexus site edit --workspace-command. Give the host and the name, only the name, or nothing for the workspace of the current folder."
+        )
 
-        @Argument(help: "The host of the site.") var host: String
-        @Argument(help: "The name of the workspace.") var name: String
+        @Argument(help: "The host of the site and the name of the workspace, or only the name. The default is the workspace of the current folder.") var names: [String] = []
+        @Option(help: "The host of the site, when more sites have this name.") var site: String?
+        @Flag(help: "Also runs each command of the site that did not run in this workspace yet.") var newCommands = false
+
+        func validate() throws {
+            if names.count > 2 {
+                throw ValidationError("Give at most the host of the site and the name of the workspace.")
+            }
+        }
 
         func run() async throws {
-            try finish(try await send(.retryWorkspace(host: host, name: name)))
+            guard names.count < 2 else {
+                try finish(try await send(.retryWorkspace(host: names[0], name: names[1], newCommands: newCommands ? true : nil)))
+                return
+            }
+
+            let target = try await WorkspaceCommand.target(name: names.first, site: site)
+            try finish(try await send(.retryWorkspace(host: target.site.hosts.first ?? "", name: target.workspace.name, newCommands: newCommands ? true : nil)))
+        }
+    }
+
+    // The settings of Settings > Workspaces (decision 16 of group 12). nexusd checks the values.
+    struct Settings: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Shows or changes the settings of the workspaces, for example: nexus workspace settings --dumps off")
+
+        @Option(help: "on or off. With on, Nexus writes a dump of each database to the trash before it removes a workspace.") var dumps: OnOff?
+        @Option(name: .customLong("dump-days"), help: "The number of days that the trash keeps a dump.") var dumpDays: Int?
+        @Option(name: .customLong("composer-install"), help: "on or off. With on, a setup runs composer install when composer.lock changed.") var composerInstall: OnOff?
+        @Option(name: .customLong("npm-install"), help: "on or off. With on, a setup runs npm ci when the lock file changed.") var npmInstall: OnOff?
+        @Option(help: "copy or empty. What a new workspace of a site on Default gets.") var databases: WorkspaceDatabaseKind?
+        @Option(name: .customLong("worktree-place"), help: "in_project, beside_project or folder. Where nexus workspace create <branch> puts a new worktree.") var worktreePlace: WorktreePlace?
+        @Option(name: .customLong("worktree-folder"), help: "The folder for new worktrees with --worktree-place folder.") var worktreeFolder: String?
+        @Option(name: .customLong("old-after"), help: "The number of days without activity after which a workspace is old.") var oldAfter: Int?
+        @Option(name: .customLong("stop-idle-after"), help: "15, 30, 60, 120, 240 or 1440 minutes, or never. A running workspace without activity stops after this time.") var stopIdleAfter: WorkspaceIdleTime?
+
+        func run() async throws {
+            let response = try await send(.workspaceSettings)
+
+            guard case .workspaceSettings(var settings) = response else {
+                try finish(response)
+                return
+            }
+
+            let changes: [Any?] = [dumps, dumpDays, composerInstall, npmInstall, databases, worktreePlace, worktreeFolder, oldAfter, stopIdleAfter]
+
+            guard changes.contains(where: { $0 != nil }) else {
+                Self.lines(of: settings).forEach { print($0) }
+                return
+            }
+
+            settings.dumpsBeforeRemoval = dumps.map { $0 == .on } ?? settings.dumpsBeforeRemoval
+            settings.dumpDays = dumpDays ?? settings.dumpDays
+            settings.runsComposerInstall = composerInstall.map { $0 == .on } ?? settings.runsComposerInstall
+            settings.runsNpmInstall = npmInstall.map { $0 == .on } ?? settings.runsNpmInstall
+            settings.newWorkspaceDatabases = databases ?? settings.newWorkspaceDatabases
+            settings.worktreePlace = worktreePlace ?? settings.worktreePlace
+            settings.worktreeFolder = worktreeFolder.map(absolutePath) ?? settings.worktreeFolder
+            settings.oldAfterDays = oldAfter ?? settings.oldAfterDays
+            settings.stopIdleAfter = stopIdleAfter ?? settings.stopIdleAfter
+            try finish(try await send(.setWorkspaceSettings(settings)))
+        }
+
+        static func lines(of settings: WorkspaceSettings) -> [String] {
+            let onOff = { (value: Bool) in value ? "on" : "off" }
+            let place = settings.worktreePlace == .folder ? "\(settings.worktreePlace.rawValue) (\(settings.worktreeFolder ?? "no folder yet"))" : settings.worktreePlace.rawValue
+            let rows = [
+                ("Dumps before removal", onOff(settings.dumpsBeforeRemoval)),
+                ("Dump days", Count.text(settings.dumpDays, "day")),
+                ("Composer install", onOff(settings.runsComposerInstall)),
+                ("npm install", onOff(settings.runsNpmInstall)),
+                ("New databases", settings.newWorkspaceDatabases.rawValue),
+                ("Worktree place", place),
+                ("Old after", Count.text(settings.oldAfterDays, "day")),
+                ("Stop when idle", settings.stopIdleAfter.title),
+            ]
+            let width = rows.map(\.0.count).max() ?? 0
+
+            return rows.map { "\($0.0.padding(to: width))  \($0.1)" }
         }
     }
 
     struct Env: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Shows which keys Nexus changes in the .env of each workspace of a site.")
 
-        @Argument(help: "The host of the site.") var host: String
+        @Argument(help: "The host of the site. The default is the site of the current folder.") var host: String?
 
         func run() async throws {
+            let host = try await siteHost(self.host, example: "nexus workspace env shop.test")
             let response = try await send(.workspaceEnv(host: host))
 
             guard case .workspaceEnv(let keys) = response else {
@@ -833,6 +912,24 @@ extension WorkspaceDatabaseKind: ExpressibleByArgument {}
 
 extension WorkspaceDatabaseChoice: ExpressibleByArgument {}
 
+extension WorktreePlace: ExpressibleByArgument {}
+
+// A number of minutes, or never.
+extension WorkspaceIdleTime: ExpressibleByArgument {
+    public init?(argument: String) {
+        guard argument != "never" else {
+            self = .never
+            return
+        }
+
+        guard let minutes = Int(argument), minutes > 0, let time = WorkspaceIdleTime(rawValue: minutes) else {
+            return nil
+        }
+
+        self = time
+    }
+}
+
 extension WorkspaceEnvKey: ExpressibleByArgument {
     public init?(argument: String) {
         guard let equals = argument.firstIndex(of: "="), equals != argument.startIndex else {
@@ -847,7 +944,7 @@ struct SiteCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "site",
         abstract: "Adds, lists, changes and removes sites.",
-        subcommands: [List.self, Info.self, Add.self, Edit.self, Lines.self, Remove.self, Defaults.self, Probe.self, Mail.self, WordPress.self],
+        subcommands: [List.self, Info.self, Add.self, Edit.self, Lines.self, Remove.self, Defaults.self, Probe.self, Mail.self, WordPress.self, UseNexus.self],
         defaultSubcommand: List.self
     )
 
@@ -855,7 +952,7 @@ struct SiteCommand: AsyncParsableCommand {
     struct WordPress: AsyncParsableCommand {
         static let configuration = CommandConfiguration(commandName: "wordpress", abstract: "Shows the WordPress version, the database and the site URL of a WordPress site, for example: nexus site wordpress blog.test")
 
-        @Argument(help: "The host of the site, for example blog.test.") var host: String
+        @Argument(help: "The host of the site, for example blog.test. The default is the site of the current folder.") var host: String?
         @Flag(help: "Without a wp-config.php: makes a database on MySQL 8.4 and writes wp-config.php.") var setUp = false
         @Flag(help: "Makes the database that wp-config.php names, empty, when it does not exist.") var createDatabase = false
         @Flag(name: .customLong("set-db-host"), help: "Sets DB_HOST to the port of the Nexus instance. The old line stays as a comment line.") var setDBHost = false
@@ -871,6 +968,8 @@ struct SiteCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
+            let host = try await siteHost(self.host, example: "nexus site wordpress blog.test")
+
             if createDatabase {
                 try finish(try await send(.createWordPressDatabase(host: host)))
                 return
@@ -1010,12 +1109,69 @@ struct SiteCommand: AsyncParsableCommand {
         }
     }
 
+    // "Use Nexus…" of the Site screen from the command line (decision 7 of group 12). nexusd checks
+    // the changes again, so a .env that changed since the list gives an error and no change.
+    struct UseNexus: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "use-nexus",
+            abstract: "Changes the .env of the main checkout of a Laravel site so that it uses Nexus: APP_URL, each database connection and Redis.",
+            discussion: "Nexus first lists the keys that change and asks. The old values stay as comment lines. The default connection gets the server of --server, else the first choice of Nexus. Each other connection gets the first choice. Nexus makes a database that does not exist on its server. --copy also copies the data of the default connection from the old server."
+        )
+
+        @Argument(help: "The host of the site. The default is the site of the current folder.") var host: String?
+        @Option(help: "The server of Nexus for the default connection, for example mysql-8.4.") var server: String?
+        @Flag(help: "Copies the data of the default connection from the old server first.") var copy = false
+        @Flag(help: "Changes the .env without a question.") var yes = false
+
+        func run() async throws {
+            let host = try await siteHost(self.host, example: "nexus site use-nexus shop.test")
+            let response = try await send(.useNexusInfo(host: host))
+
+            guard case .useNexusInfo(let found) = response else {
+                try finish(response)
+                return
+            }
+
+            guard let info = found else {
+                print("The .env of \(host) uses Nexus already. Nothing changed.")
+                return
+            }
+
+            let choice = server.map { name in info.database?.choices.first { $0.instance == name } } ?? info.database?.choices.first
+
+            if let server, choice == nil {
+                FileHandle.standardError.write(Data("\(server) is no choice for the default connection. The choices are: \((info.database?.choices.map(\.instance) ?? []).joined(separator: ", ")).\n".utf8))
+                throw ExitCode.failure
+            }
+
+            if copy, choice?.canCopy != true {
+                FileHandle.standardError.write(Data("Nexus cannot copy the data of the default connection: the old server does not answer, or \(choice?.name ?? "the server") has that database already.\n".utf8))
+                throw ExitCode.failure
+            }
+
+            let changes = info.changes(choosing: choice?.instance)
+            print("Nexus changes these keys in the .env of \(host):")
+            changes.forEach { print("  \($0.key): \($0.oldValue ?? "no line") -> \($0.newValue ?? "removed")") }
+
+            if !yes {
+                print("Type yes to change the .env: ", terminator: "")
+
+                guard readLine()?.lowercased() == "yes" else {
+                    print("Nothing changed.")
+                    return
+                }
+            }
+
+            try finish(try await send(.useNexus(UseNexusRequest(host: host, instance: choice?.instance, copy: copy, changes: changes))))
+        }
+    }
+
     // Where the main checkout sends its mail (Phase 3, 3c). Nexus changes its .env only with
     // --send-to-nexus or --restore (D44).
     struct Mail: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Shows where a site sends its mail. --send-to-nexus sends the mail of a Laravel site to the mail service of Nexus. --restore puts the old mail settings back. --turn-off-plugins turns off the mail plugins of a WordPress site.")
 
-        @Argument(help: "The host of the site, for example shop.test.") var host: String
+        @Argument(help: "The host of the site, for example shop.test. The default is the site of the current folder.") var host: String?
         @Flag(help: "Changes the mail keys in the .env of the main checkout. The old values stay there as comment lines.") var sendToNexus = false
         @Flag(help: "Puts back the old mail settings from the comment lines of Nexus in the .env.") var restore = false
         @Flag(help: "Turns off the plugins of a WordPress site that send the mail themselves. The live site does not change.") var turnOffPlugins = false
@@ -1027,6 +1183,8 @@ struct SiteCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
+            let host = try await siteHost(self.host, example: "nexus site mail shop.test")
+
             if sendToNexus {
                 try finish(try await send(.sendMailToNexus(host: host)))
                 return
@@ -1236,7 +1394,7 @@ struct SiteCommand: AsyncParsableCommand {
     struct Edit: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Changes the kind, the PHP version, the Node version, the web server, the document root or the aliases of a site.")
 
-        @Argument(help: "The host of the site.") var host: String
+        @Argument(help: "The host of the site. The default is the site of the current folder.") var host: String?
         @Option(help: "php, node or proxy.") var runsAs: SiteKind?
         @Option(help: "The command of a Node.js app, for example \"npm run dev\", or project for the dev or start script of package.json.") var command: String?
         @Option(help: "The server of a proxy site: a port, for example 3000, or an address, for example http://127.0.0.1:3000.") var address: String?
@@ -1248,7 +1406,7 @@ struct SiteCommand: AsyncParsableCommand {
         @Option(help: "on or off. With on, a new git worktree gets a workspace.") var workspaces: OnOff?
         @Option(name: .customLong("workspace-key"), help: "A key for the .env of each workspace, for example SCOUT_PORT={port:scout}. Repeat it for more keys. These replace the current keys.") var workspaceKeys: [WorkspaceEnvKey] = []
         @Flag(help: "Remove every key of the workspaces.") var noWorkspaceKeys = false
-        @Option(name: .customLong("workspace-command"), help: "A command for a new workspace, after the database clone. It can use {workspace}, {host}, {database} and {port:<name>}. {port:database} is the port of the database server of the workspace. Repeat it for more commands. These replace the current commands.") var workspaceCommands: [String] = []
+        @Option(name: .customLong("workspace-command"), help: "A command for a new workspace, after the database clone. It can use {workspace}, {host}, {database} and {port:<name>}. {port:database} is the port of the database server of the workspace. Repeat it for more commands. These replace the current commands. A workspace that exists runs a new command only after: nexus workspace retry --new-commands") var workspaceCommands: [String] = []
         @Flag(help: "Remove every command of new workspaces.") var noWorkspaceCommands = false
         @Option(name: .customLong("removal-command"), help: "A command that runs in a workspace before Nexus removes it, for example \"php artisan queue:clear\". It can use the same values as --workspace-command. Repeat it for more commands. These replace the current commands.") var removalCommands: [String] = []
         @Flag(help: "Remove every command before the removal of a workspace.") var noRemovalCommands = false
@@ -1321,6 +1479,7 @@ struct SiteCommand: AsyncParsableCommand {
                 workspaceDumpURLs: noLiveURLs ? [] : (liveURLs.isEmpty ? nil : liveURLs)
             )
 
+            let host = try await siteHost(self.host, example: "nexus site edit shop.test --php 8.5")
             try finish(try await send(.editSite(host: host, change: change)))
         }
     }
@@ -1329,10 +1488,10 @@ struct SiteCommand: AsyncParsableCommand {
     struct Lines: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Shows or replaces the custom nginx or Apache lines of a PHP site.",
-            discussion: "For example: nexus site lines shop.test \"client_max_body_size 100m;\". nginx -t or httpd -t checks the lines first. When it refuses a line, the old lines stay. Each workspace of the site gets the same lines."
+            discussion: "For example: nexus site lines shop.test \"client_max_body_size 100m;\". nginx -t or httpd -t checks the lines first. When it refuses a line, the old lines stay. Each workspace of the site gets the same lines. Without a host, nexus site lines shows the lines of the site of the current folder. New lines always need the host."
         )
 
-        @Argument(help: "The host of the site.") var host: String
+        @Argument(help: "The host of the site. The default is the site of the current folder.") var host: String?
         @Argument(help: "The new lines. They replace all custom lines. A line break in an argument starts a new line.") var lines: [String] = []
         @Flag(help: "Removes all custom lines.") var clear = false
 
@@ -1341,6 +1500,7 @@ struct SiteCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
+            let host = try await siteHost(self.host, example: "nexus site lines shop.test")
             try await showOrReplaceCustomLines(lines, clear: clear, show: .siteLines(host: host), replace: .setSiteLines(host: host, lines: lines), noLines: "\(host) has no custom lines.")
         }
     }

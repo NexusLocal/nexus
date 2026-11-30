@@ -389,6 +389,22 @@ extension NexusEngineTests {
         #expect(!FileManager.default.fileExists(atPath: worktree.appending(path: "ran.txt").path(percentEncoded: false)))
     }
 
+    @Test func aRetryWithNewCommandsRunsOnlyTheCommandsThatDidNotRunYet() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let engine = try await engineWithCommands(["echo first >> ran.txt"], root: root, shop: shop)
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await settle(engine)
+        _ = await engine.handle(.editSite(host: "shop.test", change: SiteChange(workspaceCommands: ["echo first >> ran.txt", "echo second >> ran.txt"])))
+        _ = await engine.handle(.retryWorkspace(host: "shop.test", name: "fix", newCommands: true))
+        try await settle(engine)
+
+        #expect(try String(contentsOf: worktree.appending(path: "ran.txt"), encoding: .utf8) == "first\nsecond\n")
+    }
+
     @Test func aSiteThatIsNoLaravelApplicationGetsThePortsOfItsCommands() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

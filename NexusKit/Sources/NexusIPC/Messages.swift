@@ -1446,7 +1446,9 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     case addWordPressWorkspaceLines(host: String, lines: WordPressWorkspaceLines)
     // The background processes of a site that the user did not change (D52).
     case backgroundPreset(host: String)
-    case retryWorkspace(host: String, name: String)
+    // newCommands also runs each command of the site that did not end well in this workspace yet,
+    // for example a command that the site got after the setup (decision 9 of group 12).
+    case retryWorkspace(host: String, name: String, newCommands: Bool? = nil)
     // Makes a workspace for the worktree that holds this folder (D40).
     case createWorkspace(folder: String, databases: WorkspaceDatabaseKind? = nil)
     // Makes a git worktree for a branch of the site that holds this folder, and its workspace.

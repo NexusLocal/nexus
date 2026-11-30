@@ -63,6 +63,16 @@ func openWithSystem(_ url: String) async throws {
     }
 }
 
+// The host of a site command (decision 17 of group 12). A given host stays as it is. Without a host,
+// the site of the current folder counts, also from the folder of one of its workspaces.
+func siteHost(_ host: String?, example: String) async throws -> String {
+    if let host {
+        return host
+    }
+
+    return try await siteTarget(host: nil, example: example).siteHost
+}
+
 func siteTarget(host: String?, example: String) async throws -> SiteTarget {
     let response = try await send(.sites)
 

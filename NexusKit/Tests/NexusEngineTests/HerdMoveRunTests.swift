@@ -115,6 +115,11 @@ struct HerdMoveRunTests {
         #expect(quit.isEmpty)
     }
 
+    @Test func aPortChangeNamesTheSitesWithTheOldPort() {
+        #expect(NexusEngine.oldPortText(hosts: ["shop.test"], port: 3306) == "The .env of shop.test still names port 3306. Change it with: nexus site use-nexus shop.test")
+        #expect(NexusEngine.oldPortText(hosts: ["shop.test", "blog.test"], port: 3306) == "The .env of shop.test and blog.test still name port 3306. Change it with: nexus site use-nexus <host>")
+    }
+
     @Test func herdDoesNotHoldTheWebPortsWhenNginxOfNexusUsesOtherPorts() {
         let services = [ServiceInfo(id: "nginx", name: "nginx", line: "1.30", version: "1.30.0", ports: [8080, 8443], state: .running(pid: 40, since: .now))]
 

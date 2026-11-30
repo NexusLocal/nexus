@@ -46,6 +46,7 @@ extension CommandSection {
             CommandItem(command: "nexus import herd", help: "Moves the sites, databases and PHP settings of Herd to Nexus. Herd stays as it is."),
             CommandItem(command: "nexus site edit shop.test --server apache", help: "Changes the kind, the PHP version, the Node version, the webserver, the document root, the aliases or the workspace settings. --workspace-databases empty gives new workspaces an empty database."),
             CommandItem(command: "nexus site lines shop.test \"client_max_body_size 100m;\"", help: "Replaces the custom nginx or Apache lines of a PHP site and its workspaces. Without lines, it shows them."),
+            CommandItem(command: "nexus site use-nexus shop.test", help: "Changes the .env of a Laravel site so that APP_URL, each database connection and Redis use Nexus. It lists the keys and asks first. --copy also copies the data of the default connection."),
             CommandItem(command: "nexus site remove shop.test", help: "Removes a site. The folder stays."),
             CommandItem(command: "nexus site defaults --php 8.4", help: "Changes the PHP version, the Node version or the webserver of a new site."),
             CommandItem(command: "nexus site probe .", help: "Shows which env key feeds each setting of a Laravel application."),
@@ -62,7 +63,8 @@ extension CommandSection {
             CommandItem(command: "nexus workspace stop | start", help: "Stops or starts a workspace. --keep keeps it running.", examples: ["nexus workspace stop", "nexus workspace start --keep"]),
             CommandItem(command: "nexus workspace remove", help: "Removes the workspace. By default Nexus keeps a dump."),
             CommandItem(command: "nexus workspace env shop.test", help: "Shows which keys Nexus changes in the .env of a workspace."),
-            CommandItem(command: "nexus workspace retry shop.test ticket-123", help: "Sets up a workspace again, for example after you fix why it is not isolated."),
+            CommandItem(command: "nexus workspace retry shop.test ticket-123", help: "Sets up a workspace again, for example after you fix why it is not isolated. --new-commands also runs each command that did not run there yet."),
+            CommandItem(command: "nexus workspace settings --dumps off", help: "Changes the settings of Settings > Workspaces. Without options it shows them."),
         ]),
         CommandSection(title: "Services", commands: [
             CommandItem(command: "nexus status", help: "Lists the services and their state."),

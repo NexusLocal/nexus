@@ -300,7 +300,10 @@ extension NexusEngine {
     }
 
     // The way out of Not isolated, after the user fixes the cause or after a temporary failure.
-    func retryWorkspace(host: String, name: String) async throws -> String {
+    // A retry keeps the commands that ran, because a command such as a change of a domain cannot
+    // always run two times. newCommands runs each command of the site that did not end well in this
+    // workspace yet. A command that ended well never runs again.
+    func retryWorkspace(host: String, name: String, newCommands: Bool = false) async throws -> String {
         let state = await stateStore.current()
 
         guard let site = resolvedSites(state).first(where: { $0.site.host == host })?.site else {
@@ -317,12 +320,16 @@ extension NexusEngine {
             if let index = state.worktrees[key]?.workspaces.firstIndex(where: { $0.name == name }) {
                 state.worktrees[key]?.workspaces[index].state = .preparing
                 state.worktrees[key]?.workspaces[index].configurationDigest = nil
+
+                if newCommands {
+                    state.worktrees[key]?.workspaces[index].commandsEnded = false
+                }
             }
         }
 
         applySitesSoon()
         startWorkspaceSetups()
-        return "Nexus sets up the workspace \(name) again."
+        return newCommands ? "Nexus sets up the workspace \(name) again and runs each command that did not run there yet." : "Nexus sets up the workspace \(name) again."
     }
 
     // startProblem is the reason why a start of the stopped workspace did not start its servers, for
