@@ -653,10 +653,7 @@ extension NexusEngine {
         }
 
         if site.template.kind == .node, site.packageManager.usesCorepack {
-            if !FileManager.default.fileExists(atPath: paths.corepackLinks.appending(path: "pnpm").path(percentEncoded: false)) {
-                try await installCorepack()
-            }
-
+            try await readyCorepack()
             path.append(paths.corepackLinks.path(percentEncoded: false))
         }
 

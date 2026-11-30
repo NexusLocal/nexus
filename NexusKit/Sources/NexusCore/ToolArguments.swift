@@ -33,7 +33,62 @@ public enum ToolArguments {
             return optionValue(["--prefix", "-C"], in: arguments).map(folder)
         case .wp:
             return optionValue(["--path"], in: arguments).map(folder)
+        case .npx:
+            return optionValue(["--prefix"], in: arguments).map(folder)
+        case .yarn:
+            return optionValue(["--cwd"], in: arguments).map(folder)
+        case .pnpm:
+            return optionValue(["--dir", "-C"], in: arguments).map(folder)
+        case .mysql, .mysqldump, .mariadb, .mariadbDump, .psql, .pgDump, .pgRestore, .redisCLI:
+            return nil
         }
+    }
+
+    // The server that the arguments of a database client name (decision 24 of group 12). Laravel
+    // gives mysql --port or --socket, and psql or pg_restore --port. MySQL and MariaDB use -P for
+    // the port, because -p is the password. A URI or a connection string of PostgreSQL can hold
+    // the port too. The environment counts only without a port or a socket in the arguments.
+    public static func server(of tool: ProjectTool, in arguments: [String], environment: [String: String]) -> ToolServer? {
+        let server: ToolServer
+
+        switch tool {
+        case .mysql, .mysqldump, .mariadb, .mariadbDump:
+            server = ToolServer(port: optionValue(["--port", "-P"], in: arguments).flatMap(portNumber), socket: optionValue(["--socket", "-S"], in: arguments))
+                .orElse(ToolServer(port: environment["MYSQL_TCP_PORT"].flatMap(portNumber), socket: environment["MYSQL_UNIX_PORT"]))
+        case .psql, .pgDump, .pgRestore:
+            let port = optionValue(["--port", "-p"], in: arguments).flatMap(portNumber) ?? arguments.lazy.compactMap(postgreSQLPort).first
+            server = ToolServer(port: port, socket: nil).orElse(ToolServer(port: environment["PGPORT"].flatMap(portNumber), socket: nil))
+        case .redisCLI:
+            let port = optionValue(["-p"], in: arguments).flatMap(portNumber) ?? optionValue(["-u"], in: arguments).flatMap { URLComponents(string: $0)?.port }
+            server = ToolServer(port: port, socket: optionValue(["-s"], in: arguments))
+        case .php, .composer, .node, .npm, .wp, .npx, .yarn, .pnpm:
+            return nil
+        }
+
+        return server.isEmpty ? nil : server
+    }
+
+    // postgresql://user@127.0.0.1:5433/shop, --dbname=postgresql://..., or a connection string
+    // such as "host=127.0.0.1 port=5433 dbname=shop". Each word of a connection string has an =.
+    // So the SQL of psql -c "UPDATE ... SET port=5" is no connection string.
+    static func postgreSQLPort(in argument: String) -> Int? {
+        let value = argument.hasPrefix("--dbname=") ? String(argument.dropFirst("--dbname=".count)) : argument
+
+        if value.hasPrefix("postgresql://") || value.hasPrefix("postgres://") {
+            return URLComponents(string: value)?.port
+        }
+
+        let words = value.split(separator: " ")
+
+        guard !value.hasPrefix("-"), !words.isEmpty, words.allSatisfy({ $0.contains("=") }) else {
+            return nil
+        }
+
+        return words.first { $0.hasPrefix("port=") }.flatMap { portNumber(String($0.dropFirst("port=".count))) }
+    }
+
+    static func portNumber(_ text: String) -> Int? {
+        Int(text).flatMap { (1...65535).contains($0) ? $0 : nil }
     }
 
     // The script is the first argument that is no option, or the value of -f or -F.

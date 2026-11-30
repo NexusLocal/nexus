@@ -1232,7 +1232,7 @@ private struct SettingsStep: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\"Add Nexus to PATH\" adds one line to the end of ~/.zshrc and ~/.zprofile. Then php, composer, node, npm and wp in your terminal and in your coding agents use the Nexus versions. Turn it off to remove the lines.")
+                    Text("\"Add Nexus to PATH\" adds one line to the end of ~/.zshrc and ~/.zprofile. Then php, composer, node, npm, yarn, wp, mysql, psql and more in your terminal and in your coding agents use the Nexus versions. Turn it off to remove the lines.")
                     Text("Domain: \(HostName.devTLDList(conjunction: "or")). Other endings can send real traffic of this Mac to Nexus.")
 
                     if HostName.usesHostsFile(model.settings.tld) {

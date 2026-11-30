@@ -58,4 +58,58 @@ struct ToolArgumentsTests {
         #expect(folder(.composer, ["install"]) == nil)
         #expect(folder(.wp, ["option", "get", "siteurl"]) == nil)
     }
+
+    @Test(arguments: [
+        (ProjectTool.npx, ["--prefix", "/Sites/app", "vite"], "/Sites/app/"),
+        (.yarn, ["--cwd", "/Sites/app", "install"], "/Sites/app/"),
+        (.pnpm, ["--dir=/Sites/app", "install"], "/Sites/app/"),
+        (.pnpm, ["-C", "../app", "build"], "/Users/app/"),
+    ])
+    func npxYarnAndPnpmTakeTheirWorkingFolder(tool: ProjectTool, arguments: [String], expected: String) {
+        #expect(folder(tool, arguments) == expected)
+    }
+
+    private func server(_ tool: ProjectTool, _ arguments: [String], _ environment: [String: String] = [:]) -> ToolServer? {
+        ToolArguments.server(of: tool, in: arguments, environment: environment)
+    }
+
+    @Test(arguments: [
+        (ProjectTool.mysql, ["--host=127.0.0.1", "--port=3307", "--user=root", "--database=shop"], 3307),
+        (.mysql, ["-uroot", "-proot", "-P3308", "shop"], 3308),
+        (.mysqldump, ["-h", "127.0.0.1", "-P", "3309", "shop"], 3309),
+        (.mariadbDump, ["--port", "3310", "shop"], 3310),
+        (.psql, ["--file=schema.sql", "--host=127.0.0.1", "--port=5433", "--dbname=shop"], 5433),
+        (.pgRestore, ["-p", "5434", "-d", "shop", "dump.sql"], 5434),
+        (.pgDump, ["postgresql://root@127.0.0.1:5435/shop"], 5435),
+        (.psql, ["--dbname=postgres://root@127.0.0.1:5436/shop"], 5436),
+        (.psql, ["host=127.0.0.1 port=5437 dbname=shop"], 5437),
+        (.redisCLI, ["-h", "127.0.0.1", "-p", "6380", "ping"], 6380),
+        (.redisCLI, ["-u", "redis://127.0.0.1:6381/0", "ping"], 6381),
+    ])
+    func aDatabaseClientNamesThePortOfItsServer(tool: ProjectTool, arguments: [String], port: Int) {
+        #expect(server(tool, arguments) == ToolServer(port: port, socket: nil))
+    }
+
+    @Test func theSocketOfMySQLCountsAndThePasswordIsNoPort() {
+        #expect(server(.mysql, ["--socket=/tmp/nexus.sock", "--user=root", "shop"]) == ToolServer(port: nil, socket: "/tmp/nexus.sock"))
+        #expect(server(.mysql, ["-uroot", "-p3307", "shop"]) == nil)
+    }
+
+    @Test func theEnvironmentCountsOnlyWithoutAServerInTheArguments() {
+        #expect(server(.mysql, ["shop"], ["MYSQL_TCP_PORT": "3307"]) == ToolServer(port: 3307, socket: nil))
+        #expect(server(.mysql, ["-P", "3308"], ["MYSQL_TCP_PORT": "3307"]) == ToolServer(port: 3308, socket: nil))
+        #expect(server(.psql, ["shop"], ["PGPORT": "5433"]) == ToolServer(port: 5433, socket: nil))
+        #expect(server(.psql, ["-p", "5434"], ["PGPORT": "5433"]) == ToolServer(port: 5434, socket: nil))
+    }
+
+    @Test func sqlOrAVariableOfPsqlIsNoConnectionString() {
+        #expect(server(.psql, ["-c", "UPDATE sites SET port=5 WHERE id = 1"]) == nil)
+        #expect(server(.psql, ["-v", "ON_ERROR_STOP=1", "shop"]) == nil)
+        #expect(server(.psql, ["-p", "99999"]) == nil)
+    }
+
+    @Test func aToolOfASiteNamesNoServer() {
+        #expect(server(.php, ["-P", "3307"]) == nil)
+        #expect(server(.npm, ["--port=3307"]) == nil)
+    }
 }

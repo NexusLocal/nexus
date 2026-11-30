@@ -155,7 +155,7 @@ struct NexusToolboxTests {
 
         _ = await toolbox(nexus, level: .read, folder: "/w/shop-fix").call("php_extensions", arguments: [:], agent: nil)
         let activities = await nexus.requests.compactMap { request -> Bool?? in
-            guard case .tool(_, _, _, _, let activity) = request.inner else {
+            guard case .tool(_, _, _, _, let activity, _) = request.inner else {
                 return nil
             }
 

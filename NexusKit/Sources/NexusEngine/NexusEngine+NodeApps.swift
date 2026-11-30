@@ -118,7 +118,7 @@ extension NexusEngine {
         if corepackInstall == nil {
             corepackInstall = Task {
                 do {
-                    try await installCorepack()
+                    try await installCorepackOnce()
                     corepackFailure = nil
                 } catch {
                     corepackFailure = (nextTry: .now + Self.corepackRetryWait, reason: ErrorText.plain(error))
@@ -135,6 +135,38 @@ extension NexusEngine {
         }
 
         return "Nexus installs corepack for pnpm and yarn. The Node.js app starts after that."
+    }
+
+    // A link of bin/ for yarn or pnpm runs in a terminal or in a coding agent, which cannot answer
+    // the question of corepack before a download. corepack also must not change package.json.
+    static let corepackEnvironment = ["COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "COREPACK_ENABLE_AUTO_PIN": "0"]
+
+    // The links for yarn and pnpm wait for corepack (decision 25 of group 12). A new site waits too.
+    func readyCorepack() async throws {
+        guard !FileManager.default.fileExists(atPath: paths.corepackLinks.appending(path: "pnpm").path(percentEncoded: false)) else {
+            return
+        }
+
+        do {
+            try await installCorepackOnce()
+        } catch {
+            throw RuntimeError.unsupported("Nexus could not install corepack for yarn and pnpm. \(ErrorText.plain(error))")
+        }
+    }
+
+    // A Node.js app, a new site and the links for yarn and pnpm can ask for corepack at the same
+    // time. Two runs of npm in one folder can break the package. So a second request waits for the
+    // run that has begun.
+    func installCorepackOnce() async throws {
+        if let running = corepackRun {
+            return try await running.value
+        }
+
+        let run = Task { try await installCorepack() }
+        corepackRun = run
+        defer { corepackRun = nil }
+
+        try await run.value
     }
 
     // npm installs corepack from the registry, and corepack makes the links for pnpm and yarn. Each

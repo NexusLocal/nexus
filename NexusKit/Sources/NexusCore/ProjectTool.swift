@@ -1,17 +1,34 @@
 import Foundation
 
-// The programs that nexus runs with the versions of the site in the current folder (D38).
+// The programs that nexus runs with the versions of the site in the current folder (D38). npx,
+// yarn and pnpm use the Node of the site (decision 25 of group 12). The database clients use the
+// package of the server that they reach (decision 24 of group 12).
 public enum ProjectTool: String, Codable, Sendable, CaseIterable {
     case php
     case composer
     case node
     case npm
     case wp
+    case npx
+    case yarn
+    case pnpm
+    case mysql
+    case mysqldump
+    case mariadb
+    case mariadbDump = "mariadb-dump"
+    case psql
+    case pgDump = "pg_dump"
+    case pgRestore = "pg_restore"
+    case redisCLI = "redis-cli"
 
-    // The package of Nexus that holds the tool.
+    // The tools that are also a command of nexus, for example nexus php -v. The other tools are
+    // only a link in bin/. The shell check of the app looks at these tools (D39).
+    public static let commands: [ProjectTool] = [.php, .composer, .node, .npm, .wp]
+
+    // The package of Nexus that holds the tool. A database client has the packages of its servers.
     public var package: String {
         switch self {
-        case .npm: "node"
+        case .npm, .npx, .yarn, .pnpm: "node"
         case .wp: "wp-cli"
         default: rawValue
         }
@@ -20,7 +37,28 @@ public enum ProjectTool: String, Codable, Sendable, CaseIterable {
     public var runsPHP: Bool {
         switch self {
         case .php, .composer, .wp: true
-        case .node, .npm: false
+        default: false
+        }
+    }
+
+    // The packages of the servers that this client reaches, the package of its own name first.
+    public var serverPackages: [String]? {
+        switch self {
+        case .mysql, .mysqldump: ["mysql", "mariadb"]
+        case .mariadb, .mariadbDump: ["mariadb", "mysql"]
+        case .psql, .pgDump, .pgRestore: ["postgresql"]
+        case .redisCLI: ["redis"]
+        default: nil
+        }
+    }
+
+    // MySQL has no program with the name mariadb. MariaDB still has mysql and mysqldump, but these
+    // print a warning that the name is old.
+    public func program(in package: String) -> String {
+        switch self {
+        case .mysql, .mariadb: package == "mariadb" ? "mariadb" : "mysql"
+        case .mysqldump, .mariadbDump: package == "mariadb" ? "mariadb-dump" : "mysqldump"
+        default: rawValue
         }
     }
 }

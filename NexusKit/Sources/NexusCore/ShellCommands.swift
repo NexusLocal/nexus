@@ -30,7 +30,7 @@ public enum ShellCommands {
 
     // The shell files can print text of their own. So the answer starts after a marker line.
     public static var script: String {
-        "print -r -- \(marker); whence -v -- \(ProjectTool.allCases.map(\.rawValue).joined(separator: " ")); true"
+        "print -r -- \(marker); whence -v -- \(ProjectTool.commands.map(\.rawValue).joined(separator: " ")); true"
     }
 
     // whence -v gives "php is /path/php", "php is an alias for ..." or "php not found". A path
@@ -49,7 +49,7 @@ public enum ShellCommands {
         var answered: Set<ProjectTool> = []
 
         return lines[(start + 1)...].compactMap { line in
-            guard let tool = ProjectTool.allCases.first(where: { line.hasPrefix("\($0.rawValue) ") }), answered.insert(tool).inserted else {
+            guard let tool = ProjectTool.commands.first(where: { line.hasPrefix("\($0.rawValue) ") }), answered.insert(tool).inserted else {
                 return nil
             }
 

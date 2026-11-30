@@ -189,6 +189,7 @@ public actor NexusEngine {
     var writtenDevServerPages: [String: String]?
     var devServerCheck: Task<Void, Never>?
     var corepackInstall: Task<Void, Never>?
+    var corepackRun: Task<Void, any Error>?
     var corepackFailure: (nextTry: ContinuousClock.Instant, reason: String)?
     var restartFailedProcesses = false
     var processesWaitForAService = false
@@ -584,8 +585,8 @@ public actor NexusEngine {
                 return .databaseSizes(try await sourceDatabases(source, instance: instance))
             case .stopTask(let id):
                 return .done(message: stopTask(id))
-            case .tool(let tool, let folder, let argumentFolder, let debug, let activity):
-                return .tool(try await toolRequest(tool, folder: folder, argumentFolder: argumentFolder, debug: debug == true, activity: activity != false))
+            case .tool(let tool, let folder, let argumentFolder, let debug, let activity, let server):
+                return .tool(try await toolRequest(tool, folder: folder, argumentFolder: argumentFolder, debug: debug == true, activity: activity != false, server: server))
             case .probe(let folder, let php):
                 return .configuration(try await probeConfiguration(folder: folder, php: php))
             case .workspaceEnv(let host):

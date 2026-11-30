@@ -555,10 +555,13 @@ public struct ToolCommand: Codable, Sendable, Equatable {
     // The reason why a stopped workspace did not start for this command (owner, 2026-11-15). The
     // nexus command prints it, and then the program runs.
     public var startProblem: String?
+    // The arguments of a database client name a server that is not of Nexus. A link then runs the
+    // next program on the PATH, and this command only when there is none (decision 24 of group 12).
+    public var nextProgramFirst: Bool?
 
     public static let xdebugSession = "nexus"
 
-    public init(executable: String, arguments: [String] = [], environment: [String: String] = [:], path: [String] = [], wordPressCore: String? = nil, coverageFolder: String? = nil, dumpsFolder: String? = nil, xdebugFolder: String? = nil, startProblem: String? = nil) {
+    public init(executable: String, arguments: [String] = [], environment: [String: String] = [:], path: [String] = [], wordPressCore: String? = nil, coverageFolder: String? = nil, dumpsFolder: String? = nil, xdebugFolder: String? = nil, startProblem: String? = nil, nextProgramFirst: Bool? = nil) {
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
@@ -568,6 +571,7 @@ public struct ToolCommand: Codable, Sendable, Equatable {
         self.dumpsFolder = dumpsFolder
         self.xdebugFolder = xdebugFolder
         self.startProblem = startProblem
+        self.nextProgramFirst = nextProgramFirst
     }
 
     // phpunit, pest, paratest and php artisan test name each coverage report with --coverage. The
@@ -1410,8 +1414,9 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     // debug. nexusd then gives xdebugFolder, or refuses a PHP version without Xdebug. activity is
     // false for a link in a background process of Nexus and for php -m of the MCP server. That
     // request is no activity and starts no workspace. An older nexus command sends no activity, so
-    // its request counts (owner, 2026-11-15).
-    case tool(ProjectTool, folder: String, argumentFolder: String? = nil, debug: Bool? = nil, activity: Bool? = nil)
+    // its request counts (owner, 2026-11-15). server is the port or the socket that the arguments
+    // of a database client name (decision 24 of group 12).
+    case tool(ProjectTool, folder: String, argumentFolder: String? = nil, debug: Bool? = nil, activity: Bool? = nil, server: ToolServer? = nil)
     // The configuration of the Laravel application that holds this folder (D43). php is a version
     // line. Without it the PHP of the site applies.
     case probe(folder: String, php: String?)

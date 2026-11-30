@@ -40,13 +40,14 @@ public enum NexusCLI {
     }
 
     // A link in bin/ with the name php runs as nexus php (D39). The arguments of a tool go to the
-    // tool as they are, also --help and -v. So they do not go through the parser.
+    // tool as they are, also --help and -v. So they do not go through the parser. A tool such as
+    // mysql is only a link, so nexus mysql is no command.
     static func toolInvocation(_ arguments: [String]) -> ToolInvocation? {
         if let name = arguments.first.map({ URL(filePath: $0).lastPathComponent }), let tool = ProjectTool(rawValue: name) {
             return ToolInvocation(tool: tool, arguments: Array(arguments.dropFirst()), throughLink: true)
         }
 
-        if arguments.count > 1, let tool = ProjectTool(rawValue: arguments[1]) {
+        if arguments.count > 1, let tool = ProjectTool(rawValue: arguments[1]), ProjectTool.commands.contains(tool) {
             return ToolInvocation(tool: tool, arguments: Array(arguments.dropFirst(2)), throughLink: false)
         }
 
@@ -210,9 +211,10 @@ private func runTool(_ tool: ProjectTool, _ arguments: [String], throughLink: Bo
     do {
         let folder = FileManager.default.currentDirectoryPath
         let argumentFolder = ToolArguments.folder(of: tool, in: arguments, currentFolder: folder)
+        let server = ToolArguments.server(of: tool, in: arguments, environment: environment)
         // A link in a background process of Nexus is no activity of the user (owner, 2026-11-15).
         let activity: Bool? = environment[BackgroundProcessMarker.name] == nil ? nil : false
-        response = try await NexusClient().send(.tool(tool, folder: folder, argumentFolder: argumentFolder, debug: debug ? true : nil, activity: activity))
+        response = try await NexusClient().send(.tool(tool, folder: folder, argumentFolder: argumentFolder, debug: debug ? true : nil, activity: activity, server: server))
     } catch let error as NexusClientError {
         // After an update the next program on the PATH is not the program of the site.
         guard case .daemonNotRunning = error, let other = nextProgram() else {
@@ -248,6 +250,10 @@ private func runTool(_ tool: ProjectTool, _ arguments: [String], throughLink: Bo
 
     if debug, command.xdebugFolder == nil {
         try fail(NexusResponse.olderNexusdText)
+    }
+
+    if command.nextProgramFirst == true, let other = nextProgram() {
+        try run(other)
     }
 
     if let problem = command.startProblem {

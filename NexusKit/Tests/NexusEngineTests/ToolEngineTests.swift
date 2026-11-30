@@ -254,6 +254,51 @@ extension NexusEngineTests {
         #expect(wp == .toolNotInstalled(message: "WP-CLI is not installed. Run: nexus install wp-cli 2"))
     }
 
+    @Test func aDatabaseClientUsesThePackageOfTheServerOfItsPort() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = EngineState()
+        state.ports = ["mysql-8.4": 3306, "mariadb-11.8": 3307]
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("mysql", "8.4"), ("mariadb", "11.8")])
+
+        func client(_ tool: ProjectTool, port: Int?) async -> NexusResponse {
+            await engine.handle(.tool(tool, folder: root.path(percentEncoded: false), server: port.map { ToolServer(port: $0, socket: nil) }))
+        }
+
+        let mariadb = await client(.mysql, port: 3307)
+        let mysqldump = await client(.mariadbDump, port: 3306)
+        let other = await client(.mysql, port: 3310)
+        let psql = await client(.psql, port: nil)
+
+        #expect(mariadb == .tool(ToolCommand(executable: await runtimePath(engine, "mariadb", "11.8", "bin/mariadb"))))
+        #expect(mysqldump == .tool(ToolCommand(executable: await runtimePath(engine, "mysql", "8.4", "bin/mysqldump"))))
+        #expect(other == .tool(ToolCommand(executable: await runtimePath(engine, "mysql", "8.4", "bin/mysql"), nextProgramFirst: true)))
+        #expect(psql == .toolNotInstalled(message: "Nexus has no PostgreSQL for psql. Install one with nexus install. nexus available shows the versions."))
+    }
+
+    @Test func npxYarnAndPnpmRunWithTheNodeOfTheSite() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try project("shop", in: root, nvmrc: "24")
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.5")]
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("node", "22"), ("node", "24")])
+        let links = await engine.paths.corepackLinks
+        try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+        try Data().write(to: links.appending(path: "pnpm"))
+
+        let npx = try await toolCommand(engine, .npx, in: shop)
+        let yarn = try await toolCommand(engine, .yarn, in: shop)
+        let pnpm = try await toolCommand(engine, .pnpm, in: shop)
+
+        #expect(npx.executable == (await runtimePath(engine, "node", "24", "bin/node")))
+        #expect(npx.arguments == [await runtimePath(engine, "node", "24", "lib/node_modules/npm/bin/npx-cli.js")])
+        #expect(yarn.executable == npx.executable)
+        #expect(yarn.arguments == [links.appending(path: "yarn").path(percentEncoded: false)])
+        #expect(pnpm.arguments == [links.appending(path: "pnpm").path(percentEncoded: false)])
+        #expect(yarn.environment == ["COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "COREPACK_ENABLE_AUTO_PIN": "0"])
+    }
+
     @Test func theSiteListShowsTheNodeOfTheProjectAndTheChosenLine() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

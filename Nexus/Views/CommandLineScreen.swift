@@ -52,7 +52,7 @@ struct CommandLineScreen: View {
                         .padding(.bottom, 4)
                     }
 
-                    Text("Nexus adds one line at the end of ~/.zshrc and ~/.zprofile. nexus, php, composer, node, npm and wp in your terminal and in your coding agents then use the versions of the site in the current folder. Turn it off to remove the lines. nexus --help shows the same list as this screen.")
+                    Text("Nexus adds one line at the end of ~/.zshrc and ~/.zprofile. nexus, php, composer, node, npm and wp in your terminal and in your coding agents then use the versions of the site in the current folder. npx, yarn and pnpm use the Node of the site. mysql, mysqldump, mariadb, mariadb-dump, psql, pg_dump, pg_restore and redis-cli use the version of the server that they connect to. Turn it off to remove the lines. nexus --help shows the same list as this screen.")
 
                     if model.pathSetting == .off {
                         Text("Without it, run the nexus command by its path in the app: \(Self.commandPath)")

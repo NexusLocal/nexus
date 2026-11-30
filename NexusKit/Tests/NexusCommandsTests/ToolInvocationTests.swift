@@ -25,7 +25,19 @@ struct ToolInvocationTests {
     }
 
     @Test func eachToolNamesThePackageThatHoldsIt() {
-        #expect(ProjectTool.allCases.map(\.package) == ["php", "composer", "node", "node", "wp-cli"])
+        #expect(ProjectTool.commands.map(\.package) == ["php", "composer", "node", "node", "wp-cli"])
+        #expect([ProjectTool.npx, .yarn, .pnpm].map(\.package) == ["node", "node", "node"])
+    }
+
+    @Test func aDatabaseClientOrYarnIsOnlyALink() {
+        let link = NexusCLI.toolInvocation(["/Users/me/Library/Application Support/Nexus/bin/pg_dump", "--version"])
+        let yarn = NexusCLI.toolInvocation(["/Users/me/Library/Application Support/Nexus/bin/yarn", "install"])
+
+        #expect(link == NexusCLI.ToolInvocation(tool: .pgDump, arguments: ["--version"], throughLink: true))
+        #expect(yarn == NexusCLI.ToolInvocation(tool: .yarn, arguments: ["install"], throughLink: true))
+        #expect(NexusCLI.toolInvocation(["/Applications/Nexus.app/Contents/Helpers/nexus", "mysql", "-uroot"]) == nil)
+        #expect(CommandLinks.names.contains("redis-cli"))
+        #expect(CommandLinks.names.contains("mariadb-dump"))
     }
 
     @Test func anotherCommandGoesToTheParser() {

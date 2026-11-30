@@ -23,8 +23,8 @@ struct ToolPlace {
     }
 }
 
-// nexus php, composer, node, npm and wp (D38). Each one uses the versions of the site that holds
-// the folder. Outside a site, the defaults for a new site apply. nexusd only says what to run. The
+// nexus php, composer, node, npm and wp (D38), and the links for npx, yarn and pnpm (decision 25
+// of group 12). Each one uses the versions of the site that holds the folder. Outside a site, the defaults for a new site apply. nexusd only says what to run. The
 // nexus command runs it in the terminal. The program then gets the terminal and the exit code.
 // Without a package of the tool, a link in bin/ runs the next program on the PATH. The refusal in
 // a workspace of WordPress that is not Ready comes first. So that program does not run there
@@ -43,12 +43,12 @@ extension NexusEngine {
     // The checks of the command come before the start of a stopped workspace. So a refused command
     // starts nothing. Without the package of the tool, the link runs the next program on the PATH.
     // That program also needs the servers of the workspace.
-    func toolRequest(_ tool: ProjectTool, folder: String, argumentFolder: String?, debug: Bool, activity: Bool) async throws -> ToolCommand {
+    func toolRequest(_ tool: ProjectTool, folder: String, argumentFolder: String?, debug: Bool, activity: Bool, server: ToolServer? = nil) async throws -> ToolCommand {
         let place = await toolPlace(folder, argumentFolder: argumentFolder)
         var command: ToolCommand
 
         do {
-            command = try await toolCommand(tool, in: place, debug: debug)
+            command = try await toolCommand(tool, in: place, debug: debug, server: server)
         } catch let missing as ToolNotInstalled {
             if activity {
                 _ = await toolActivity(in: place)
@@ -68,9 +68,13 @@ extension NexusEngine {
         try await toolCommand(tool, in: await toolPlace(path, argumentFolder: argumentFolder), inSetup: inSetup, debug: debug)
     }
 
-    func toolCommand(_ tool: ProjectTool, in place: ToolPlace, inSetup: Bool = false, debug: Bool = false) async throws -> ToolCommand {
+    func toolCommand(_ tool: ProjectTool, in place: ToolPlace, inSetup: Bool = false, debug: Bool = false, server: ToolServer? = nil) async throws -> ToolCommand {
         if debug, !tool.runsPHP {
             throw RuntimeError.unsupported(DebugCommand.onlyPHP(tool))
+        }
+
+        if tool.serverPackages != nil {
+            return try await clientCommand(tool, in: place, named: server)
         }
 
         let installed = await installer.installedRuntimes()
@@ -129,11 +133,27 @@ extension NexusEngine {
         }
 
         let bin = node.folder.appending(path: "bin")
-        let npm = node.folder.appending(path: "lib/node_modules/npm/bin/npm-cli.js")
+        let npm = node.folder.appending(path: "lib/node_modules/npm/bin")
+        var script: URL?
+        var environment: [String: String] = [:]
+
+        switch tool {
+        case .npm:
+            script = npm.appending(path: "npm-cli.js")
+        case .npx:
+            script = npm.appending(path: "npx-cli.js")
+        case .yarn, .pnpm:
+            try await readyCorepack()
+            script = paths.corepackLinks.appending(path: tool.rawValue)
+            environment = Self.corepackEnvironment
+        default:
+            break
+        }
 
         return ToolCommand(
             executable: bin.appending(path: "node").path(percentEncoded: false),
-            arguments: tool == .npm ? [npm.path(percentEncoded: false)] : [],
+            arguments: script.map { [$0.path(percentEncoded: false)] } ?? [],
+            environment: environment,
             path: [bin.path(percentEncoded: false), commandLinks]
         )
     }
