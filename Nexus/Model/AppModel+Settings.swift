@@ -110,6 +110,8 @@ extension AppModel {
             return
         }
 
+        // A Nexus before 1.3.0 wrote only ~/.zshrc (decision 23 of group 12).
+        try? ShellPathLine.standard.addMissingLines()
         pathSetting = ShellPathLine.standard.state()
         pathSettingProblem = nil
         checkShellCommands()
@@ -160,10 +162,23 @@ extension AppModel {
     // that waits for input stops the check after 10 seconds. The check then shows nothing and
     // runs again at the next view of a screen. An interactive zsh ignores SIGTERM, so the stop
     // uses SIGKILL.
+    // A coding agent starts zsh -l -c, which reads ~/.zprofile and not ~/.zshrc (decision 23 of
+    // group 12). So both shells count, and a command shows once.
     nonisolated private static func otherShellCommands() async -> [OtherCommand]? {
+        async let terminal = otherShellCommands(arguments: ["-l", "-i", "-c"])
+        async let agent = otherShellCommands(arguments: ["-l", "-c"])
+
+        guard let inTerminal = await terminal, let inAgent = await agent else {
+            return nil
+        }
+
+        return inTerminal + inAgent.filter { command in !inTerminal.contains { $0.name == command.name } }
+    }
+
+    nonisolated private static func otherShellCommands(arguments: [String]) async -> [OtherCommand]? {
         let command = Command(
             executable: URL(filePath: "/bin/zsh"),
-            arguments: ["-l", "-i", "-c", ShellCommands.script],
+            arguments: arguments + [ShellCommands.script],
             environment: ["USER": NSUserName(), "LOGNAME": NSUserName(), "SHELL": "/bin/zsh"],
             stopSignal: SIGKILL
         )
@@ -231,7 +246,7 @@ extension AppModel {
                 try CommandLinks.write(in: NexusPaths.standard.bin, command: Self.nexusCommand)
             }
         } catch {
-            problem = "Nexus could not change ~/.zshrc or the links in its bin folder. \(error.localizedDescription)"
+            problem = "Nexus could not change ~/.zshrc, ~/.zprofile or the links in its bin folder. \(error.localizedDescription)"
         }
 
         readPathSetting()

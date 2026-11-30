@@ -1,24 +1,28 @@
 import Foundation
 
-// The PATH setting (D39): one line at the end of ~/.zshrc that puts the bin folder of Nexus first
-// on the PATH. zsh reads ~/.zshrc last at the start of a shell. So a line at its end wins over the
-// PHP folders that other tools put on the PATH. An alias still wins over it. The comment at the
-// end of the line marks the line of Nexus, also when the user moves it.
+// The PATH setting (D39): one line at the end of ~/.zshrc and at the end of ~/.zprofile that puts
+// the bin folder of Nexus first on the PATH. An interactive zsh reads ~/.zshrc last, so a line at
+// its end wins over the PHP folders that other tools put on the PATH. A coding agent starts
+// zsh -l -c, a login shell that is not interactive. That shell reads ~/.zprofile and not ~/.zshrc,
+// and brew shellenv in ~/.zprofile then puts the PHP of Homebrew first (decision 23 of group 12).
+// An alias still wins over the line. The comment at the end of the line marks the line of Nexus,
+// also when the user moves it.
 public struct ShellPathLine: Sendable {
     public enum State: Sendable, Equatable {
         case off
         case on
-        // Another line comes after the line of Nexus. That line can put other folders first.
+        // Another line comes after the line of Nexus, or one of the files has no line of Nexus.
+        // That line can put other folders first.
         case notLast
     }
 
     public static let marker = "# Added by \(NexusVariant.current.name) (Settings > General > Add Nexus to PATH)"
 
-    public let file: URL
+    public let files: [URL]
     public let line: String
 
     public init(bin: URL, home: URL) {
-        file = home.appending(path: ".zshrc")
+        files = [home.appending(path: ".zshrc"), home.appending(path: ".zprofile")]
         line = "export PATH=\"\(Self.shellPath(bin, home: home)):$PATH\" \(Self.marker)"
     }
 
@@ -27,19 +31,41 @@ public struct ShellPathLine: Sendable {
     }
 
     public func state() -> State {
-        guard let text = try? String(contentsOf: file, encoding: .utf8) else {
-            return .off
+        Self.combined(files.map { file in
+            (try? String(contentsOf: file, encoding: .utf8)).map(Self.state(of:)) ?? .off
+        })
+    }
+
+    // A Nexus before 1.3.0 wrote only ~/.zshrc. With the setting on, the other file gets the line
+    // too. A line of Nexus that is not last stays where the user put it.
+    public func addMissingLines() throws {
+        guard state() != .off else {
+            return
         }
 
-        return Self.state(of: text)
+        for file in files where Self.state(of: (try? String(contentsOf: file, encoding: .utf8)) ?? "") == .off {
+            try change(file) { Self.adding(line, to: $0) }
+        }
     }
 
     public func turnOn() throws {
-        try change { Self.adding(line, to: $0) }
+        for file in files {
+            try change(file) { Self.adding(line, to: $0) }
+        }
     }
 
     public func turnOff() throws {
-        try change(Self.removing)
+        for file in files {
+            try change(file, Self.removing)
+        }
+    }
+
+    static func combined(_ states: [State]) -> State {
+        if states.allSatisfy({ $0 == .off }) {
+            return .off
+        }
+
+        return states.allSatisfy { $0 == .on } ? .on : .notLast
     }
 
     static func state(of text: String) -> State {
@@ -70,9 +96,10 @@ public struct ShellPathLine: Sendable {
             .joined(separator: "\n")
     }
 
-    // A ~/.zshrc can be a link to a file in a folder of dotfiles. The change goes to that file, so
-    // the link stays. The file keeps its permissions. A file that is not UTF-8 stays as it is.
-    private func change(_ transform: (String) -> String) throws {
+    // A shell file can be a link to a file in a folder of dotfiles. The change goes to that file, so
+    // the link stays. The file keeps its permissions. A file that is not UTF-8 stays as it is. A
+    // removal does not make a file that is not there.
+    private func change(_ file: URL, _ transform: (String) -> String) throws {
         let target = file.resolvingSymlinksInPath()
         let exists = FileManager.default.fileExists(atPath: target.path(percentEncoded: false))
         let text = exists ? try String(contentsOf: target, encoding: .utf8) : ""

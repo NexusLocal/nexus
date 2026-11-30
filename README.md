@@ -171,6 +171,12 @@ with the main site, and Nexus tells you so.
 
 Each workspace server uses about 200 MB of memory.
 
+A workspace database shares its disk blocks with the main database until a table changes. A test run
+that starts with `migrate:fresh` writes each table again, so the test databases of each workspace then
+use disk of their own. Prepare the test databases one time, for example in the main checkout before
+you make the workspaces. Migrate them again only when `database/` changes. Then each workspace keeps
+the shared blocks.
+
 For the clone, Nexus freezes MySQL, MariaDB and MongoDB for about a second. A writer waits and then
 continues. PostgreSQL needs no freeze. When the freeze fails, the workspace shows Not isolated with
 the reason. Retry tries again. A workspace that is not isolated runs no programs and no commands.

@@ -52,7 +52,7 @@ struct CommandLineScreen: View {
                         .padding(.bottom, 4)
                     }
 
-                    Text("Nexus adds one line at the end of ~/.zshrc. nexus, php, composer, node, npm and wp in your terminal then use the versions of the site in the current folder. Turn it off to remove the line. nexus --help shows the same list as this screen.")
+                    Text("Nexus adds one line at the end of ~/.zshrc and ~/.zprofile. nexus, php, composer, node, npm and wp in your terminal and in your coding agents then use the versions of the site in the current folder. Turn it off to remove the lines. nexus --help shows the same list as this screen.")
 
                     if model.pathSetting == .off {
                         Text("Without it, run the nexus command by its path in the app: \(Self.commandPath)")
@@ -60,7 +60,7 @@ struct CommandLineScreen: View {
                     }
 
                     if model.pathSetting == .notLast {
-                        Text("Another line comes after the line of Nexus in ~/.zshrc. That line can put another PHP first on the PATH. Turn the setting off and on to move the line of Nexus to the end.")
+                        Text("Another line comes after the line of Nexus in ~/.zshrc or ~/.zprofile. That line can put another PHP first on the PATH. Turn the setting off and on to move the line of Nexus to the end.")
                             .foregroundStyle(Color.orangeText)
                     }
 

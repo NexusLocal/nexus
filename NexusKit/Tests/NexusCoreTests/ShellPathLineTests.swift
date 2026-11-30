@@ -54,6 +54,20 @@ struct ShellPathLineTests {
         #expect(setting.state() == .on)
     }
 
+    @Test func theLineAlsoGoesLastInZprofileForALoginShellOfAnAgent() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("export EDITOR=vim\n\(setting.line)\n")
+        try Data("eval \"$(/opt/homebrew/bin/brew shellenv)\"\n".utf8).write(to: home.appending(path: ".zprofile"))
+
+        let before = setting.state()
+        try setting.addMissingLines()
+        let zprofile = try String(contentsOf: home.appending(path: ".zprofile"), encoding: .utf8)
+
+        #expect(before == .notLast)
+        #expect(zprofile == "eval \"$(/opt/homebrew/bin/brew shellenv)\"\n\(setting.line)\n")
+        #expect(setting.state() == .on)
+    }
+
     @Test func withoutAZshrcTurningItOnMakesOneAndTurningItOffMakesNone() throws {
         defer { try? FileManager.default.removeItem(at: home) }
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
