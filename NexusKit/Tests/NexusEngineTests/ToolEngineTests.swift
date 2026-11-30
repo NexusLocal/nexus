@@ -125,6 +125,24 @@ extension NexusEngineTests {
         #expect(command.environment["PHPRC"] != nil)
     }
 
+    @Test func aComposerScriptRunsPHPThroughTheLinkOfNexus() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try project("shop", in: root)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("php", "8.4"), ("composer", "2")])
+        let links = await engine.commandLinks
+        try FileManager.default.createDirectory(atPath: links, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: "\(links)/php", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+
+        let command = try await toolCommand(engine, .composer, in: shop)
+
+        #expect(command.environment["PHP_BINARY"] == "\(links)/php")
+        #expect(command.path == [links, await runtimePath(engine, "php", "8.4", "bin")])
+        #expect(command.executable == (await runtimePath(engine, "php", "8.4", "bin/php")))
+    }
+
     @Test func wpRunsWPCLIWithThePHPOfTheSiteAndTheCoreFolderOfTheCheckout() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -17,6 +17,15 @@ struct ToolCommandTests {
         #expect(command.environment(for: arguments)["PHP_INI_SCAN_DIR"] == "/config/8.5/conf.d:/config/8.5/coverage.d")
     }
 
+    @Test func aPHPThatACoverageRunStartsThroughTheLinkKeepsPCOV() {
+        let insideACoverageRun = ["PHP_INI_SCAN_DIR": "/config/8.5/conf.d:/config/8.5/coverage.d"]
+        let insideAnotherVersion = ["PHP_INI_SCAN_DIR": "/config/8.4/conf.d:/config/8.4/coverage.d"]
+
+        #expect(command.environment(for: ["vendor/brianium/paratest/bin/phpunit-wrapper.php"], inherited: insideACoverageRun)["PHP_INI_SCAN_DIR"] == "/config/8.5/conf.d:/config/8.5/coverage.d")
+        #expect(command.environment(for: ["vendor/bin/phpstan", "analyse"], inherited: ["PHP_INI_SCAN_DIR": "/config/8.5/conf.d"])["PHP_INI_SCAN_DIR"] == "/config/8.5/conf.d")
+        #expect(command.environment(for: ["vendor/bin/phpstan", "analyse"], inherited: insideAnotherVersion)["PHP_INI_SCAN_DIR"] == "/config/8.5/conf.d")
+    }
+
     @Test func anotherCommandKeepsPCOVOff() {
         #expect(command.environment(for: ["artisan", "queue:work"])["PHP_INI_SCAN_DIR"] == "/config/8.5/conf.d")
         #expect(ToolCommand(executable: "/node/bin/node").environment(for: ["--coverage"]).isEmpty)

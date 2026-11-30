@@ -103,6 +103,10 @@ extension NexusEngine {
             switch tool {
             case .composer:
                 command = try await phpCommand(php, script: try phar("composer", title: "Composer", in: installed))
+
+                if !inSetup {
+                    usePHPLink(in: &command)
+                }
             case .wp:
                 command = try await wpCLICommand(php, installed: installed)
                 command.wordPressCore = location.flatMap { WordPressCore.coreFolder(for: folder, in: $0.root) }
@@ -242,6 +246,23 @@ extension NexusEngine {
         }
 
         return php
+    }
+
+    // A Composer script such as "@php vendor/bin/pest --coverage" or "./vendor/bin/pest --tia" runs
+    // PHP without the nexus command, so pcov stayed off. Composer runs the PHP of PHP_BINARY for
+    // @php, and a script with #!/usr/bin/env php takes the first php on the PATH. With the php link
+    // of Nexus in both places, the nexus command sees the arguments of each step. Only the step
+    // with --coverage, --tia or --mutate gets pcov. The other steps stay fast. A setup runs
+    // Composer inside nexusd, so it keeps the PHP of the runtime.
+    func usePHPLink(in command: inout ToolCommand) {
+        let link = "\(commandLinks)/php"
+
+        guard FileManager.default.isExecutableFile(atPath: link) else {
+            return
+        }
+
+        command.environment["PHP_BINARY"] = link
+        command.path = [commandLinks] + command.path.filter { $0 != commandLinks }
     }
 
     // The links of CommandLinks come after the folder of the runtime. So a Composer script that

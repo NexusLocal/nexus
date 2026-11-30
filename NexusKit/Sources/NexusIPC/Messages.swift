@@ -538,7 +538,7 @@ public struct ToolCommand: Codable, Sendable, Equatable {
     public let executable: String
     public let arguments: [String]
     public var environment: [String: String]
-    public let path: [String]
+    public var path: [String]
     // The core folder of WordPress for nexus wp. The nexus command adds it as --path, because only
     // the nexus command sees the arguments of the user (Phase 4, 3c).
     public var wordPressCore: String?
@@ -580,10 +580,15 @@ public struct ToolCommand: Codable, Sendable, Equatable {
     }
 
     // A PHP that the command starts gets the folders too, because they are in the environment. An
-    // example is the PHP of php artisan test.
-    public func environment(for arguments: [String]) -> [String: String] {
+    // example is the PHP of php artisan test. A PHP that starts through the nexus command again
+    // keeps the coverage folder of the run that started it. An example is a worker of paratest
+    // in a Composer script, because Composer gives it the php link of Nexus as PHP_BINARY.
+    public func environment(for arguments: [String], inherited: [String: String] = [:]) -> [String: String] {
         var folders: [String] = []
         var changed = environment
+        let inheritsCoverage = coverageFolder.map { folder in
+            (inherited["PHP_INI_SCAN_DIR"] ?? "").split(separator: ":").contains { String($0) == folder }
+        } ?? false
 
         // The trigger is in the environment. So each PHP that the command starts also starts a
         // debug session. Composer starts again without Xdebug unless COMPOSER_ALLOW_XDEBUG is set.
@@ -593,7 +598,7 @@ public struct ToolCommand: Codable, Sendable, Equatable {
             changed["COMPOSER_ALLOW_XDEBUG"] = "1"
         }
 
-        if let coverageFolder, Self.asksForCoverage(arguments) {
+        if let coverageFolder, Self.asksForCoverage(arguments) || inheritsCoverage {
             folders.append(coverageFolder)
         }
 
