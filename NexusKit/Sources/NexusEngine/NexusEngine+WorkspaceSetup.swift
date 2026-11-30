@@ -124,6 +124,8 @@ extension NexusEngine {
 
     enum SetupResult: Equatable {
         case stored(WorkspaceState)
+        // The settings of the site changed during the setup. The workspace gets a new setup.
+        case outdated
         case workspaceRemoved
         case notSaved
     }
@@ -132,6 +134,7 @@ extension NexusEngine {
         let preparing = WorkspaceState.preparing.title
 
         return switch result {
+        case .outdated: "The settings of the site changed during the setup of the workspace \(name). Nexus sets it up again."
         case .stored(.preparing): "The setup of the workspace \(name) ended without a result. The workspace stays in \(preparing)."
         case .stored(let state): "The setup of the workspace \(name) ended: \(state.title).\(state.reason.map { " \($0)" } ?? "")"
         case .workspaceRemoved: "The setup of the workspace \(name) ended. The workspace was removed during the setup."
@@ -143,7 +146,8 @@ extension NexusEngine {
     // only the results of the setup go into the record. A moved worktree needs a new setup. The
     // worktree can be gone by now. The record then stays gone.
     private func store(_ finished: Workspace, key: String) async -> SetupResult {
-        let stored = setupIsOutdated ? .preparing : finished.state
+        let isOutdated = setupIsOutdated
+        let stored = isOutdated ? .preparing : finished.state
         setupIsOutdated = false
 
         do {
@@ -169,7 +173,11 @@ extension NexusEngine {
                 return true
             }
 
-            return found ? .stored(stored) : .workspaceRemoved
+            guard found else {
+                return .workspaceRemoved
+            }
+
+            return isOutdated ? .outdated : .stored(stored)
         } catch {
             return .notSaved
         }
@@ -178,7 +186,8 @@ extension NexusEngine {
     // New keys and new hosts of a site must also reach the workspaces that exist. A second setup
     // keeps the Redis indexes and the ports of a workspace. A setup that runs now started with the
     // old values, so it gets a new run.
-    func setUpWorkspacesAgain(keys: Set<String>) async throws {
+    // settles: the change comes from an edit of the site, and more edits can follow at once.
+    func setUpWorkspacesAgain(keys: Set<String>, settles: Bool = false) async throws {
         setupIsOutdated = setupIsOutdated || runningSetupKey.map(keys.contains) == true
 
         try await stateStore.update { state in
@@ -190,7 +199,18 @@ extension NexusEngine {
         }
 
         applySitesSoon()
-        startWorkspaceSetups()
+
+        guard settles, siteEditSettle > .zero else {
+            startWorkspaceSetups()
+            return
+        }
+
+        let settle = siteEditSettle
+
+        Task {
+            try? await Task.sleep(for: settle)
+            startWorkspaceSetups()
+        }
     }
 
     // D40: this also works when the setting of the site is off and for a worktree from before the

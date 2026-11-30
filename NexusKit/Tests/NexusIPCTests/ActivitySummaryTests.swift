@@ -9,6 +9,15 @@ struct ActivitySummaryTests {
         #expect(NexusRequest.install(name: "php", line: "8.5").activitySummary == "install php 8.5")
     }
 
+    @Test func aRequestLineNamesTheAppOrTheCommandAndAnAgentOnlyOneTime() {
+        #expect(RequestSender.name(ofExecutable: "/Applications/Nexus.app/Contents/MacOS/Nexus") == "app")
+        #expect(RequestSender.name(ofExecutable: "/Applications/Nexus.app/Contents/Helpers/nexus") == "nexus command")
+        #expect(RequestSender.name(ofExecutable: "/usr/local/bin/other") == "other")
+        #expect(RequestSender.summary(of: .install(name: "php", line: "8.5"), sender: "nexus command") == "install php 8.5 (nexus command)")
+        #expect(RequestSender.summary(of: .install(name: "php", line: "8.5"), sender: nil) == "install php 8.5")
+        #expect(RequestSender.summary(of: .fromAgent(agent: "Claude Code", request: .install(name: "php", line: "8.5")), sender: "nexus command") == "install php 8.5 (Claude Code)")
+    }
+
     @Test func theRemovalOfWorkspacesNamesTheSiteAndEachWorkspace() {
         #expect(NexusRequest.removeWorkspaces(host: "shop.test", names: ["a", "b"]).activitySummary == "removeWorkspaces shop.test a b")
     }

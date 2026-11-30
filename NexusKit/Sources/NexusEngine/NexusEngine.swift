@@ -393,6 +393,9 @@ public actor NexusEngine {
     let logPageStore = LogPageStore()
     // The setup of a workspace waits until vendor and node_modules have no change for this time.
     let workspaceFolderQuiet: Duration
+    // The app saves each section of the Site screen by itself. So edits come in a row, and one
+    // setup after the last edit is enough.
+    let siteEditSettle: Duration
 
     public init(
         paths: NexusPaths,
@@ -405,6 +408,7 @@ public actor NexusEngine {
         systemFiles: SystemDNSFiles = SystemDNSFiles(),
         helperRetryDelay: Duration = .seconds(5),
         workspaceFolderQuiet: Duration = .seconds(6),
+        siteEditSettle: Duration = .seconds(2),
         serverGate: any WorkspaceServerGate = NoServerGate(),
         dumpLibrarySource: URL? = nil,
         servesDumpPage: Bool = false,
@@ -433,6 +437,7 @@ public actor NexusEngine {
         self.systemFiles = systemFiles
         self.helperRetryDelay = helperRetryDelay
         self.workspaceFolderQuiet = workspaceFolderQuiet
+        self.siteEditSettle = siteEditSettle
         self.serverGate = serverGate
         self.dumpLibrarySource = dumpLibrarySource
         self.unregister = unregister
@@ -1379,6 +1384,12 @@ public actor NexusEngine {
     }
 
     func install(name: String, line: String) async throws -> String {
+        // The check comes before the download of the manifest. That download can take long while
+        // other packages download.
+        if installTargets.contains("\(name)-\(line)") {
+            return try await joinInstall(name: name, line: line)
+        }
+
         guard let package = try await manifest().package(named: name, line: line) else {
             throw RuntimeError.unsupported("The manifest has no \(name) \(line).")
         }
@@ -1401,7 +1412,7 @@ public actor NexusEngine {
         // cannot both pass.
         let target = "\(name)-\(line)"
         guard !installTargets.contains(target) else {
-            throw RuntimeError.unsupported("Nexus installs \(name) \(line) already. Wait until it ends, or stop it.")
+            return try await joinInstall(name: name, line: line)
         }
 
         if let current, let id = catalog.serviceID(for: current) {
@@ -1444,6 +1455,20 @@ public actor NexusEngine {
 
         servicesChanged()
         return "\(runtime.name) \(runtime.line) is updated from \(current.version) to \(runtime.version) in \(folder)\(tools)"
+    }
+
+    // A second request for a package that downloads waits for the first one, and gets its result.
+    // The first run of the app, a nexus command and an agent can ask for the same package.
+    private func joinInstall(name: String, line: String) async throws -> String {
+        while installTargets.contains("\(name)-\(line)") {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        guard let runtime = await installer.installed(name: name, line: line) else {
+            throw RuntimeError.unsupported("The other install of \(name) \(line) ended, and \(name) \(line) is not installed. Try again.")
+        }
+
+        return "\(runtime.name) \(runtime.version) is installed in \(runtime.folder.path(percentEncoded: false))"
     }
 
     private func replaceRuntime(with prepared: PreparedRuntime) async throws -> InstalledRuntime {

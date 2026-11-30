@@ -8,10 +8,13 @@ public struct HerdSetup: Sendable, Equatable {
     public struct Link: Sendable, Equatable {
         public let names: [String]
         public let folder: URL
+        // A link can point to a folder that the user deleted.
+        public let folderExists: Bool
 
-        public init(names: [String], folder: URL) {
+        public init(names: [String], folder: URL, folderExists: Bool = true) {
             self.names = names
             self.folder = folder
+            self.folderExists = folderExists
         }
     }
 
@@ -131,7 +134,7 @@ public enum HerdReader {
             }
         }
 
-        return folders.map { HerdSetup.Link(names: $0.names, folder: $0.folder) }
+        return folders.map { HerdSetup.Link(names: $0.names, folder: $0.folder, folderExists: FileManager.default.fileExists(atPath: $0.folder.path(percentEncoded: false))) }
     }
 
     static func siteFiles(in nginx: URL, templates: StubTemplates?) -> [HerdSetup.SiteFile] {

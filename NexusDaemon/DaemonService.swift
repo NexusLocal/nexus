@@ -33,6 +33,7 @@ final class DaemonService: NSObject, NSXPCListenerDelegate, NexusDaemonXPCServic
     func handle(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
         let engine = engine
         let activity = activity
+        let sender = NSXPCConnection.current().flatMap { RequestSender.name(ofProcess: $0.processIdentifier) }
 
         Task {
             let response: NexusResponse
@@ -42,7 +43,7 @@ final class DaemonService: NSObject, NSXPCListenerDelegate, NexusDaemonXPCServic
                 response = await engine.handle(decoded)
 
                 if !decoded.onlyReads || response.failed {
-                    activity.write("request", "\(decoded.activitySummary): \(response.activitySummary)")
+                    activity.write("request", "\(RequestSender.summary(of: decoded, sender: sender)): \(response.activitySummary)")
                 }
             } catch let unknown as UnknownRequestFields {
                 activity.write("request", "refused: \(unknown)")

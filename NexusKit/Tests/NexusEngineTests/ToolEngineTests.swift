@@ -255,7 +255,7 @@ extension NexusEngineTests {
         #expect(chosenInfo?.node == "24")
         #expect(back.doneMessage?.contains("nexus node and nexus npm use the Node version of the project in its folder.") == true)
         #expect(await engine.stateStore.current().sites.first { $0.host == "shop.test" }?.node == nil)
-        #expect(missing == .failure(message: "Node 26 is not installed. Run: nexus install node 26"))
+        #expect(missing == .failure(message: "Nexus saved none of these changes. Node 26 is not installed. Run: nexus install node 26"))
         #expect(sites["shop.test"]?.projectNode == NodeChoice(line: "22", reason: "from .nvmrc"))
         #expect(sites["shop.test"]?.node == "22")
         #expect(sites["blog.test"]?.projectNode == nil)

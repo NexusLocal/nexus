@@ -187,6 +187,34 @@ struct HerdMovePlannerTests {
         #expect(HerdMoveText.nothingToMove(nil) == "Nexus found no sites of Herd, Valet or Local on this Mac.")
     }
 
+    @Test func aLinkToAFolderThatIsGoneGetsANoteAndNoSite() throws {
+        let folders = try Folders()
+        defer { folders.remove() }
+        let api = try folders.folder("api")
+        let gone = folders.root.appending(path: "gone", directoryHint: .isDirectory)
+        let setup = HerdSetup(links: [HerdSetup.Link(names: ["api"], folder: api), HerdSetup.Link(names: ["old", "old-v2"], folder: gone, folderExists: false)], defaultPHP: "8.5")
+
+        let plan = HerdMovePlanner.plan(setup: setup, facts: facts(home: folders.root))
+
+        #expect(plan.sites.map(\.hosts) == [["api.test"]])
+        #expect(plan.notes == ["old.test and old-v2.test of Herd point to \(gone.plain), and that folder is gone. So the move leaves them out."])
+    }
+
+    @Test func aDatabaseWhileHerdDoesNotRunAsksToStartHerd() throws {
+        let folders = try Folders()
+        defer { folders.remove() }
+        let herd = try folders.folder("Herd")
+        let blog = try folders.folder("Herd/blog")
+        let projects = [blog.plain: laravel(["DB_CONNECTION": "mysql", "DB_DATABASE": "blog"])]
+        var stopped = facts(home: folders.root, projects: projects)
+        stopped.herdRuns = false
+
+        let plan = HerdMovePlanner.plan(setup: HerdSetup(parkedFolders: [herd], defaultPHP: "8.5"), facts: stopped)
+
+        #expect(plan.databases.isEmpty)
+        #expect(plan.notes == ["Herd does not run, so Nexus cannot copy the database blog from port 3306. Start Herd, then open this sheet again."])
+    }
+
     @Test func aDatabaseOnAServerThatDoesNotRunGetsANoteAndNoCopy() throws {
         let folders = try Folders()
         defer { folders.remove() }

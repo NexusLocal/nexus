@@ -46,6 +46,12 @@ extension NexusEngine {
 
         let parent = URL(filePath: (worktree as NSString).deletingLastPathComponent, directoryHint: .isDirectory)
         var projectFolder: String?
+        var hookWarning = ""
+
+        // A git hook of the project, such as post-checkout, often runs composer or npm. So git gets
+        // the PHP of the site and the links of Nexus, the same as a workspace command.
+        let tool = try? await toolCommand(.php, folder: ProjectFolder.projectFolder(of: site), inSetup: true)
+        let add = Command(executable: git, arguments: ["-C", repository, "worktree", "add"] + arguments, environment: environment(of: tool))
 
         defer {
             if let projectFolder {
@@ -65,15 +71,20 @@ extension NexusEngine {
                 await excludeWorktreeFolder(of: repository, git: git, worktree: worktree)
             }
 
-            _ = try await CommandRunner.run(Command(executable: git, arguments: ["-C", repository, "worktree", "add"] + arguments))
+            _ = try await CommandRunner.run(add)
         } catch {
-            throw RuntimeError.unsupported("git did not make the worktree \(worktree). \(ErrorText.plain(error))")
+            // git gives the exit status of a failed hook, also when it made the worktree.
+            guard FileManager.default.fileExists(atPath: (worktree as NSString).appendingPathComponent(".git")) else {
+                throw RuntimeError.unsupported("git did not make the worktree \(worktree). \(ErrorText.plain(error))")
+            }
+
+            hookWarning = " A git hook of the project failed: \(ErrorText.plain(error))"
         }
 
         let workspace = try await createWorkspace(folder: worktree, databases: databases)
         let start = existing ? "the branch \(branch)" : "the new branch \(branch)"
 
-        return "git made the worktree \(worktree) on \(start). \(workspace)"
+        return "git made the worktree \(worktree) on \(start).\(hookWarning) \(workspace)"
     }
 
     // The folder in the project must not show in git status. Only the worktree folder goes into the

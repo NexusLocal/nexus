@@ -69,6 +69,12 @@ enum HerdMovePlanner {
 
         for link in setup.links where !worktrees.contains(folderPath(link.folder)) {
             let hosts = link.names.map { "\($0).\(setup.tld)" }
+
+            guard link.folderExists else {
+                notes.append("\(EnglishList.joined(hosts)) of \(facts.source.name) \(hosts.count == 1 ? "points" : "point") to \(folderPath(link.folder)), and that folder is gone. So the move leaves \(hosts.count == 1 ? "it" : "them") out.")
+                continue
+            }
+
             sites.removeAll { $0.hosts.first.map(hosts.contains) == true }
             sites.append(siteItem(hosts: hosts, folder: link.folder, parkedIn: nil, setup: setup, facts: facts, php: php(for: hosts[0])))
         }
@@ -102,7 +108,11 @@ enum HerdMovePlanner {
         let found = databaseItems(sites: sites, facts: facts)
         let stopped = found.filter { $0.socket == nil && $0.port.map { facts.servers[$0] == nil } == true }
         let databases = found.filter { item in !stopped.contains { $0.id == item.id } }
-        notes += stopped.map { "The server of the database \($0.name) on port \($0.port ?? 0) does not run, so Nexus cannot copy it. Start that server, then open this sheet again." }
+        notes += stopped.map { database in
+            facts.herdRuns
+                ? "The server of the database \(database.name) on port \(database.port ?? 0) does not run, so Nexus cannot copy it. Start that server, then open this sheet again."
+                : "\(facts.source.name) does not run, so Nexus cannot copy the database \(database.name) from port \(database.port ?? 0). Start \(facts.source.name), then open this sheet again."
+        }
         let redis = redisItems(sites: sites, facts: facts)
         let ini = iniItems(setup: setup, phpLines: phpLines)
         let envFiles = sites.compactMap { site -> HerdMovePlan.EnvItem? in

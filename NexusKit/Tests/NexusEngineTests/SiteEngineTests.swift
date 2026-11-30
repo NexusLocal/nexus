@@ -55,6 +55,7 @@ extension NexusEngineTests {
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
             workspaceFolderQuiet: .zero,
+            siteEditSettle: .zero,
             serverGate: serverGate,
             dumpLibrarySource: dumpLibrarySource,
             servesDumpPage: servesDumpPage,
@@ -195,7 +196,7 @@ extension NexusEngineTests {
 
         let response = await engine.handle(.editSite(host: "shop.test", change: SiteChange(command: Site.commandFromProject)))
 
-        #expect(response == .failure(message: "Only a Node.js app has a command. Add --runs-as node."))
+        #expect(response == .failure(message: "Nexus saved none of these changes. Only a Node.js app has a command. Add --runs-as node."))
         #expect(await engine.stateStore.current().sites.first?.kind == .php)
     }
 
@@ -231,7 +232,7 @@ extension NexusEngineTests {
 
         #expect(chosen == .done(message: "https://shop.test runs the Node.js app in \(app.path(percentEncoded: false)) with pnpm dev --port {port:app}."))
         #expect(stored == "pnpm dev --port {port:app}")
-        #expect(empty == .failure(message: "A command is one line, for example npm run dev. Use project for the script of package.json."))
+        #expect(empty == .failure(message: "Nexus saved none of these changes. A command is one line, for example npm run dev. Use project for the script of package.json."))
         #expect(back == .done(message: "https://shop.test runs the Node.js app in \(app.path(percentEncoded: false)) with pnpm run dev."))
         #expect(await engine.stateStore.current().sites.first?.command == nil)
         #expect(shown?.projectCommand == "pnpm run dev")

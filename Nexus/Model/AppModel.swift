@@ -6,6 +6,7 @@ import NexusMCP
 import NexusRuntime
 import NexusSupervisor
 import Observation
+import ServiceManagement
 
 enum SidebarItem: Hashable {
     case overview
@@ -990,6 +991,11 @@ final class AppModel {
             return nil
         }
 
+        // A line for each request that cannot reach nexusd yet says nothing about a problem.
+        if nexusdWaitsForAllow {
+            return .failure("Nexus starts its background service after you click Allow… in the first run.")
+        }
+
         if waitsForNewNexusd, !request.isSafeForAnOlderNexusd {
             ActivityTracker.log.write("request", "\(request.activitySummary) waits for the new nexusd")
             return .failure(waitsForNewNexusdText)
@@ -1107,6 +1113,15 @@ final class AppModel {
         switching[key] = nil
     }
 
+    // A new user turns nexusd on with Allow… in the first run (plan.md, the order of the steps).
+    // Until then, nexusd cannot answer, and a banner about it would only alarm. After the first run,
+    // the app asks launchd no more. A check for .notRegistered alone let the requests through in the
+    // VM test of 2026-11-30, so each state but .enabled counts.
+    var nexusdWaitsForAllow: Bool {
+        !AppPreference.isOn(AppPreference.firstRunDone)
+            && SMAppService.agent(plistName: "\(NexusIdentifiers.daemon).plist").status != .enabled
+    }
+
     private func watchNexusd() {
         let feed = NexusEventFeed()
         self.client = NexusClient()
@@ -1175,7 +1190,7 @@ final class AppModel {
             show(change)
         case .unreachable(let reason):
             sitesSinceConnection = false
-            nexusdProblem = .unreachable(reason)
+            nexusdProblem = nexusdWaitsForAllow ? nil : .unreachable(reason)
             versionCheck.connectionEnded()
             planRestartAtTheDeadline()
             show(TaskList(tasks: []))

@@ -37,7 +37,7 @@ enum ActivityTracker {
 
             MainActor.assumeIsolated {
                 if let window {
-                    log.write("window", window.title.isEmpty ? "A window without a title" : window.title)
+                    log.write("window", windowName(window))
                 }
             }
         }
@@ -48,16 +48,38 @@ enum ActivityTracker {
         }
     }
 
+    // Another app, such as a window switcher, can send a mouse-down far outside a window to bring
+    // that window to the front. That is no click, and the line of the window shows the change.
     private static func logClick(_ event: NSEvent) {
-        let window = event.window?.title ?? ""
-        let place = "the point \(Int(event.locationInWindow.x)), \(Int(event.locationInWindow.y))"
+        let window = event.window
 
-        log.write("click", "\(nameOfClickedControl() ?? place) in window \"\(window)\"")
+        if let window, !NSRect(origin: .zero, size: window.frame.size).contains(event.locationInWindow) {
+            return
+        }
+
+        let point = window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
+        let place = "the point \(Int(event.locationInWindow.x)), \(Int(event.locationInWindow.y))"
+        let windowPlace = window.map { "in window \"\(windowName($0))\"" } ?? "outside the windows of Nexus"
+
+        log.write("click", "\(nameOfClickedControl(at: point) ?? place) \(windowPlace)")
+    }
+
+    // A sheet has no title of its own. Its parent window tells where it is.
+    private static func windowName(_ window: NSWindow) -> String {
+        if !window.title.isEmpty {
+            return window.title
+        }
+
+        if let parent = window.sheetParent, !parent.title.isEmpty {
+            return "A sheet of \(parent.title)"
+        }
+
+        return "A window without a title"
     }
 
     // SwiftUI often gives the name to a parent of the element under the pointer.
-    private static func nameOfClickedControl() -> String? {
-        var element = NSApplication.shared.accessibilityHitTest(NSEvent.mouseLocation) as? any NSAccessibilityProtocol
+    private static func nameOfClickedControl(at point: NSPoint) -> String? {
+        var element = NSApplication.shared.accessibilityHitTest(point) as? any NSAccessibilityProtocol
 
         for _ in 0..<4 {
             guard let current = element, current.accessibilityRole() != .window else {

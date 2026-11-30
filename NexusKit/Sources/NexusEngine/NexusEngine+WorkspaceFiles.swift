@@ -67,12 +67,31 @@ extension NexusEngine {
         }
 
         await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet)
+        await waitForAutoload(in: folders.worktree)
 
         for lockFile in Self.otherLockFiles where Self.lockFile(lockFile, differsIn: folders) {
             warnings.append("\(lockFile) is different from the main checkout, so node_modules can be out of date. Run the install in the worktree.")
         }
 
         workspace.warnings = warnings
+    }
+
+    // A git hook or a script can run composer install in a new worktree. Then vendor exists before
+    // the clone, so Nexus keeps it. Composer resolves and downloads first, and it writes
+    // vendor/autoload.php last. The probe needs that file. The wait is five times the quiet time.
+    // When the file comes later, the watch of the configurations starts a new setup.
+    private func waitForAutoload(in folder: String) async {
+        let exists = { (path: String) in FileManager.default.fileExists(atPath: "\(folder)/\(path)") }
+
+        guard exists("composer.json"), exists("vendor") else {
+            return
+        }
+
+        let end = ContinuousClock.now + workspaceFolderQuiet * 5
+
+        while !watchingStopped, !exists("vendor/autoload.php"), ContinuousClock.now < end {
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private func clone(in folders: FileFolders, git: URL, leavingOut leftOut: [String] = []) async -> [String] {
@@ -222,18 +241,50 @@ extension NexusEngine {
         let entries = Self.distinct(automatic + WorkspaceFiles.chosen(ignoredInMain, paths: chosen))
             .filter { entry in !exists("\(worktree)/\(entry)") && !leftOut.contains { entry.hasPrefix($0) } && !holdsWorktree(entry) }
         let ignored = try await GitTool.ignored(entries.filter { !Self.isBehindLink($0, in: worktree) }, in: worktree, git: git)
-        var warnings = Self.warning(for: entries.filter { !ignored.contains($0) })
+        let warnings = Self.warning(for: entries.filter { !ignored.contains($0) })
 
-        for entry in entries where ignored.contains(entry) {
-            // A clone can take long, and git can remove or move the worktree in that time. A
-            // clone would make that folder again. A stop of nexusd also ends the setup.
-            guard !watchingStopped, FileManager.default.fileExists(atPath: worktree) else {
+        guard !watchingStopped else {
+            return warnings
+        }
+
+        // One task outside the actor clones all entries. A wait for the actor after each entry made
+        // a list of hundreds of small files take a minute (issue #10).
+        let order = Self.cloneOrder(entries.filter(ignored.contains))
+
+        return warnings + (await Task.detached { Self.cloneEntries(order, in: folders) }.value)
+    }
+
+    // vendor and node_modules come first, because a start script or an agent waits for them
+    // (issue #10). Laravel ignores each file in storage/framework, so git can list hundreds of single
+    // files before vendor. Other folders come before single files.
+    static func cloneOrder(_ entries: [String]) -> [String] {
+        let installerFolders = Set(installers.map(\.folder))
+        let rank = { (entry: String) in
+            guard entry.hasSuffix("/") else {
+                return 2
+            }
+
+            return installerFolders.contains((RealPath.trimmed(entry) as NSString).lastPathComponent) ? 0 : 1
+        }
+
+        return entries.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .map(\.element)
+    }
+
+    // A clone can take long, and git can remove or move the worktree in that time. A clone would
+    // make that folder again. Another program can make a path during the clone. Its file or folder
+    // stays.
+    private static func cloneEntries(_ entries: [String], in folders: FileFolders) -> [String] {
+        var warnings: [String] = []
+
+        for entry in entries {
+            guard FileManager.default.fileExists(atPath: folders.worktree) else {
                 return warnings
             }
 
-            // Another program can make the path during the clone. Its file or folder stays.
             do {
-                try await clone(entry, in: folders)
+                try cloneEntry(entry, in: folders)
             } catch FileCloneError.targetExists, CocoaError.fileWriteFileExists {
                 continue
             } catch {
@@ -266,13 +317,13 @@ extension NexusEngine {
             : ["git does not ignore \(first) and \(paths.count - 1) more paths in this worktree, so Nexus does not clone them."]
     }
 
-    private func clone(_ entry: String, in folders: FileFolders) async throws {
+    private static func cloneEntry(_ entry: String, in folders: FileFolders) throws {
         let path = RealPath.trimmed(entry)
         let source = "\(folders.main)/\(path)"
         let target = "\(folders.worktree)/\(path)"
 
         guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: source) else {
-            try await Self.cloneOutsideTheActor(source, to: target) { clone in
+            try FileClone.clone(source, to: target) { clone in
                 try WorkspaceFiles.repairClone(at: clone, of: path, mainFolder: folders.main, repository: folders.repository)
             }
             return

@@ -674,6 +674,29 @@ extension NexusEngineTests {
         #expect(digest() != third)
     }
 
+    @Test func vendorAndNodeModulesComeFirstThenFoldersThenSingleFiles() {
+        let listed = ["storage/framework/views/a.php", "node_modules/", "public/build/", "storage/framework/cache/b", "backend/vendor/", ".env.testing", "vendor/"]
+
+        #expect(NexusEngine.cloneOrder(listed) == ["node_modules/", "backend/vendor/", "vendor/", "public/build/", "storage/framework/views/a.php", "storage/framework/cache/b", ".env.testing"])
+    }
+
+    @Test func theConfigurationDigestChangesWhenAMissingAutoloadFileArrives() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.path(percentEncoded: false)
+        try writeFile("DB_DATABASE=shop\n", to: ".env", in: root)
+        try writeFile("{}", to: "composer.json", in: root)
+        try writeFile("", to: "vendor/laravel/.keep", in: root)
+        let missing = NexusEngine.configurationDigest(of: folder, in: folder)
+        let missingWithoutAutoload = NexusEngine.configurationDigest(of: folder, in: folder, countsAutoload: false)
+
+        try writeFile("<?php", to: "vendor/autoload.php", in: root)
+
+        #expect(NexusEngine.configurationDigest(of: folder, in: folder) != missing)
+        #expect(NexusEngine.configurationDigest(of: folder, in: folder) == missingWithoutAutoload)
+        #expect(NexusEngine.configurationDigest(of: folder, in: folder, countsAutoload: false) == missingWithoutAutoload)
+    }
+
     @Test func theConfigurationDigestOfASubfolderFollowsTheGitignoreOfTheWorktree() throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1556,6 +1579,27 @@ extension NexusEngineTests {
         #expect(FileManager.default.fileExists(atPath: worktree.appending(path: ".git").path(percentEncoded: false)))
         #expect(await workspaces(engine).map(\.name) == ["feature-login"])
         #expect(status.trimmed.isEmpty)
+    }
+
+    @Test func aGitHookGetsTheLinksOfNexusAndItsFailureIsAWarning() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let engine = try await worktreeEngine(root: root, shop: shop, automatic: false)
+        let hook = shop.appending(path: ".git/hooks/post-checkout")
+        let seen = root.appending(path: "hook-path.txt")
+        try Data("#!/bin/sh\necho \"$PATH\" > '\(seen.path(percentEncoded: false))'\nexit 1\n".utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path(percentEncoded: false))
+
+        guard case .done(let message) = await engine.handle(.createWorktree(folder: shop.path(percentEncoded: false), branch: "hooked")) else {
+            Issue.record("Nexus stopped on the failed hook")
+            return
+        }
+
+        let path = try String(contentsOf: seen, encoding: .utf8)
+        #expect(message.contains("A git hook of the project failed"))
+        #expect(path.contains(await engine.commandLinks))
+        #expect(await workspaces(engine).map(\.name) == ["hooked"])
     }
 
     @Test func aChosenEnvFileGetsTheKeysOfTheWorkspaceOnlyWhereItSharesTheMainValue() {
@@ -4729,9 +4773,32 @@ extension NexusEngineTests {
 
         let response = await engine.handle(.editSite(host: "shop.test", change: SiteChange(workspaceKeys: [WorkspaceEnvKey(key: "TWO WORDS", value: "1")])))
 
-        #expect(response == .failure(message: "TWO WORDS is not a valid env key. Use letters, digits and underscores, for example SCOUT_PORT."))
+        #expect(response == .failure(message: "Nexus saved none of these changes. TWO WORDS is not a valid env key. Use letters, digits and underscores, for example SCOUT_PORT."))
         let store = await engine.stateStore
         #expect(await store.current().sites.first?.workspaceKeys == nil)
+    }
+
+    @Test func vendorAmongTheWorkspaceFilesGetsANoteAndTheOtherValuesStay() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4", workspaceFiles: ["auth.json"])]
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("php", "8.4")])
+
+        let both = await engine.handle(.editSite(host: "shop.test", change: SiteChange(workspaceCommands: ["php artisan cache:clear"], workspaceFiles: ["vendor", ".cache/phpstan"])))
+        let onlyVendor = await engine.handle(.editSite(host: "shop.test", change: SiteChange(workspaceFiles: ["vendor/bin"])))
+
+        guard case .done(let message) = both, case .done(let onlyVendorMessage) = onlyVendor else {
+            Issue.record("Nexus refused the change: \(both), \(onlyVendor)")
+            return
+        }
+
+        #expect(message.contains("Each workspace gets vendor already, so Nexus left it out of the files for workspaces."))
+        #expect(onlyVendorMessage.contains("Each workspace gets vendor/bin already"))
+        let site = await engine.stateStore.current().sites.first
+        #expect(site?.workspaceCommands == ["php artisan cache:clear"])
+        #expect(site?.workspaceFiles == [".cache/phpstan"])
     }
 
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))

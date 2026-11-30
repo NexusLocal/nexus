@@ -267,6 +267,11 @@ public enum PortInspector {
     }
 
     public static func owner(of port: Int) -> PortOwner? {
+        owners(of: port).first
+    }
+
+    // Two programs can listen on one port, for example one on 127.0.0.1 and one on all addresses.
+    public static func owners(of port: Int) -> [PortOwner] {
         let process = Process()
         process.executableURL = URL(filePath: "/usr/sbin/lsof")
         process.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"]
@@ -277,37 +282,42 @@ public enum PortInspector {
         do {
             try ProcessLaunch.run(process)
         } catch {
-            return nil
+            return []
         }
 
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
+        return listeners(inFieldOutput: String(decoding: data, as: UTF8.self)).map { listener in
+            let main = ProcessTable.mainProcess(of: listener.pid)
+
+            return PortOwner(
+                pid: listener.pid,
+                command: listener.command,
+                executable: executablePath(of: listener.pid),
+                mainPID: main?.pid,
+                mainProcessIsOwn: main.map { $0.user == getuid() },
+                mainExecutable: main.flatMap { executablePath(of: $0.pid) }
+            )
+        }
+    }
+
+    // lsof -F gives a "p" line for each process, then its "c" line and a line for each file.
+    static func listeners(inFieldOutput output: String) -> [(pid: Int32, command: String)] {
+        var listeners: [(pid: Int32, command: String)] = []
         var pid: Int32?
-        var command: String?
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            if line.hasPrefix("p"), pid == nil {
+
+        for line in output.split(separator: "\n") {
+            if line.hasPrefix("p") {
                 pid = Int32(line.dropFirst())
             }
-            if line.hasPrefix("c"), command == nil {
-                command = String(line.dropFirst())
+
+            if line.hasPrefix("c"), let current = pid, !listeners.contains(where: { $0.pid == current }) {
+                listeners.append((current, String(line.dropFirst())))
             }
         }
 
-        guard let pid, let command else {
-            return nil
-        }
-
-        let main = ProcessTable.mainProcess(of: pid)
-
-        return PortOwner(
-            pid: pid,
-            command: command,
-            executable: executablePath(of: pid),
-            mainPID: main?.pid,
-            mainProcessIsOwn: main.map { $0.user == getuid() },
-            mainExecutable: main.flatMap { executablePath(of: $0.pid) }
-        )
+        return listeners
     }
 
     public static func executablePath(of pid: Int32) -> String? {

@@ -165,6 +165,25 @@ struct PortInspectorTests {
         #expect(await stopsAccepting { PortInspector.acceptsConnections(socket: path) })
     }
 
+    @Test func theFieldLinesOfLsofGiveEachListenerOnce() {
+        let output = "p4375\ncmysqld\nf21\nf23\np81832\ncmysqld\nf19\np4375\ncmysqld\nf24\n"
+
+        let listeners = PortInspector.listeners(inFieldOutput: output)
+
+        #expect(listeners.map(\.pid) == [4375, 81832])
+        #expect(listeners.map(\.command) == ["mysqld", "mysqld"])
+    }
+
+    @Test func aServerOfNexusOrNexusDevBelongsToNexus() {
+        let nexus = PortOwner(pid: 1, command: "mysqld", executable: "/Users/a/Library/Application Support/Nexus/runtimes/mysql/8.4/bin/mysqld")
+        let dev = PortOwner(pid: 2, command: "mysqld", executable: "/Users/a/Library/Application Support/Nexus Dev/runtimes/mysql/8.4/bin/mysqld")
+        let herd = PortOwner(pid: 3, command: "mysqld", executable: "/Users/a/Library/Application Support/Herd/bin/mysqld")
+
+        #expect(nexus.application == "Nexus")
+        #expect(dev.application == "Nexus Dev")
+        #expect(herd.application == "Herd")
+    }
+
     @Test func theLinesOfLsofGiveThePortsOnBothSidesOfAConnection() {
         let output = "p123\nf10\nn[::1]:20005->[::1]:51234\np456\nf11\nn127.0.0.1:51300->127.0.0.1:20007\nn127.0.0.1:3306->127.0.0.1:51400\n"
 

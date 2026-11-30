@@ -1065,82 +1065,113 @@ extension NexusEngine {
         return (["\(host) is removed."] + warnings).joined(separator: "\n")
     }
 
+    // A path that each workspace gets already, such as vendor, does not refuse the other values of
+    // the change. It stays out of the list with a note.
+    static func chosenWorkspaceFiles(_ values: [String]) throws -> (files: [String], automatic: [String]) {
+        var files: [String] = []
+        var automatic: [String] = []
+
+        for value in values where !value.trimmingCharacters(in: .whitespaces).isEmpty {
+            do {
+                files.append(try Site.workspaceFile(value))
+            } catch WorkspaceFileError.automatic(let path) {
+                automatic.append(path)
+            }
+        }
+
+        return (distinct(files), distinct(automatic))
+    }
+
     // A parked site gets an added site with the same host, so its new settings stay. An added
     // site keeps its place in the list, so its place in the sidebar does not change.
     func editSite(_ host: String, change: SiteChange) async throws -> String {
         let state = await stateStore.current()
         var site = try resolvedSite(host, in: state)
         let kindBefore = site.kind
+        var automaticFiles: [String] = []
 
-        if let php = change.php {
-            site.php = try await phpLine(php)
-        }
-        if let server = change.server {
-            site.server = server
-        }
-        if let aliases = change.aliases {
-            site.aliases = try aliases.map { try HostName.validatedAlias($0, tld: state.tld) }
-        }
-        if let node = change.node {
-            site.node = try await nodeLine(node)
-        }
-        if let automaticWorkspaces = change.automaticWorkspaces {
-            site.automaticWorkspaces = automaticWorkspaces
-        }
-        if let workspaceKeys = change.workspaceKeys {
-            if let wrong = workspaceKeys.first(where: { !$0.hasValidName }) {
-                throw RuntimeError.unsupported("\(wrong.key) is not a valid env key. Use letters, digits and underscores, for example SCOUT_PORT.")
+        // One refused value stops the whole change. The message says so, because a command or the
+        // app can send more values than the one that the message names.
+        do {
+            if let php = change.php {
+                site.php = try await phpLine(php)
+            }
+            if let server = change.server {
+                site.server = server
+            }
+            if let aliases = change.aliases {
+                site.aliases = try aliases.map { try HostName.validatedAlias($0, tld: state.tld) }
+            }
+            if let node = change.node {
+                site.node = try await nodeLine(node)
+            }
+            if let automaticWorkspaces = change.automaticWorkspaces {
+                site.automaticWorkspaces = automaticWorkspaces
+            }
+            if let workspaceKeys = change.workspaceKeys {
+                if let wrong = workspaceKeys.first(where: { !$0.hasValidName }) {
+                    throw RuntimeError.unsupported("\(wrong.key) is not a valid env key. Use letters, digits and underscores, for example SCOUT_PORT.")
+                }
+
+                site.workspaceKeys = workspaceKeys
+            }
+            if let workspaceCommands = change.workspaceCommands {
+                site.workspaceCommands = Self.uniqueCommands(workspaceCommands)
+            }
+            if let backgroundCommands = change.backgroundCommands {
+                site.backgroundCommands = Self.uniqueCommands(backgroundCommands)
+            }
+            if let workspaceProcesses = change.workspaceProcesses {
+                site.workspaceProcesses = workspaceProcesses
+            }
+            if let mainProcesses = change.mainProcesses {
+                site.mainProcesses = mainProcesses
+            }
+            if let workspaceDump = change.workspaceDump {
+                site.workspaceDump = try Self.workspaceDumpPath(workspaceDump)
+            }
+            if let workspaceDumpURLs = change.workspaceDumpURLs {
+                site.workspaceDumpURLs = try Self.liveURLs(workspaceDumpURLs)
+            }
+            if let workspaceDatabases = change.workspaceDatabases {
+                site.workspaceDatabases = workspaceDatabases.kind
+            }
+            if site.workspaceDatabases == .dump {
+                guard site.workspaceDump != nil else {
+                    throw RuntimeError.unsupported("Choose the dump file first, for example: nexus site edit \(host) --workspace-dump ~/Dumps/shop.sql.gz")
+                }
+            }
+            if let workspaceSeeders = change.workspaceSeeders {
+                site.workspaceSeeders = workspaceSeeders
+            }
+            if let removalCommands = change.removalCommands {
+                site.removalCommands = Self.uniqueCommands(removalCommands)
+            }
+            if let workspaceFiles = change.workspaceFiles {
+                let chosen = try Self.chosenWorkspaceFiles(workspaceFiles)
+                automaticFiles = chosen.automatic
+
+                // Only automatic paths are no reason to empty the list. --no-workspace-files does that.
+                if !chosen.files.isEmpty || chosen.automatic.isEmpty {
+                    site.workspaceFiles = chosen.files
+                }
+            }
+            if let documentRoot = change.documentRoot {
+                site.documentRootFolder = try Site.documentRootFolder(documentRoot, in: site.folder)
             }
 
-            site.workspaceKeys = workspaceKeys
-        }
-        if let workspaceCommands = change.workspaceCommands {
-            site.workspaceCommands = Self.uniqueCommands(workspaceCommands)
-        }
-        if let backgroundCommands = change.backgroundCommands {
-            site.backgroundCommands = Self.uniqueCommands(backgroundCommands)
-        }
-        if let workspaceProcesses = change.workspaceProcesses {
-            site.workspaceProcesses = workspaceProcesses
-        }
-        if let mainProcesses = change.mainProcesses {
-            site.mainProcesses = mainProcesses
-        }
-        if let workspaceDump = change.workspaceDump {
-            site.workspaceDump = try Self.workspaceDumpPath(workspaceDump)
-        }
-        if let workspaceDumpURLs = change.workspaceDumpURLs {
-            site.workspaceDumpURLs = try Self.liveURLs(workspaceDumpURLs)
-        }
-        if let workspaceDatabases = change.workspaceDatabases {
-            site.workspaceDatabases = workspaceDatabases.kind
-        }
-        if site.workspaceDatabases == .dump {
-            guard site.workspaceDump != nil else {
-                throw RuntimeError.unsupported("Choose the dump file first, for example: nexus site edit \(host) --workspace-dump ~/Dumps/shop.sql.gz")
+            try applyKind(change, to: &site, state: state)
+
+            // A site that came as a Node.js app or a proxy site can have no PHP version yet.
+            if site.kind == .php, site.php.isEmpty {
+                site.php = try await phpLine(nil)
             }
-        }
-        if let workspaceSeeders = change.workspaceSeeders {
-            site.workspaceSeeders = workspaceSeeders
-        }
-        if let removalCommands = change.removalCommands {
-            site.removalCommands = Self.uniqueCommands(removalCommands)
-        }
-        if let workspaceFiles = change.workspaceFiles {
-            site.workspaceFiles = Self.distinct(try workspaceFiles.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(Site.workspaceFile))
-        }
-        if let documentRoot = change.documentRoot {
-            site.documentRootFolder = try Site.documentRootFolder(documentRoot, in: site.folder)
-        }
 
-        try applyKind(change, to: &site, state: state)
-
-        // A site that came as a Node.js app or a proxy site can have no PHP version yet.
-        if site.kind == .php, site.php.isEmpty {
-            site.php = try await phpLine(nil)
+            try checkUnique(site, in: state)
+        } catch {
+            // A message can end with a command, so this sentence comes first.
+            throw RuntimeError.unsupported("Nexus saved none of these changes. \(ErrorText.plain(error))")
         }
-
-        try checkUnique(site, in: state)
 
         let edited = site
         let store: @Sendable (inout EngineState) -> Void = { state in
@@ -1171,12 +1202,16 @@ extension NexusEngine {
             notes.insert("nexus node and nexus npm use \(used) in its folder.", at: 0)
         }
 
+        if !automaticFiles.isEmpty {
+            notes.insert("Each workspace gets \(EnglishList.joined(automaticFiles)) already, so Nexus left \(automaticFiles.count == 1 ? "it" : "them") out of the files for workspaces. Nexus writes .env itself, and it clones vendor and node_modules.", at: 0)
+        }
+
         let changesKind = edited.kind != kindBefore
 
         // A new {port:<name>} needs a port from a setup, and {port:reverb} also changes the .env. A
         // Node.js app needs {port:app} in each workspace.
         if change.workspaceKeys != nil || change.workspaceFiles != nil || change.aliases != nil || change.backgroundCommands != nil || change.command != nil || changesKind {
-            try await setUpWorkspacesAgain(keys: [ProjectFolder.workspaceKey(of: edited)])
+            try await setUpWorkspacesAgain(keys: [ProjectFolder.workspaceKey(of: edited)], settles: true)
         }
 
         // The plan of the main checkout comes from a probe with the PHP of a PHP site.

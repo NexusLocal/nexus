@@ -159,12 +159,13 @@ extension NexusEngine {
         return values
     }
 
-    // The program that listens on each port, with its version from --version.
+    // The program that listens on each port, with its version from --version. A server of Nexus is
+    // never the source of a move. After Herd quits, the servers of Nexus can hold the same ports.
     static func listeningServers(_ ports: Set<Int>) -> [Int: HerdMoveFacts.Server] {
         var servers: [Int: HerdMoveFacts.Server] = [:]
 
         for port in ports {
-            guard let executable = PortInspector.owner(of: port)?.executable else {
+            guard let executable = PortInspector.owners(of: port).first(where: { !isNexusServer($0) })?.executable else {
                 continue
             }
 
@@ -176,6 +177,10 @@ extension NexusEngine {
         }
 
         return servers
+    }
+
+    static func isNexusServer(_ owner: PortOwner) -> Bool {
+        ["Nexus", "Nexus Dev"].contains(owner.application)
     }
 
     static func serverKind(executable: String, versionOutput: String) -> String? {

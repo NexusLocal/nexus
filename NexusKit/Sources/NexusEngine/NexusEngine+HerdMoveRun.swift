@@ -1,4 +1,5 @@
 import Foundation
+import NexusConfig
 import NexusCore
 import NexusIPC
 import NexusLaravel
@@ -15,6 +16,8 @@ final class HerdMoveRecord: Sendable {
         var copies: [(original: String, copy: String)] = []
         // The instances that got a free port, with their standard port.
         var movedPorts: [String: Int] = [:]
+        // The hosts that Nexus could not add. The later steps leave them out.
+        var skipped: Set<String> = []
         // The instance of each copied database, by the id of the plan item, and its name there.
         var copied: [String: String] = [:]
         var names: [String: String] = [:]
@@ -69,6 +72,8 @@ extension NexusEngine {
         let log = report.appending(path: "move.log")
         FileManager.default.createFile(atPath: log.path(percentEncoded: false), contents: nil)
         let record = HerdMoveRecord()
+        let movedEarlier = await stateStore.current().movedPorts
+        record.update { $0.movedPorts = movedEarlier }
         let steps = herdMoveSteps(plan, home: home, report: report, log: log, record: record)
         let progress = TaskProgress()
         progress.update { values in
@@ -92,15 +97,74 @@ extension NexusEngine {
             }
         } catch {
             progress.failRunningStep()
+            await herdMoveGiveBackPorts(plan.source, log: log, record: record)
             Self.writeHerdReport(plan: plan, record: record, failure: ErrorText.plain(error), home: home, to: report)
             throw error
         }
 
         Self.writeHerdReport(plan: plan, record: record, failure: nil, home: home, to: report)
 
-        let sites = Count.text(plan.sites.count, "site")
-        let databases = plan.databases.isEmpty ? "" : " and \(Count.text(plan.databases.count, "database"))"
-        return "Nexus moved \(sites)\(databases) from \(name). The report is in \(report.appending(path: "report.md").path(percentEncoded: false))."
+        return Self.moveResult(plan: plan, record: record, report: report)
+    }
+
+    static func moveResult(plan: HerdMovePlan, record: HerdMoveRecord, report: URL) -> String {
+        let values = record.current
+        let sites = Count.text(plan.sites.count - values.skipped.count, "site")
+        let databases = values.copied.isEmpty ? "" : " and \(Count.text(values.copied.count, "database"))"
+        let notes = values.notes.isEmpty ? "" : " The report has \(Count.text(values.notes.count, "note")) about what did not move."
+
+        return "Nexus moved \(sites)\(databases) from \(plan.source.name).\(notes) The report is in \(report.appending(path: "report.md").path(percentEncoded: false))."
+    }
+
+    // A move that stops gives each moved instance its standard port again, when the other app no
+    // longer uses that port. Else the instance keeps its free port, and the next move moves it back.
+    func herdMoveGiveBackPorts(_ source: MoveSource, log: URL, record: HerdMoveRecord) async {
+        for (id, standard) in record.current.movedPorts.sorted(by: { $0.key < $1.key }) {
+            guard PortInspector.isFree(standard) else {
+                let current = await stateStore.current().ports[id].map { " \($0)" } ?? " that Nexus chose"
+                record.note("\(id) keeps port\(current), because port \(standard) is still in use, for example by \(source.name). The next move gives it port \(standard) again.")
+                continue
+            }
+
+            do {
+                try await herdMovePort(id, standard, keeping: nil, source: source, log: log, record: record)
+                record.note("\(id) has port \(standard) again.")
+            } catch {
+                record.note("\(id) did not get port \(standard) again: \(ErrorText.plain(error)) Run: nexus port \(id) \(standard)")
+            }
+        }
+    }
+
+    // A running instance keeps its port until a restart. So the move restarts it, else the next
+    // steps and each lookup use a port that nobody listens on. standard is the port to give back
+    // later, or nil when port is the standard port.
+    func herdMovePort(_ id: String, _ port: Int, keeping standard: Int?, source: MoveSource, log: URL, record: HerdMoveRecord) async throws {
+        Self.appendLine("$ nexus port \(id) \(port)", to: log)
+        Self.appendLine(try await setPort(id, port), to: log)
+        record.update { $0.movedPorts[id] = standard }
+        try await stateStore.update { $0.movedPorts[id] = standard }
+
+        guard await supervisor.state(of: id)?.isActive == true else {
+            return
+        }
+
+        Self.appendLine("$ nexus restart \(id)", to: log)
+        Self.appendLine(try await restart(id, cause: "The move from \(source.name)"), to: log)
+    }
+
+    // A free port of this Mac that no service of Nexus holds. A stopped service keeps its port.
+    func herdMoveFreePort(from start: Int) async -> Int {
+        let taken = takenPorts(await stateStore.current())
+
+        return (start..<(start + 200)).first { !taken.contains($0) && PortInspector.isFree($0) } ?? start
+    }
+
+    // Moves an instance from the standard port of the other app to a free port.
+    func herdMoveAside(_ id: String, standard: Int, source: MoveSource, log: URL, record: HerdMoveRecord) async throws -> Int {
+        let free = await herdMoveFreePort(from: standard + 10_000)
+        try await herdMovePort(id, free, keeping: standard, source: source, log: log, record: record)
+
+        return free
     }
 
     func herdMoveSteps(_ plan: HerdMovePlan, home: URL, report: URL, log: URL, record: HerdMoveRecord) -> [HerdMoveStep] {
@@ -241,7 +305,14 @@ extension NexusEngine {
 
                 if let line = site.php, line != parkedPHP {
                     Self.appendLine("$ nexus site edit \(host) --php \(line)", to: log)
-                    Self.appendLine(try await editSite(host, change: SiteChange(php: line)), to: log)
+
+                    do {
+                        Self.appendLine(try await editSite(host, change: SiteChange(php: line)), to: log)
+                    } catch let stopped as TaskStopped {
+                        throw stopped
+                    } catch {
+                        record.note("\(host) did not get PHP \(line): \(ErrorText.plain(error))")
+                    }
                 }
 
                 record.done("\(host) from \(site.folder)")
@@ -253,20 +324,35 @@ extension NexusEngine {
                 continue
             }
 
-            if site.kind == .proxy, let address = site.address {
-                let folder = paths.proxies.appending(path: host, directoryHint: .isDirectory)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                Self.appendLine("$ nexus site add \(folder.path(percentEncoded: false)) --host \(host) --runs-as proxy --address \(address)", to: log)
-                Self.appendLine(try await addSite(folder: folder.path(percentEncoded: false), host: host, aliases: [], php: nil, server: nil, settings: SiteChange(runsAs: .proxy, address: address)), to: log)
-                record.done("\(host) as a proxy to \(address)")
-                continue
+            // One site that Nexus cannot add must not stop the move of the other sites.
+            do {
+                try await herdMoveAddSite(site, log: log, record: record)
+            } catch let stopped as TaskStopped {
+                throw stopped
+            } catch {
+                Self.appendLine("Nexus did not add \(host): \(ErrorText.plain(error))", to: log)
+                record.update { $0.skipped.insert(host) }
+                record.note("Nexus did not add \(host): \(ErrorText.plain(error))")
             }
-
-            let aliases = Array(site.hosts.dropFirst())
-            Self.appendLine("$ nexus site add \(site.folder) --host \(host)\(aliases.isEmpty ? "" : " --alias \(aliases.joined(separator: ","))")\(site.php.map { " --php \($0)" } ?? "")", to: log)
-            Self.appendLine(try await addSite(folder: site.folder, host: host, aliases: aliases, php: site.php, server: nil), to: log)
-            record.done("\(host) from \(site.folder)")
         }
+    }
+
+    func herdMoveAddSite(_ site: HerdMovePlan.SiteItem, log: URL, record: HerdMoveRecord) async throws {
+        let host = site.hosts[0]
+
+        if site.kind == .proxy, let address = site.address {
+            let folder = paths.proxies.appending(path: host, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            Self.appendLine("$ nexus site add \(folder.path(percentEncoded: false)) --host \(host) --runs-as proxy --address \(address)", to: log)
+            Self.appendLine(try await addSite(folder: folder.path(percentEncoded: false), host: host, aliases: [], php: nil, server: nil, settings: SiteChange(runsAs: .proxy, address: address)), to: log)
+            record.done("\(host) as a proxy to \(address)")
+            return
+        }
+
+        let aliases = Array(site.hosts.dropFirst())
+        Self.appendLine("$ nexus site add \(site.folder) --host \(host)\(aliases.isEmpty ? "" : " --alias \(aliases.joined(separator: ","))")\(site.php.map { " --php \($0)" } ?? "")", to: log)
+        Self.appendLine(try await addSite(folder: site.folder, host: host, aliases: aliases, php: site.php, server: nil), to: log)
+        record.done("\(host) from \(site.folder)")
     }
 
     func herdMoveIniLines(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async throws {
@@ -286,7 +372,9 @@ extension NexusEngine {
     }
 
     func herdMoveSiteLines(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async throws {
-        for site in plan.sites where !site.ownLines.isEmpty && site.kind == .php {
+        let skipped = record.current.skipped
+
+        for site in plan.sites where !site.ownLines.isEmpty && site.kind == .php && !skipped.contains(site.hosts[0]) {
             let host = site.hosts[0]
             let current = (try? await siteLines(host: host)) ?? []
             Self.appendLine("$ nexus site lines \(host): \(site.ownLines.joined(separator: " "))", to: log)
@@ -321,10 +409,7 @@ extension NexusEngine {
             // The other app often uses the standard port too. The instance of Nexus moves to a free
             // port for the copy, and back after the other app quits.
             if port == database.port, record.current.movedPorts[id] == nil {
-                let free = Self.freePort(from: port + 10_000)
-                Self.appendLine("$ nexus port \(id) \(free)", to: log)
-                Self.appendLine(try await setPort(id, free), to: log)
-                record.update { $0.movedPorts[id] = port }
+                _ = try await herdMoveAside(id, standard: port, source: plan.source, log: log, record: record)
             }
 
             let source = DatabaseServer(host: "127.0.0.1", port: database.port, account: database.account, socket: database.socket)
@@ -345,6 +430,39 @@ extension NexusEngine {
 
                 throw RuntimeError.unsupported("Nexus could not copy the database \(database.name). \(ErrorText.plain(error))")
             }
+
+            if tools.kind == .postgresql {
+                await herdMoveRoles(from: source, to: tools, log: log, record: record)
+            }
+        }
+    }
+
+    // pg_dump --no-owner copies no roles. But the .env of a site keeps the role of the other app
+    // when the port stays the same, and a committed phpunit.xml can name a role such as postgres.
+    // Each login role of the source gets a role in Nexus. It is a member of the account of Nexus,
+    // because the copy gave the tables to that account.
+    func herdMoveRoles(from source: DatabaseServer, to tools: DatabaseTools, log: URL, record: HerdMoveRecord) async {
+        do {
+            let sourceEndpoint = DatabaseEndpoint(host: source.host, port: source.port ?? tools.kind.standardPort, account: source.account, socket: source.socket)
+            let account = try await account(of: tools)
+            let targetEndpoint = DatabaseEndpoint(host: "127.0.0.1", port: try await connectionPort(of: tools), account: account)
+            let (sourceClient, sourceWork) = try preparedClient(tools, endpoint: sourceEndpoint)
+            defer { try? FileManager.default.removeItem(at: sourceWork) }
+            let (targetClient, targetWork) = try preparedClient(tools, endpoint: targetEndpoint)
+            defer { try? FileManager.default.removeItem(at: targetWork) }
+
+            let loginRoles = "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname NOT LIKE 'pg\\_%'"
+            let wanted = try await sourceClient.rows(loginRoles).compactMap(\.first)
+            let existing = Set(try await targetClient.rows("SELECT rolname FROM pg_roles").compactMap(\.first))
+            let owner = DatabaseConfig.identifier(account.user, kind: .postgresql)
+
+            for role in wanted where !existing.contains(role) {
+                Self.appendLine("$ CREATE ROLE \(role) LOGIN IN ROLE \(account.user) on \(tools.id)", to: log)
+                try await targetClient.query("CREATE ROLE \(DatabaseConfig.identifier(role, kind: .postgresql)) LOGIN IN ROLE \(owner)")
+                record.done("The role \(role) on \(tools.id)")
+            }
+        } catch {
+            record.note("Nexus did not copy the roles of PostgreSQL to \(tools.id): \(ErrorText.plain(error))")
         }
     }
 
@@ -357,11 +475,7 @@ extension NexusEngine {
             var port = try await ports(for: runtime)[id] ?? 6379
 
             if port == item.port, record.current.movedPorts[id] == nil {
-                let free = Self.freePort(from: port + 10_000)
-                Self.appendLine("$ nexus port \(id) \(free)", to: log)
-                Self.appendLine(try await setPort(id, free), to: log)
-                record.update { $0.movedPorts[id] = port }
-                port = free
+                port = try await herdMoveAside(id, standard: port, source: plan.source, log: log, record: record)
             }
 
             Self.appendLine(try await start(id), to: log)
@@ -395,6 +509,23 @@ extension NexusEngine {
         }
     }
 
+    // The waits run at the same time, so three servers that stay take 30 seconds and not 90.
+    static func portsThatBecomeFree(_ ports: [Int], within limit: Duration) async -> Set<Int> {
+        await withTaskGroup(of: (Int, Bool).self) { group in
+            for port in Set(ports) {
+                group.addTask { (port, await PortInspector.becomesFree(port, within: limit)) }
+            }
+
+            var freed: Set<Int> = []
+
+            for await (port, isFree) in group where isFree {
+                freed.insert(port)
+            }
+
+            return freed
+        }
+    }
+
     // Herd stops its nginx some seconds after its app quits.
     func herdMoveWaitForWebPorts(_ source: MoveSource, log: URL) async {
         guard await supervisor.state(of: ServiceCatalog.nginxID)?.isActive != true else {
@@ -414,14 +545,30 @@ extension NexusEngine {
     }
 
     func herdMoveTakeOver(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async throws {
-        for (id, standard) in record.current.movedPorts.sorted(by: { $0.key < $1.key }) {
-            guard await PortInspector.becomesFree(standard, within: .seconds(5)) else {
-                record.note("\(id) keeps its free port, because another program still uses port \(standard). The .env files get that port.")
+        let moved = record.current.movedPorts.sorted(by: { $0.key < $1.key })
+        let freed = await Self.portsThatBecomeFree(moved.map(\.value), within: .seconds(30))
+
+        for (id, standard) in moved {
+            // The servers of Herd Pro stop with Herd, and MySQL with much data takes many seconds.
+            // An instance that keeps its free port keeps it for good, because the .env files get it.
+            // A later move must not move it back.
+            guard freed.contains(standard) else {
+                record.update { $0.movedPorts[id] = nil }
+                try? await stateStore.update { $0.movedPorts[id] = nil }
+                record.note("\(id) keeps its free port, because another program still uses port \(standard) 30 seconds after \(plan.source.name) stopped. The .env files get that port.")
                 continue
             }
 
-            Self.appendLine("$ nexus port \(id) \(standard)", to: log)
-            Self.appendLine(try await setPort(id, standard), to: log)
+            // An instance from an earlier move can be gone by now.
+            do {
+                try await herdMovePort(id, standard, keeping: nil, source: plan.source, log: log, record: record)
+            } catch let stopped as TaskStopped {
+                throw stopped
+            } catch {
+                record.update { $0.movedPorts[id] = nil }
+                try? await stateStore.update { $0.movedPorts[id] = nil }
+                record.note("\(id) did not get port \(standard) again: \(ErrorText.plain(error)) Run: nexus port \(id) \(standard)")
+            }
         }
 
         await herdMoveWaitForWebPorts(plan.source, log: log)
@@ -446,17 +593,27 @@ extension NexusEngine {
     }
 
     func herdMoveEnvFiles(_ plan: HerdMovePlan, report: URL, log: URL, record: HerdMoveRecord) async throws {
-        for item in plan.envFiles {
+        let skipped = record.current.skipped
+
+        for item in plan.envFiles where !skipped.contains(item.host) {
             Self.keepCopy(of: item.file, in: report, record: record)
 
             let database = plan.databases.first { $0.sites.contains(item.host) }
             let instance = database.flatMap { record.current.copied[$0.id] }
 
-            if let setup = try await useNexusSetup(host: item.host) {
-                let changes = setup.plan.changes(choosing: instance)
-                Self.appendLine("$ Use Nexus for \(item.host): \(changes.map(\.key).joined(separator: ", "))", to: log)
-                Self.appendLine(try await useNexus(UseNexusRequest(host: item.host, instance: instance, copy: false, changes: changes)), to: log)
-                record.done(".env of \(item.host): \(changes.map(\.key).joined(separator: ", "))")
+            // One site whose configuration does not load must not stop the .env of the other sites.
+            do {
+                if let setup = try await useNexusSetup(host: item.host) {
+                    let changes = setup.plan.changes(choosing: instance)
+                    Self.appendLine("$ Use Nexus for \(item.host): \(changes.map(\.key).joined(separator: ", "))", to: log)
+                    Self.appendLine(try await useNexus(UseNexusRequest(host: item.host, instance: instance, copy: false, changes: changes)), to: log)
+                    record.done(".env of \(item.host): \(changes.map(\.key).joined(separator: ", "))")
+                }
+            } catch let stopped as TaskStopped {
+                throw stopped
+            } catch {
+                Self.appendLine("The .env of \(item.host) did not change: \(ErrorText.plain(error))", to: log)
+                record.note("The .env of \(item.host) did not change: \(ErrorText.plain(error)) After you fix this, click Use Nexus… on the screen of \(item.host).")
             }
 
             if EnvFile.values(of: URL(filePath: item.file))["MAIL_PORT"] == "2525" {
@@ -536,14 +693,11 @@ extension NexusEngine {
         }
     }
 
-    static func freePort(from start: Int) -> Int {
-        (start..<(start + 200)).first(where: PortInspector.isFree) ?? start
-    }
-
     func herdMoveChecks(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async {
         let port = await stateStore.current().ports[ServiceCatalog.httpsPortKey] ?? 443
+        let skipped = record.current.skipped
 
-        for site in plan.sites {
+        for site in plan.sites where !skipped.contains(site.hosts[0]) {
             let host = site.hosts[0]
             let result = await onOwnThread { Self.check(host: host, port: port) }
             Self.appendLine("https://\(host): \(result)", to: log)

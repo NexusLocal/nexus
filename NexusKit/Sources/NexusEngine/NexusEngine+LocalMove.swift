@@ -212,8 +212,7 @@ extension NexusEngine {
 
         Self.writeHerdReport(plan: plan, record: record, failure: nil, home: home, to: report)
 
-        let databases = plan.databases.isEmpty ? "" : " and \(Count.text(plan.databases.count, "database"))"
-        return "Nexus moved \(Count.text(plan.sites.count, "site"))\(databases) from Local. The report is in \(report.appending(path: "report.md").path(percentEncoded: false))."
+        return Self.moveResult(plan: plan, record: record, report: report)
     }
 
     func localMoveSteps(_ plan: HerdMovePlan, setup: LocalSetup, report: URL, log: URL, record: HerdMoveRecord) -> [HerdMoveStep] {
@@ -489,8 +488,18 @@ extension NexusEngine {
 
             let server = site.server ?? .nginx
             Self.appendLine("$ nexus site add \(site.folder) --host \(host)\(aliases.isEmpty ? "" : " --alias \(aliases.joined(separator: ","))")\(site.php.map { " --php \($0)" } ?? "") --server \(server.rawValue)", to: log)
-            Self.appendLine(try await addSite(folder: site.folder, host: host, aliases: aliases, php: site.php, server: server), to: log)
-            record.done("\(host) from \(site.folder)\(aliases.isEmpty ? "" : ", with \(EnglishList.joined(aliases))")")
+
+            // One site that Nexus cannot add must not stop the move of the other sites.
+            do {
+                Self.appendLine(try await addSite(folder: site.folder, host: host, aliases: aliases, php: site.php, server: server), to: log)
+                record.done("\(host) from \(site.folder)\(aliases.isEmpty ? "" : ", with \(EnglishList.joined(aliases))")")
+            } catch let stopped as TaskStopped {
+                throw stopped
+            } catch {
+                Self.appendLine("Nexus did not add \(host): \(ErrorText.plain(error))", to: log)
+                record.update { $0.skipped.insert(host) }
+                record.note("Nexus did not add \(host): \(ErrorText.plain(error))")
+            }
         }
     }
 
@@ -521,38 +530,54 @@ extension NexusEngine {
     // wp-config.php gets the database of Nexus: its name, the account and DB_HOST with the port.
     // The old lines stay as comment lines, and a copy of the file goes into the report folder.
     func localMoveConfigs(_ plan: HerdMovePlan, report: URL, log: URL, record: HerdMoveRecord) async throws {
-        for item in plan.wpConfigs {
+        let skipped = record.current.skipped
+
+        for item in plan.wpConfigs where !skipped.contains(item.host) {
             guard let database = plan.databases.first(where: { $0.sites.contains(item.host) }), let id = record.current.copied[database.id], let name = record.current.names[database.id], let tools = await databaseRuntime(id) else {
                 record.note("wp-config.php of \(item.host) did not change, because its database did not move.")
                 continue
             }
 
-            let port = try await connectionPort(of: tools)
-            let account = try await account(of: tools)
-            let file = URL(filePath: item.file)
-            Self.keepCopy(of: item.file, in: report, record: record)
+            // One wp-config.php that Nexus cannot change must not stop the other sites.
+            do {
+                try await localMoveConfig(item, database: name, instance: id, tools: tools, report: report, log: log, record: record)
+            } catch let stopped as TaskStopped {
+                throw stopped
+            } catch {
+                Self.appendLine("wp-config.php of \(item.host) did not change: \(ErrorText.plain(error))", to: log)
+                record.note(ErrorText.plain(error))
+            }
+        }
+    }
 
-            var text = try String(contentsOf: file, encoding: .utf8)
-            let values = ["DB_NAME": name, "DB_USER": account.user, "DB_PASSWORD": account.password, "DB_HOST": "127.0.0.1:\(port)"]
+    func localMoveConfig(_ item: HerdMovePlan.EnvItem, database name: String, instance id: String, tools: DatabaseTools, report: URL, log: URL, record: HerdMoveRecord) async throws {
+        let port = try await connectionPort(of: tools)
+        let account = try await account(of: tools)
+        let file = URL(filePath: item.file)
+        Self.keepCopy(of: item.file, in: report, record: record)
 
-            for key in ["DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST"] {
-                guard let value = values[key], let changed = WordPressFiles.settingConstant(key, to: value, in: text) else {
-                    throw RuntimeError.unsupported("wp-config.php of \(item.host) has no single line that defines \(key). Nexus changed nothing in it.")
-                }
+        var text = try String(contentsOf: file, encoding: .utf8)
+        let values = ["DB_NAME": name, "DB_USER": account.user, "DB_PASSWORD": account.password, "DB_HOST": "127.0.0.1:\(port)"]
 
-                text = changed
+        for key in ["DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST"] {
+            guard let value = values[key], let changed = WordPressFiles.settingConstant(key, to: value, in: text) else {
+                throw RuntimeError.unsupported("wp-config.php of \(item.host) has no single line that defines \(key). Nexus changed nothing in it.")
             }
 
-            try Data(text.utf8).write(to: file)
-            Self.appendLine("Changed \(item.file): DB_NAME, DB_USER, DB_PASSWORD and DB_HOST", to: log)
-            record.done("wp-config.php of \(item.host): the database \(name) on \(id)")
+            text = changed
         }
+
+        try Data(text.utf8).write(to: file)
+        Self.appendLine("Changed \(item.file): DB_NAME, DB_USER, DB_PASSWORD and DB_HOST", to: log)
+        record.done("wp-config.php of \(item.host): the database \(name) on \(id)")
     }
 
     // Nexus serves each site over HTTPS. Local installs WordPress with http://. A failure leaves the
     // site as it is, with a note.
     func localMoveURLs(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async {
-        for host in plan.httpsSites {
+        let skipped = record.current.skipped
+
+        for host in plan.httpsSites where !skipped.contains(host) {
             do {
                 let info = try await wordPressSite(host: host)
 

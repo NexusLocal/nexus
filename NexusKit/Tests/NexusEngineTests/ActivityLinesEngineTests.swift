@@ -152,6 +152,7 @@ extension NexusEngineTests {
         #expect(NexusEngine.setupEndText("lexi-1143", result: .stored(.ready)) == "The setup of the workspace lexi-1143 ended: Ready.")
         #expect(NexusEngine.setupEndText("lexi-1143", result: .stored(.notIsolated("The connection mysql does not use the database server of this workspace."))) == "The setup of the workspace lexi-1143 ended: Not isolated. The connection mysql does not use the database server of this workspace.")
         #expect(NexusEngine.setupEndText("lexi-1143", result: .stored(.preparing)) == "The setup of the workspace lexi-1143 ended without a result. The workspace stays in Preparing.")
+        #expect(NexusEngine.setupEndText("lexi-1143", result: .outdated) == "The settings of the site changed during the setup of the workspace lexi-1143. Nexus sets it up again.")
         #expect(NexusEngine.setupEndText("lexi-1143", result: .workspaceRemoved) == "The setup of the workspace lexi-1143 ended. The workspace was removed during the setup.")
         #expect(NexusEngine.setupEndText("lexi-1143", result: .notSaved) == "Nexus could not save the result of the setup of the workspace lexi-1143. The workspace stays in Preparing.")
     }

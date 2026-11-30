@@ -19,6 +19,9 @@ public enum PortProfile: String, Codable, Sendable {
 public struct EngineState: Codable, Sendable, Equatable {
     public var portProfile: PortProfile = .standard
     public var ports: [String: Int] = [:]
+    // The instances that a move from Herd or Valet gave a free port, with their standard port. A
+    // move that stops keeps them here. So the next move gives each one its standard port again.
+    public var movedPorts: [String: Int] = [:]
     public var enabledServices: Set<String> = []
     // The services that "Stop all services" stopped. "Start stopped services" starts only these
     // (D63). Until then, nexusd does not start them. A start or a stop of one service removes it.
@@ -88,6 +91,7 @@ public struct EngineState: Codable, Sendable, Equatable {
 
         portProfile = try container.decodeIfPresent(PortProfile.self, forKey: .portProfile) ?? defaults.portProfile
         ports = try container.decodeIfPresent([String: Int].self, forKey: .ports) ?? defaults.ports
+        movedPorts = try container.decodeIfPresent([String: Int].self, forKey: .movedPorts) ?? defaults.movedPorts
         enabledServices = try container.decodeIfPresent(Set<String>.self, forKey: .enabledServices) ?? defaults.enabledServices
         stoppedByStopAll = try container.decodeIfPresent(Set<String>.self, forKey: .stoppedByStopAll) ?? defaults.stoppedByStopAll
         // A test build saved the address of the old manifest, which no longer changes. An older

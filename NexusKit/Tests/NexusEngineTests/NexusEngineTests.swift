@@ -257,6 +257,7 @@ struct NexusEngineTests {
             systemFiles: systemFiles,
             helperRetryDelay: .milliseconds(50),
             workspaceFolderQuiet: .zero,
+            siteEditSettle: .zero,
             unregister: unregister
         )
     }
@@ -1085,7 +1086,7 @@ extension NexusEngineTests {
         }
     }
 
-    @Test func aSecondInstallOfAPackageThatDownloadsIsRefused() async throws {
+    @Test func aSecondInstallOfAPackageThatDownloadsWaitsForTheFirstAndGetsItsResult() async throws {
         let engine = try makeEngine(package: try makeFakeRedis(), port: freePort(), downloader: HalfDownloader())
 
         try await whileRunning(engine) {
@@ -1094,11 +1095,12 @@ extension NexusEngineTests {
             let first = Task { await engine.handle(.install(name: "redis", line: "1.0")) }
             let running = try #require(await tasks.next { !$0.tasks.isEmpty }?.tasks.first)
 
-            let second = await engine.handle(.install(name: "redis", line: "1.0"))
+            let second = Task { await engine.handle(.install(name: "redis", line: "1.0")) }
+            try await Task.sleep(for: .milliseconds(300))
             _ = await engine.handle(.stopTask(id: running.id))
             _ = await first.value
 
-            #expect(second == .failure(message: "Nexus installs redis 1.0 already. Wait until it ends, or stop it."))
+            #expect(await second.value == .failure(message: "The other install of redis 1.0 ended, and redis 1.0 is not installed. Try again."))
         }
     }
 

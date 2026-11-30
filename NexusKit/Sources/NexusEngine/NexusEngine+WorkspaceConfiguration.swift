@@ -15,7 +15,9 @@ extension NexusEngine {
     private static let configurationWatchLatency: TimeInterval = 1
 
     // What the probe reads in a worktree, and the files that decide if Nexus can write the .env.
-    static func configurationDigest(of folder: String, in root: String) -> String {
+    // countsAutoload: a Ready workspace has vendor/autoload.php. A removal of vendor before a new
+    // composer install must not start a setup of that workspace.
+    static func configurationDigest(of folder: String, in root: String, countsAutoload: Bool = true) -> String {
         let configFiles = (FileManager.default.subpaths(atPath: "\(folder)/config") ?? []).filter { $0.hasSuffix(".php") }.sorted()
         // The other env files of a Node.js app count only when they are there. So the digest of a
         // Laravel application stays the same as before D67.
@@ -24,7 +26,18 @@ extension NexusEngine {
         let digests = files.map { file in "\(file) \(digest(of: file, in: folder) ?? "")" }
         let ignoreFiles = foldersWithIgnoreFiles(of: folder, in: root).map { "\($0)/.gitignore \(digest(of: ".gitignore", in: $0) ?? "")" }
 
-        return FileChecksum.sha256(of: Data((digests + ignoreFiles).joined(separator: "\n").utf8))
+        let autoload = countsAutoload ? missingAutoload(in: folder) : []
+
+        return FileChecksum.sha256(of: Data((digests + ignoreFiles + autoload).joined(separator: "\n").utf8))
+    }
+
+    // A probe without vendor/autoload.php fails. The line counts only while the file is missing. So
+    // the digest of a workspace with the file stays the same as before, and the arrival of the file
+    // starts a new setup.
+    private static func missingAutoload(in folder: String) -> [String] {
+        let exists = { (path: String) in FileManager.default.fileExists(atPath: "\(folder)/\(path)") }
+
+        return exists("composer.json") && !exists("vendor/autoload.php") ? ["vendor/autoload.php is missing"] : []
     }
 
     // What WordPress reads for a workspace (Phase 4, 3e). wp-config.php can be in the folder of
@@ -93,7 +106,7 @@ extension NexusEngine {
                     continue
                 }
 
-                let hasChanged = Self.configurationChanged(of: folders.worktree, in: workspace.worktree, known: workspace.configurationDigest, paths: paths)
+                let hasChanged = Self.configurationChanged(of: folders.worktree, in: workspace.worktree, known: workspace.configurationDigest, paths: paths, countsAutoload: isNotIsolated)
                     || (isNotIsolated
                         && FileManager.default.fileExists(atPath: folders.application)
                         && Self.configurationChanged(of: folders.application, in: folders.applicationRoot, known: workspace.mainConfigurationDigest, paths: paths))
@@ -131,7 +144,7 @@ extension NexusEngine {
         _ = syncBackgroundProcesses()
     }
 
-    private static func configurationChanged(of folder: String, in root: String, known: String?, paths: [String]?) -> Bool {
+    private static func configurationChanged(of folder: String, in root: String, known: String?, paths: [String]?, countsAutoload: Bool = true) -> Bool {
         guard let known else {
             return false
         }
@@ -140,13 +153,13 @@ extension NexusEngine {
             return false
         }
 
-        return configurationDigest(of: folder, in: root) != known
+        return configurationDigest(of: folder, in: root, countsAutoload: countsAutoload) != known
     }
 
     // FSEvents names the folder of a change. The logs of a worker also report here each second.
     private static func holdsConfiguration(_ path: String, of folder: String, in root: String) -> Bool {
         foldersWithIgnoreFiles(of: folder, in: root).contains(path)
-            || ["\(folder)/bootstrap", "\(folder)/bootstrap/cache"].contains(path)
+            || ["\(folder)/bootstrap", "\(folder)/bootstrap/cache", "\(folder)/vendor"].contains(path)
             || RealPath.contains("\(folder)/config", path)
             || holdsWordPressFiles(path, of: folder)
     }
