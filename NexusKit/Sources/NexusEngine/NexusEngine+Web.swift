@@ -998,13 +998,20 @@ extension NexusEngine {
         }
 
         let defaults = await wordPressDefaults(for: site)
+        var composerNote: String?
         site.server = server ?? defaults.server ?? site.server
-        site.php = try await phpLine(php ?? defaults.php, for: site.kind)
+
+        if php == nil, site.kind == .php {
+            (site.php, composerNote) = try await newSitePHPLine(for: site, preferred: defaults.php)
+        } else {
+            site.php = try await phpLine(php ?? defaults.php, for: site.kind)
+        }
+
         try checkUnique(site, in: state)
 
         let added = site
 
-        return try await siteMessage(added, warnings: changeWeb { state in
+        return try await siteMessage(added, warnings: (composerNote.map { [$0] } ?? []) + changeWeb { state in
             state.sites.append(added)
 
             if let group, !group.isEmpty {
@@ -1164,7 +1171,7 @@ extension NexusEngine {
 
             // A site that came as a Node.js app or a proxy site can have no PHP version yet.
             if site.kind == .php, site.php.isEmpty {
-                site.php = try await phpLine(nil)
+                site.php = try await newSitePHPLine(for: site, preferred: nil).line
             }
 
             try checkUnique(site, in: state)
@@ -1396,6 +1403,34 @@ extension NexusEngine {
             phpLines: installed.filter { $0.name == "php" }.map(\.line),
             hasApache: Self.newest("httpd", in: installed) != nil
         )
+    }
+
+    // A PHP site without a chosen PHP gets the PHP that its Composer project allows (decision 22 of
+    // group 12). Without a PHP that fits, the site keeps the preferred PHP, and the note says why.
+    private func newSitePHPLine(for site: Site, preferred: String?) async throws -> (line: String, note: String?) {
+        let line = try await phpLine(preferred)
+        let folder = URL(filePath: ProjectFolder.projectFolder(of: site), directoryHint: .isDirectory)
+        let installed = await installer.installedRuntimes()
+
+        guard var choice = composerPHP(in: folder, installed: installed, preferred: line) else {
+            return (line, nil)
+        }
+
+        // nexusd reads the list of packages at its first check for updates. Before that, a PHP that
+        // Nexus offers looks like no PHP of Nexus.
+        if choice.fit == .none, lastManifest == nil {
+            _ = try? await manifest()
+            choice = composerPHP(in: folder, installed: installed, preferred: line) ?? choice
+        }
+
+        switch choice.fit {
+        case .installed:
+            return (choice.line, nil)
+        case .afterInstall(let other):
+            return (line, "\(choice.reason). No installed PHP fits. So \(site.host) gets PHP \(line). Install PHP \(other) with: nexus install php \(other). Then run: nexus site edit \(site.host) --php \(other)")
+        case .none:
+            return (line, "\(choice.reason). Nexus has no PHP that fits. So \(site.host) gets PHP \(line).")
+        }
     }
 
     // A Node.js app or a proxy site keeps a PHP version for a later change to a PHP site. It needs no

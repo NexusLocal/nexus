@@ -1292,6 +1292,34 @@ struct CopyButton: View {
     }
 }
 
+// A button in a sheet that installs a package that the sheet needs, for example "Install PHP 8.6".
+// It shows "Installing…" while the download runs. It is off until the app knows the package.
+struct PackageInstallButton: View {
+    @Environment(AppModel.self) private var model
+
+    let package: String
+    let line: String
+    let title: String
+
+    var body: some View {
+        let item = model.packages.first { $0.package == package && $0.line == line }
+        let downloading = model.tasks.contains { task in
+            if case .install(let name, let taskLine, _, _) = task.work {
+                return name == package && taskLine == line
+            }
+
+            return false
+        }
+
+        Button(downloading ? "Installing…" : title) {
+            if let item {
+                model.install(item)
+            }
+        }
+        .disabled(item == nil || downloading)
+    }
+}
+
 extension View {
     // A screen title in the toolbar with a second line under it, as in the design.
     func screenTitle(_ title: String, subtitle: String) -> some View {

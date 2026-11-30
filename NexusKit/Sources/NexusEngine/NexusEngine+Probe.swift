@@ -17,7 +17,7 @@ extension NexusEngine {
         let sites = resolvedSites(state).map(\.site)
         let location = ProjectFolder.locate(root, in: sites) ?? ProjectFolder.locate(folder, in: sites)
         let installed = await installer.installedRuntimes()
-        let line = try requested ?? phpLine(for: location, state: state, installed: installed)
+        let line = try requested ?? phpLine(for: location, folder: root, state: state, installed: installed)
         let php = try await phpCommand(installedPHP(line, in: installed))
 
         return try await ConfigurationProbe(php: URL(filePath: php.executable), environment: php.environment).run(root: root)

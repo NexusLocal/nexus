@@ -363,7 +363,7 @@ extension NexusEngine {
         let core = PHPProject.wordPressFolder(in: project)
         let configFile = type == .bedrock ? nil : core.flatMap(WordPressFiles.configFile(core:))
         let installed = await installer.installedRuntimes()
-        let php = try await phpCommand(installedPHP(try phpLine(for: ProjectFolder.locate(project, in: sites), state: state, installed: installed), in: installed))
+        let php = try await phpCommand(installedPHP(try phpLine(for: ProjectFolder.locate(project, in: sites), folder: project, state: state, installed: installed), in: installed))
         let probe = WordPressProbe(php: URL(filePath: php.executable), environment: php.environment)
         let result = try await probe.run(config: configFile, version: WordPressFiles.versionFile(core: core ?? project))
 

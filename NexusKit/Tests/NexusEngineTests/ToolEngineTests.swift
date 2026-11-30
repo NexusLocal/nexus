@@ -254,6 +254,23 @@ extension NexusEngineTests {
         #expect(wp == .toolNotInstalled(message: "WP-CLI is not installed. Run: nexus install wp-cli 2"))
     }
 
+    @Test func outsideASiteThePHPFollowsTheComposerProjectOfTheFolder() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tool = try project("tool", in: root)
+        try FileManager.default.createDirectory(at: tool.appending(path: ".git"), withIntermediateDirectories: true)
+        try Data(#"{"require":{"php":"^8.3 <8.5"}}"#.utf8).write(to: tool.appending(path: "composer.json"))
+        var state = EngineState()
+        state.siteDefaults = SiteDefaults(php: "8.5")
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("php", "8.3"), ("php", "8.4"), ("php", "8.5")])
+
+        let inProject = try await toolCommand(engine, .php, in: tool.appending(path: "app"))
+        let outside = try await toolCommand(engine, .php, in: root)
+
+        #expect(inProject.executable == (await runtimePath(engine, "php", "8.4", "bin/php")))
+        #expect(outside.executable == (await runtimePath(engine, "php", "8.5", "bin/php")))
+    }
+
     @Test func aDatabaseClientUsesThePackageOfTheServerOfItsPort() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

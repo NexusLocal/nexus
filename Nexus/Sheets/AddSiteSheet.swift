@@ -33,6 +33,9 @@ struct AddSiteSheet: View {
     @State private var wordPress: WordPressChoice?
     @State private var projectType: PHPProjectType?
     @State private var workspaceDatabases = WorkspaceDatabaseChoice.default
+    @State private var composer: ComposerPHP?
+    // The PHP that the sheet chose for composer.json. A choice of the user stays.
+    @State private var composerLine: String?
 
     let tld: String
 
@@ -153,20 +156,21 @@ struct AddSiteSheet: View {
         // The sheet can open before the app knows the installed versions, for example at launch. A
         // value that the user chose in that time stays.
         .onChange(of: model.installedPHPVersions) {
-            guard php.isEmpty else {
-                return
+            if php.isEmpty {
+                let detectedServer = wordPress?.server
+                php = model.defaultPHP
+
+                if let folder, detectedServer == nil || server == detectedServer {
+                    detectWordPress(in: folder)
+                }
             }
 
-            let detectedServer = wordPress?.server
-            php = model.defaultPHP
-
-            if let folder, detectedServer == nil || server == detectedServer {
-                detectWordPress(in: folder)
-            }
+            applyComposerChoice()
         }
         .onChange(of: folderType) {
             if let folder {
                 detectWordPress(in: folder)
+                readComposer(in: folder)
             }
         }
     }
@@ -253,9 +257,95 @@ struct AddSiteSheet: View {
             Text("Apache").tag(WebServer.apache.rawValue)
         }
 
-        Picker("PHP", selection: $php) {
-            ForEach(model.installedPHPVersions, id: \.self) { Text("PHP \($0)").tag($0) }
+        if let choice = composerChoice, choice.fit != .installed {
+            LabeledContent("PHP") {
+                HStack {
+                    Text(choice.reason)
+                        .foregroundStyle(Color.orangeText)
+
+                    phpPicker
+                        .labelsHidden()
+                        .fixedSize()
+
+                    if case .afterInstall(let line) = choice.fit {
+                        PackageInstallButton(package: "php", line: line, title: "Install PHP \(line)")
+                    }
+                }
+            }
+        } else {
+            phpPicker
         }
+    }
+
+    private var phpPicker: some View {
+        Picker("PHP", selection: $php) {
+            ForEach(model.installedPHPVersions, id: \.self) { Text(phpTitle($0)).tag($0) }
+        }
+    }
+
+    // The PHP that composer.json and composer.lock allow (decision 22 of group 12). A folder of
+    // many projects keeps the PHP of a new site.
+    private var composerChoice: PHPChoice? {
+        guard folderType == .oneProject, kind == .php, let composer, !preferredPHP.isEmpty else {
+            return nil
+        }
+
+        let installed = model.services.filter { $0.kind == .php }.map { PHPVersion(line: $0.name.replacingOccurrences(of: "PHP ", with: ""), version: $0.version) }
+        let offered = model.packages.filter { $0.package == "php" }.map { PHPVersion(line: $0.line, version: $0.version) }
+
+        return composer.choose(installed: installed, offered: offered, preferred: preferredPHP)
+    }
+
+    private var preferredPHP: String {
+        wordPress?.php ?? model.defaultPHP
+    }
+
+    private func phpTitle(_ line: String) -> String {
+        guard let choice = composerChoice, choice.fit == .installed, choice.line == line, !choice.reason.isEmpty else {
+            return "PHP \(line)"
+        }
+
+        return "PHP \(line) (\(choice.reason))"
+    }
+
+    // The text under the PHP row. It names the default PHP when composer.json does not allow it.
+    private var composerFooter: String? {
+        guard let choice = composerChoice else {
+            return nil
+        }
+
+        switch choice.fit {
+        case .installed:
+            guard let refusal = choice.refusal, choice.line == php, choice.line != preferredPHP else {
+                return nil
+            }
+
+            return "The default for new sites is PHP \(preferredPHP). \(refusal.source) does not allow it. So the site gets PHP \(choice.line)."
+        case .afterInstall(let line):
+            return "Install PHP \(line) to give the site that PHP. Or add the site with the PHP that you choose here."
+        case .none:
+            return "No PHP of Nexus fits. The site gets the PHP that you choose here."
+        }
+    }
+
+    // The sheet changes only a PHP that it chose itself.
+    private func applyComposerChoice() {
+        guard let choice = composerChoice, choice.fit == .installed, php == (composerLine ?? preferredPHP) else {
+            return
+        }
+
+        php = choice.line
+        composerLine = choice.line
+    }
+
+    private func readComposer(in folder: URL) {
+        if let composerLine, php == composerLine {
+            php = preferredPHP
+        }
+
+        composerLine = nil
+        composer = folderType == .oneProject ? ComposerPHP.read(from: Self.projectFolder(of: folder)) : nil
+        applyComposerChoice()
     }
 
     @ViewBuilder
@@ -266,6 +356,10 @@ struct AddSiteSheet: View {
         case .php:
             if let wordPress, !php.isEmpty, server == wordPress.server, php == wordPress.php {
                 Text("Nexus found \(wordPress.type.displayName) in the folder. So the site gets \((WebServer(rawValue: server) ?? .nginx).displayName) and PHP \(php).")
+            }
+
+            if let composerFooter {
+                Text(composerFooter)
             }
         case .node:
             Text(appNote(url: url))
@@ -297,6 +391,7 @@ struct AddSiteSheet: View {
         node = defaultNode ?? NodeLines.fromProject
         projectNode = NodeLines.choose(hint: NodeVersionFiles.hint(from: folder, upTo: folder), installed: model.installedNodeVersions)
         detectWordPress(in: folder)
+        readComposer(in: folder)
     }
 
     // A WordPress folder gets the WordPress values of Settings > Sites, with the rule of nexusd. A

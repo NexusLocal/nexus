@@ -412,7 +412,8 @@ nexus import herd             # move your sites from Herd, or: nexus import vale
 ```
 
 With Add Nexus to PATH, `php`, `composer`, `node`, `npm`, `npx`, `yarn`, `pnpm` and `wp` use the
-versions of the site in the current folder. `yarn` and `pnpm` run through corepack. `mysql`,
+versions of the site in the current folder. Outside a site, `php` takes a PHP that `composer.json` and
+`composer.lock` allow. So does a new site. `yarn` and `pnpm` run through corepack. `mysql`,
 `mysqldump`, `mariadb`, `mariadb-dump`, `psql`, `pg_dump`, `pg_restore` and `redis-cli` use the
 version of the server that they connect to. So the schema dump of Laravel works, and `pg_dump` is never
 older than its server. A port of another server runs the next program on your PATH.

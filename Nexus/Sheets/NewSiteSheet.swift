@@ -377,21 +377,7 @@ private struct NewSiteForm: View {
     }
 
     private func installButton(_ package: String, line: String, title: String) -> some View {
-        let item = model.packages.first { $0.package == package && $0.line == line }
-        let downloading = model.tasks.contains { task in
-            if case .install(let name, let taskLine, _, _) = task.work {
-                return name == package && taskLine == line
-            }
-
-            return false
-        }
-
-        return Button(downloading ? "Installing…" : title) {
-            if let item {
-                model.install(item)
-            }
-        }
-        .disabled(item == nil || downloading)
+        PackageInstallButton(package: package, line: line, title: title)
     }
 
     private var host: String {

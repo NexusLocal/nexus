@@ -102,7 +102,7 @@ struct PHP: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "php",
         abstract: "Runs the PHP of the site in the current folder, for example: nexus php -v",
-        discussion: "Outside a site, nexus php uses the PHP version of a new site. A folder in a git worktree of a site uses the versions of that site. A script in a site uses the PHP of that site, also from another folder, for example: php ~/Sites/shop/artisan. The same applies to the folder of composer --working-dir, npm --prefix and wp --path."
+        discussion: "Outside a site, nexus php uses the PHP version of a new site. composer.json and composer.lock in the folder can choose another PHP version. A folder in a git worktree of a site uses the versions of that site. A script in a site uses the PHP of that site, also from another folder, for example: php ~/Sites/shop/artisan. The same applies to the folder of composer --working-dir, npm --prefix and wp --path."
     )
 
     @Argument(parsing: .captureForPassthrough, help: "The arguments for PHP.") var arguments: [String] = []

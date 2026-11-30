@@ -101,7 +101,7 @@ extension NexusEngine {
     // A command of a setup is a PHP run of Nexus. So it gets no folder of the dump viewer.
     private func toolCommand(_ tool: ProjectTool, folder: URL, location: ProjectLocation?, state: EngineState, installed: [InstalledRuntime], inSetup: Bool, debug: Bool) async throws -> ToolCommand {
         if tool.runsPHP {
-            let php = try installedPHP(try phpLine(for: location, state: state, installed: installed), in: installed)
+            let php = try installedPHP(try phpLine(for: location, folder: folder, state: state, installed: installed), in: installed)
             var command: ToolCommand
 
             switch tool {
@@ -178,13 +178,27 @@ extension NexusEngine {
         return (folder, ProjectFolder.locate(folder, in: sites))
     }
 
-    // A Node.js app or a proxy site uses no PHP. So its folder gets the PHP of a new site.
-    func phpLine(for location: ProjectLocation?, state: EngineState, installed: [InstalledRuntime]) throws -> String {
+    // A Node.js app or a proxy site uses no PHP. So its folder gets the PHP of a new site. The
+    // Composer project of the folder can choose another PHP (decision 22 of group 12).
+    func phpLine(for location: ProjectLocation?, folder: URL, state: EngineState, installed: [InstalledRuntime]) throws -> String {
         if let php = location?.site.usedPHP {
             return php
         }
 
-        return try Self.phpLine(nil, installed: installed, defaults: state.siteDefaults, newestOffered: newestPHPLine)
+        let line = try Self.phpLine(nil, installed: installed, defaults: state.siteDefaults, newestOffered: newestPHPLine)
+        return composerPHP(in: folder, installed: installed, preferred: line)?.line ?? line
+    }
+
+    // The choice of the Composer project of the folder, or nil without a project that limits PHP.
+    func composerPHP(in folder: URL, installed: [InstalledRuntime], preferred: String) -> PHPChoice? {
+        guard let composer = ComposerPHP.read(from: folder) else {
+            return nil
+        }
+
+        let versions = installed.filter { $0.name == "php" }.map { PHPVersion(line: $0.line, version: $0.version) }
+        let offered = lastManifest?.manifest.packages.filter { $0.name == "php" }.map { PHPVersion(line: $0.line, version: $0.version) } ?? []
+
+        return composer.choose(installed: versions, offered: offered, preferred: preferred)
     }
 
     // WP-CLI with a PHP version of its own, for a worktree that is no site of Nexus.
