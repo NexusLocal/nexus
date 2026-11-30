@@ -106,6 +106,7 @@ struct PortHolder {
 // The settings that only the app uses. nexusd keeps the others. A chosen app is the path of its
 // bundle. An added app is one that Nexus did not find itself.
 enum AppPreference {
+    static let pathLineInZprofile = "pathLineInZprofile"
     static let showInMenuBar = "showInMenuBar"
     static let showInDock = "showInDock"
     static let notifyServiceStops = "notifyServiceStops"
@@ -290,6 +291,11 @@ final class AppModel {
     // The ports of Nexus that a running Herd also listens on (decision 5 of group 12). nexusd checks
     // each minute.
     var herdPorts: [Int] = []
+    // The ports that Herd held when Quit Herd worked. nexusd sends them until its next check.
+    @ObservationIgnored var herdQuitPorts: [Int]?
+    // The warning shows only after a move from Herd. The app reads the folder of the moves when
+    // the ports change, and not at each redraw of the Overview.
+    var herdMoveReportExists = false
     var quittingHerd = false
     @ObservationIgnored var herdMovePlanLoaded: Date?
     var nexusdProblem: NexusdProblem? {
@@ -1158,7 +1164,7 @@ final class AppModel {
             stoppedByStopAll = list.stoppedByStopAll
             settings.lanAccess = list.lanAccess ?? false
             settings.newInstanceAccount = list.newInstanceAccount ?? settings.newInstanceAccount
-            herdPorts = list.herdPorts ?? []
+            receiveHerdPorts(list.herdPorts ?? [])
             notifyUnexpectedStops(from: previous)
 
             for id in finishedSwitches {

@@ -190,6 +190,9 @@ public actor NexusEngine {
     var devServerCheck: Task<Void, Never>?
     var corepackInstall: Task<Void, Never>?
     var corepackRun: Task<Void, any Error>?
+    // The PHP limits of each Composer project, by its folder, with the modification dates of
+    // composer.json and composer.lock.
+    var composerPHPs: [String: (stamp: String, value: ComposerPHP?)] = [:]
     var corepackFailure: (nextTry: ContinuousClock.Instant, reason: String)?
     var restartFailedProcesses = false
     var processesWaitForAService = false
@@ -1327,18 +1330,44 @@ public actor NexusEngine {
             return message
         }
 
-        let hosts = Self.sitesNaming(port: oldPort, in: resolvedSites(await stateStore.current()).map(\.site))
+        let hosts = Self.sitesNaming(port: oldPort, of: id, in: resolvedSites(await stateStore.current()).map(\.site))
         return hosts.isEmpty ? message : "\(message)\n\(Self.oldPortText(hosts: hosts, port: oldPort))"
     }
 
     // nexus port changes no .env (A11 of group 12). So the message names each Laravel site whose
-    // .env still names the old port of a database or Redis server, with the command that changes it.
-    static func sitesNaming(port: Int, in sites: [Site]) -> [String] {
+    // .env still reaches the old port of the server, with the command that changes it.
+    static func sitesNaming(port: Int, of service: String, in sites: [Site]) -> [String] {
         sites.filter { $0.kind == .php && PHPProject.type(of: $0) == .laravel }.compactMap { site in
             let env = EnvFile.values(of: URL(filePath: ProjectFolder.projectFolder(of: site), directoryHint: .isDirectory).appending(path: ".env"))
-            let ports = [env["DB_PORT"], env["REDIS_PORT"]].compactMap { $0.flatMap(Int.init) }
-            return ports.contains(port) ? site.host : nil
+            return envPort(env, of: service) == port ? site.host : nil
         }
+    }
+
+    // A key without a value uses the standard port of Laravel. A connection to another computer or
+    // through a socket does not reach the port of this server.
+    static func envPort(_ env: [String: String], of service: String) -> Int? {
+        let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
+
+        if ServiceID.redisLine(of: service) != nil {
+            let usesRedis = env["REDIS_PORT"] != nil || HerdMovePlanner.redisDrivers.contains { env[$0] == "redis" }
+
+            guard usesRedis, localHosts.contains(env["REDIS_HOST"] ?? "127.0.0.1") else {
+                return nil
+            }
+
+            return env["REDIS_PORT"].flatMap(Int.init) ?? ServiceCatalog.redisStandardPort
+        }
+
+        let family = { (kind: String) in kind == "mariadb" ? "mysql" : kind }
+
+        guard let kind = HerdMovePlanner.databaseKinds[env["DB_CONNECTION"] ?? ""],
+              service.hasPrefix("\(family(kind))-") || (family(kind) == "mysql" && service.hasPrefix("mariadb-")),
+              localHosts.contains(env["DB_HOST"] ?? "127.0.0.1"),
+              (env["DB_SOCKET"] ?? "").isEmpty else {
+            return nil
+        }
+
+        return env["DB_PORT"].flatMap(Int.init) ?? HerdMovePlanner.standardPort(of: kind)
     }
 
     static func oldPortText(hosts: [String], port: Int) -> String {

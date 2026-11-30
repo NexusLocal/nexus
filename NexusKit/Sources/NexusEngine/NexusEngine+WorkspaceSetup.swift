@@ -535,7 +535,9 @@ extension NexusEngine {
         let state = await stateStore.current()
         let sites = resolvedSites(state).map(\.site).filter { ProjectFolder.workspaceKey(of: $0) == key }
 
-        if let warning = Self.appURLWarning(probed, siteHosts: sites.flatMap(\.hosts), siteHost: written.site.host), !workspace.warnings.contains(warning) {
+        let env = EnvFile.values(of: URL(filePath: written.folder, directoryHint: .isDirectory).appending(path: ".env"))
+
+        if let warning = Self.appURLWarning(probed, siteHosts: sites.flatMap(\.hosts), siteHost: written.site.host, env: env), !workspace.warnings.contains(warning) {
             workspace.warnings.append(warning)
         }
     }
@@ -544,15 +546,19 @@ extension NexusEngine {
     // site. A key that holds only a part of the host, for example APP_HOST=shop in
     // APP_URL=https://${APP_HOST}.test, keeps the URL of the main site. Links of the workspace then
     // lead to the main site (decision 19 of group 12). Another host, for example localhost, is no
-    // sign of this.
-    static func appURLWarning(_ configuration: LaravelConfiguration, siteHosts: [String], siteHost: String) -> String? {
+    // sign of this. APP_URL can read more keys, for example APP_SCHEME. The warning names the key
+    // whose value in env is a part of the host.
+    static func appURLWarning(_ configuration: LaravelConfiguration, siteHosts: [String], siteHost: String, env: [String: String] = [:]) -> String? {
         guard let setting = configuration.settings["app.url"],
               let host = URLComponents(string: setting.value.description)?.host?.lowercased(),
               siteHosts.map({ $0.lowercased() }).contains(host) else {
             return nil
         }
 
-        guard let key = setting.keys.first(where: { $0 != "APP_URL" }) ?? setting.keys.first else {
+        let others = setting.keys.filter { $0 != "APP_URL" }
+        let holdsHost = others.first { key in env[key].map { !$0.isEmpty && host.contains($0.lowercased()) } == true }
+
+        guard let key = holdsHost ?? others.first ?? setting.keys.first else {
             return "APP_URL of this workspace is \(setting.value.description), the URL of the main site. config/app.php sets it, so Nexus cannot change it."
         }
 

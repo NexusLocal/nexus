@@ -136,7 +136,8 @@ extension NexusEngine {
             nexusHosts: Set(resolvedSites(state).flatMap(\.site.hosts)),
             nexusParked: Set(state.parked.map { HerdMovePlanner.folderPath($0.folder.standardizedFileURL) }),
             nexusPorts: nexusPorts,
-            serverDatabases: serverDatabases
+            serverDatabases: serverDatabases,
+            openMoveItems: state.openMoveItems
         )
     }
 

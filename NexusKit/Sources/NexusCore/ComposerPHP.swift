@@ -191,16 +191,20 @@ public struct ComposerPHP: Sendable, Equatable {
     public let requirements: [Requirement]
     public let platform: String?
 
-    // The nearest composer.json from the folder up to the root of its git checkout. Without git,
-    // only the folder itself counts.
     public static func read(from folder: URL) -> ComposerPHP? {
+        projectFolder(from: folder).flatMap(read(project:))
+    }
+
+    // The folder of the nearest composer.json from the folder up to the root of its git checkout.
+    // Without git, only the folder itself counts.
+    public static func projectFolder(from folder: URL) -> URL? {
         let start = RealPath.of(folder)
         let top = ProjectFolder.gitRoot(from: start) ?? start
         var current = start
 
         while true {
             if FileManager.default.fileExists(atPath: (current as NSString).appendingPathComponent("composer.json")) {
-                return read(project: URL(filePath: current, directoryHint: .isDirectory))
+                return URL(filePath: current, directoryHint: .isDirectory)
             }
 
             guard current != top, current != "/" else {
@@ -212,7 +216,7 @@ public struct ComposerPHP: Sendable, Equatable {
     }
 
     // A constraint that Nexus cannot read does not count.
-    static func read(project: URL) -> ComposerPHP? {
+    public static func read(project: URL) -> ComposerPHP? {
         let manifest = object(in: project.appending(path: "composer.json"))
         let lock = object(in: project.appending(path: "composer.lock"))
         var requirements: [Requirement] = []

@@ -203,6 +203,7 @@ struct HerdMovePlannerTests {
         known.nexusHosts = ["shop.test", "blog.test"]
         known.nexusParked = [herd.plain]
         known.nexusPorts = [3306, 6379]
+        known.openMoveItems = OpenMoveItems(envHosts: ["shop.test", "blog.test"], files: [zshrc])
 
         let plan = HerdMovePlanner.plan(setup: HerdSetup(parkedFolders: [herd], defaultPHP: "8.5", phpIniLines: ["8.5": ["memory_limit=512M"]]), facts: known)
         let finished = HerdMovePlanner.applying(HerdMoveRequest(), to: plan, facts: known)
@@ -212,6 +213,26 @@ struct HerdMovePlannerTests {
         #expect(plan.envFiles.map(\.host) == ["shop.test"])
         #expect(plan.files.map(\.path) == [zshrc])
         #expect(finished.envFiles.map(\.host) == ["shop.test"])
+    }
+
+    @Test func anItemThatNoMoveLeftOpenNeedsNoFinish() throws {
+        let folders = try Folders()
+        defer { folders.remove() }
+        let herd = try folders.folder("Herd")
+        let shop = try folders.folder("Herd/shop")
+        let projects = [shop.plain: laravel(["DB_CONNECTION": "mysql", "DB_PORT": "3307", "DB_DATABASE": "shop"])]
+        let zshrc = folders.root.appending(path: ".zshrc").path(percentEncoded: false)
+        var known = facts(home: folders.root, projects: projects, shellFiles: [zshrc: "# Herd injected PHP binary.\nexport PATH=\"/Users/ann/Library/Application Support/Herd/bin/\":$PATH\n"])
+        known.nexusHosts = ["shop.test"]
+        known.nexusParked = [herd.plain]
+        known.nexusPorts = [3306]
+
+        let plan = HerdMovePlanner.plan(setup: HerdSetup(parkedFolders: [herd], defaultPHP: "8.5"), facts: known)
+
+        #expect(plan.envFiles.isEmpty)
+        #expect(plan.files.isEmpty)
+        #expect(plan.isEmpty)
+        #expect(!plan.isFinish)
     }
 
     @Test func eachConnectionOfTheConfigurationGivesADatabaseAndTheTestDatabasesAreOffered() throws {

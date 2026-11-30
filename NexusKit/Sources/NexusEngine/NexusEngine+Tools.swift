@@ -191,7 +191,7 @@ extension NexusEngine {
 
     // The choice of the Composer project of the folder, or nil without a project that limits PHP.
     func composerPHP(in folder: URL, installed: [InstalledRuntime], preferred: String) -> PHPChoice? {
-        guard let composer = ComposerPHP.read(from: folder) else {
+        guard let composer = cachedComposerPHP(from: folder) else {
             return nil
         }
 
@@ -199,6 +199,28 @@ extension NexusEngine {
         let offered = lastManifest?.manifest.packages.filter { $0.name == "php" }.map { PHPVersion(line: $0.line, version: $0.version) } ?? []
 
         return composer.choose(installed: versions, offered: offered, preferred: preferred)
+    }
+
+    // An editor or a script can run php many times, and a composer.lock can have some megabytes.
+    // So the files are read again only after a change of their modification date.
+    private func cachedComposerPHP(from folder: URL) -> ComposerPHP? {
+        guard let project = ComposerPHP.projectFolder(from: folder) else {
+            return nil
+        }
+
+        let key = project.path(percentEncoded: false)
+        let stamp = ["composer.json", "composer.lock"].map { name in
+            let date = (try? FileManager.default.attributesOfItem(atPath: project.appending(path: name).path(percentEncoded: false)))?[.modificationDate] as? Date
+            return String(date?.timeIntervalSince1970 ?? 0)
+        }.joined(separator: " ")
+
+        if let cached = composerPHPs[key], cached.stamp == stamp {
+            return cached.value
+        }
+
+        let value = ComposerPHP.read(project: project)
+        composerPHPs[key] = (stamp, value)
+        return value
     }
 
     // WP-CLI with a PHP version of its own, for a worktree that is no site of Nexus.

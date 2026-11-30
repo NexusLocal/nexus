@@ -44,6 +44,8 @@ struct HerdMoveFacts: Sendable {
     var nexusPorts: Set<Int> = []
     // The databases on each SQL server of the plan, by its port.
     var serverDatabases: [Int: [String]] = [:]
+    // The items that a move that stopped did not change yet.
+    var openMoveItems = OpenMoveItems()
 }
 
 enum HerdMovePlanner {
@@ -126,11 +128,12 @@ enum HerdMovePlanner {
         // The php.ini lines move with the sites. A plan that only finishes a stopped move has them
         // in Nexus already.
         let ini = sites.isEmpty && parked.isEmpty ? [] : iniItems(setup: setup, phpLines: phpLines)
-        // A site in Nexus keeps its .env item while the .env points to a server that is not Nexus.
-        // So a retry after a move that stopped before the .env step finishes it (decision 4 of
-        // group 12). This changes the rule of commit ebab2bb, which left each site in Nexus out.
+        // A site in Nexus keeps its .env item while a move that stopped did not change that .env and
+        // it still points to a server that is not Nexus. So a retry finishes it (decision 4 of group
+        // 12). This changes the rule of commit ebab2bb, which left each site in Nexus out. A site
+        // that the user added by hand and keeps on another server is no open item.
         let unfinished = movedSites.filter { site in
-            facts.projects[site.folder].map { pointsOutsideNexus($0, nexusPorts: facts.nexusPorts) } == true
+            facts.openMoveItems.envHosts.contains(site.hosts[0]) && facts.projects[site.folder].map { pointsOutsideNexus($0, nexusPorts: facts.nexusPorts) } == true
         }
         let envFiles = (sites + unfinished).compactMap { site -> HerdMovePlan.EnvItem? in
             guard site.projectType == .laravel, facts.projects[site.folder]?.env != nil else {
@@ -144,6 +147,11 @@ enum HerdMovePlanner {
             notes.append("\(facts.source.name) uses the domain .\(setup.tld). Nexus uses .test, so each site gets a .test address.")
         }
 
+        // Without sites and databases to move, only a file that a move that stopped did not change
+        // yet counts. A file that the user turned off in a move stays as it is.
+        let files = shellItems(facts: facts) + projectItems(sites: sites, facts: facts)
+        let finishes = sites.isEmpty && parked.isEmpty && databases.isEmpty
+
         return HerdMovePlan(
             source: facts.source,
             herdRuns: facts.herdRuns,
@@ -155,7 +163,7 @@ enum HerdMovePlanner {
             redis: redis,
             ini: ini,
             envFiles: envFiles,
-            files: shellItems(facts: facts) + projectItems(sites: sites, facts: facts),
+            files: finishes ? files.filter { facts.openMoveItems.files.contains($0.path) } : files,
             notes: notes,
             inNexus: inNexus
         )

@@ -22,6 +22,10 @@ public struct EngineState: Codable, Sendable, Equatable {
     // The instances that a move from Herd or Valet gave a free port, with their standard port. A
     // move that stops keeps them here. So the next move gives each one its standard port again.
     public var movedPorts: [String: Int] = [:]
+    // The .env files and the shell files that a move from Herd or Valet must still change (decision
+    // 4 of group 12). A move that stops keeps them here, and the next plan finishes them. An item
+    // that the user turned off never comes here. Neither does a site that the user added by hand.
+    public var openMoveItems = OpenMoveItems()
     public var enabledServices: Set<String> = []
     // The services that "Stop all services" stopped. "Start stopped services" starts only these
     // (D63). Until then, nexusd does not start them. A start or a stop of one service removes it.
@@ -92,6 +96,7 @@ public struct EngineState: Codable, Sendable, Equatable {
         portProfile = try container.decodeIfPresent(PortProfile.self, forKey: .portProfile) ?? defaults.portProfile
         ports = try container.decodeIfPresent([String: Int].self, forKey: .ports) ?? defaults.ports
         movedPorts = try container.decodeIfPresent([String: Int].self, forKey: .movedPorts) ?? defaults.movedPorts
+        openMoveItems = (try? container.decodeIfPresent(OpenMoveItems.self, forKey: .openMoveItems)) ?? defaults.openMoveItems
         enabledServices = try container.decodeIfPresent(Set<String>.self, forKey: .enabledServices) ?? defaults.enabledServices
         stoppedByStopAll = try container.decodeIfPresent(Set<String>.self, forKey: .stoppedByStopAll) ?? defaults.stoppedByStopAll
         // A test build saved the address of the old manifest, which no longer changes. An older
@@ -137,6 +142,18 @@ public struct EngineState: Codable, Sendable, Equatable {
         shares = (try? container.decodeIfPresent([ShareRecord].self, forKey: .shares)) ?? defaults.shares
         shareDefaults = (try? container.decodeIfPresent(ShareOptions.self, forKey: .shareDefaults)) ?? defaults.shareDefaults
         ownDomain = try? container.decodeIfPresent(OwnDomainRecord.self, forKey: .ownDomain)
+    }
+}
+
+// envHosts holds the first host of each site. files holds the path of each shell file or project
+// file.
+public struct OpenMoveItems: Codable, Sendable, Equatable {
+    public var envHosts: Set<String> = []
+    public var files: Set<String> = []
+
+    public init(envHosts: Set<String> = [], files: Set<String> = []) {
+        self.envHosts = envHosts
+        self.files = files
     }
 }
 

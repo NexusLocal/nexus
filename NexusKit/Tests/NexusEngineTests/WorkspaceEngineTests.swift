@@ -3040,6 +3040,14 @@ extension NexusEngineTests {
         #expect(NexusEngine.appURLWarning(localhost, siteHosts: ["shop.test"], siteHost: "shop.test") == nil)
     }
 
+    @Test func theWarningNamesTheKeyThatHoldsAPartOfTheHost() {
+        let twoKeys = LaravelConfiguration(version: "12.0.0", settings: ["app.url": ConfigSetting(value: .text("https://shop.test"), keys: ["APP_URL", "APP_SCHEME", "APP_HOST"])], databaseConnections: [], redisConnections: [])
+
+        let warning = NexusEngine.appURLWarning(twoKeys, siteHosts: ["shop.test"], siteHost: "shop.test", env: ["APP_SCHEME": "https", "APP_HOST": "shop"])
+
+        #expect(warning?.contains("It comes from APP_HOST.") == true)
+    }
+
     @Test func anInstallCountsWhenItsRecordIsNewerThanTheLockFile() throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

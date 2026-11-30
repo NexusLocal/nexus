@@ -7,6 +7,21 @@ import Testing
 // The ports of the move from Herd (group 12, A2). A run that stops keeps the moved ports in
 // state.json, and the next run or the stop itself gives them back.
 extension NexusEngineTests {
+    @Test func theOldPortOfAServerCountsAlsoWithoutAPortKey() {
+        let withoutPort = ["DB_CONNECTION": "mysql", "DB_DATABASE": "shop", "CACHE_STORE": "redis"]
+        let remote = ["DB_CONNECTION": "mysql", "DB_HOST": "db.example.com", "DB_PORT": "3306"]
+        let postgres = ["DB_CONNECTION": "pgsql", "DB_PORT": "5433"]
+        let sqlite = ["DB_CONNECTION": "sqlite", "REDIS_PORT": "6380"]
+
+        #expect(NexusEngine.envPort(withoutPort, of: "mysql-8.4") == 3306)
+        #expect(NexusEngine.envPort(withoutPort, of: "mariadb-11.8") == 3306)
+        #expect(NexusEngine.envPort(withoutPort, of: "redis-8.2") == 6379)
+        #expect(NexusEngine.envPort(remote, of: "mysql-8.4") == nil)
+        #expect(NexusEngine.envPort(postgres, of: "postgresql-18") == 5433)
+        #expect(NexusEngine.envPort(postgres, of: "mysql-8.4") == nil)
+        #expect(NexusEngine.envPort(sqlite, of: "redis-8.2") == 6380)
+    }
+
     @Test func aMoveAsideKeepsTheStandardPortInTheStateAndAMoveBackRemovesIt() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

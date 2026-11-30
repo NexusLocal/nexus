@@ -478,8 +478,29 @@ extension AppModel {
             return herdPorts
         }
 
-        let folders = (try? FileManager.default.contentsOfDirectory(atPath: NexusPaths.standard.moves.path(percentEncoded: false))) ?? []
-        return folders.contains { $0.hasPrefix("\(MoveSource.herd.rawValue)-") } ? herdPorts : []
+        return herdMoveReportExists ? herdPorts : []
+    }
+
+    // After a quit that worked, the same ports from nexusd are its older check. A Herd that runs
+    // again gives them back.
+    func receiveHerdPorts(_ ports: [Int]) {
+        let quitHerdHeldThem = ports == herdQuitPorts && NSRunningApplication.runningApplications(withBundleIdentifier: HerdReader.bundleIdentifier).isEmpty
+        let shown = quitHerdHeldThem ? [] : ports
+
+        if ports.isEmpty {
+            herdQuitPorts = nil
+        }
+
+        guard shown != herdPorts else {
+            return
+        }
+
+        if !shown.isEmpty, isLive {
+            let folders = (try? FileManager.default.contentsOfDirectory(atPath: NexusPaths.standard.moves.path(percentEncoded: false))) ?? []
+            herdMoveReportExists = folders.contains { $0.hasPrefix("\(MoveSource.herd.rawValue)-") }
+        }
+
+        herdPorts = shown
     }
 
     // "Herd listens on ports 80, 443 and 3306 of 127.0.0.1. So macOS gives the requests for .test
@@ -508,6 +529,7 @@ extension AppModel {
         }
 
         if apps.allSatisfy(\.isTerminated) {
+            herdQuitPorts = herdPorts
             herdPorts = []
         }
     }

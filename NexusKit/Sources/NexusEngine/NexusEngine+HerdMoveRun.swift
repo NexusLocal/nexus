@@ -82,6 +82,9 @@ extension NexusEngine {
             values.secrets = plan.databases.map(\.account.password).filter { $0.count >= 6 } + plan.redis.compactMap(\.password)
         }
 
+        // A move that stops leaves the rest of these items for the next plan (decision 4 of group 12).
+        try? await stateStore.update { $0.openMoveItems = OpenMoveItems(envHosts: Set(plan.envFiles.map(\.host)), files: Set(plan.files.map(\.path))) }
+
         do {
             try await runTask(.moveFromHerd, id: Self.herdMoveTaskID, progress: progress, stopped: {
                 "The move from \(name) stopped. \(name) still has your sites. The report is in \(report.path(percentEncoded: false))."
@@ -102,6 +105,7 @@ extension NexusEngine {
             throw error
         }
 
+        try? await stateStore.update { $0.openMoveItems = OpenMoveItems() }
         Self.writeHerdReport(plan: plan, record: record, failure: nil, home: home, to: report)
 
         return Self.moveResult(plan: plan, record: record, report: report)
@@ -430,6 +434,14 @@ extension NexusEngine {
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
+                // The copy reads the source first. A source that does not answer, for example after
+                // a stopped move, must not stop a move that keeps the database of Nexus.
+                if !replaces, await runningDatabaseExists(database.name, on: id) == true {
+                    record.update { $0.copied[database.id] = id }
+                    record.note("\(Self.packageTitle(database.kind, line)) has a database \(database.name) already, so Nexus kept it and copied nothing into it. The copy gave: \(ErrorText.plain(error))")
+                    continue
+                }
+
                 throw RuntimeError.unsupported("Nexus could not copy the database \(database.name). \(ErrorText.plain(error))")
             }
 
@@ -602,7 +614,7 @@ extension NexusEngine {
 
             // One site whose configuration does not load must not stop the .env of the other sites.
             do {
-                try await herdMoveUseNexus(item.host, databases: plan.databases.filter { $0.sites.contains(item.host) }, log: log, record: record)
+                try await herdMoveUseNexus(item.host, databases: plan.databases.filter { $0.sites.contains(item.host) }, finishing: plan.isFinish, log: log, record: record)
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
@@ -614,13 +626,19 @@ extension NexusEngine {
                 Self.appendLine("$ Send the mail of \(item.host) to Nexus", to: log)
                 Self.appendLine((try? await sendMailToNexus(host: item.host)) ?? "The mail settings of \(item.host) did not change.", to: log)
             }
+
+            try? await stateStore.update { state in
+                _ = state.openMoveItems.envHosts.remove(item.host)
+            }
         }
     }
 
-    // Each connection gets the instance that received its database (decision 3 of group 12). A plan
-    // that finishes a stopped move copies no database. A connection without a copied database then
-    // gets the first choice of Use Nexus.
-    func herdMoveUseNexus(_ host: String, databases: [HerdMovePlan.DatabaseItem], log: URL, record: HerdMoveRecord) async throws {
+    // Each connection gets the instance that received its database (decision 3 of group 12). A
+    // database that Nexus has already counts as received. A plan that finishes a stopped move copies
+    // no database, so the main connection then gets the first choice of Use Nexus. In a move, a
+    // connection whose database the user turned off keeps its keys. Use Nexus would make an empty
+    // database for it.
+    func herdMoveUseNexus(_ host: String, databases: [HerdMovePlan.DatabaseItem], finishing: Bool, log: URL, record: HerdMoveRecord) async throws {
         guard let setup = try await useNexusSetup(host: host) else {
             Self.appendLine("The .env of \(host) uses Nexus already.", to: log)
             return
@@ -628,7 +646,7 @@ extension NexusEngine {
 
         let copied = record.current.copied
         let instance = { (name: String?) in databases.first { $0.name == name }.flatMap { copied[$0.id] } }
-        let main = instance(setup.plan.database?.name) ?? databases.first.flatMap { copied[$0.id] } ?? setup.plan.database?.choices.first?.server.id
+        let main = instance(setup.plan.database?.name) ?? (finishing ? setup.plan.database?.choices.first?.server.id : nil)
         let others = setup.plan.otherDatabases.reduce(into: [String: String]()) { chosen, other in
             chosen[other.connection] = instance(other.name)
         }
@@ -663,6 +681,8 @@ extension NexusEngine {
             Self.appendLine("Changed \(item.path)", to: log)
             record.done(item.kind == .shell ? "\(Self.shortPath(item.path, home: home)): the lines of \(plan.source.name) are gone" : "\(Self.shortPath(item.path, home: home)): the PHP of Nexus")
         }
+
+        try? await stateStore.update { $0.openMoveItems.files.subtract(plan.files.map(\.path)) }
 
         let pathLine = ShellPathLine.standard
 

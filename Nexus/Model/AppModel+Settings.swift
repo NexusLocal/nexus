@@ -110,8 +110,13 @@ extension AppModel {
             return
         }
 
-        // A Nexus before 1.3.0 wrote only ~/.zshrc (decision 23 of group 12).
-        try? ShellPathLine.standard.addMissingLines()
+        // A Nexus before 1.3.0 wrote only ~/.zshrc (decision 23 of group 12). The line goes into
+        // ~/.zprofile one time. A line that the user removes after that stays away.
+        if !UserDefaults.standard.bool(forKey: AppPreference.pathLineInZprofile) {
+            try? ShellPathLine.standard.addMissingLines()
+            UserDefaults.standard.set(true, forKey: AppPreference.pathLineInZprofile)
+        }
+
         pathSetting = ShellPathLine.standard.state()
         pathSettingProblem = nil
         checkShellCommands()
