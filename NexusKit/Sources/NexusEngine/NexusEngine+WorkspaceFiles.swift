@@ -19,17 +19,35 @@ extension NexusEngine {
         let folder: String
         let tool: ProjectTool
         let arguments: [String]
-        // npm ci removes the folder first. composer install uses what the folder holds.
+        // npm ci removes the folder first. composer install, yarn install and pnpm install use what
+        // the folder holds.
         let replacesFolder: Bool
+        // The files that the tool writes at the end of each install. Yarn 1 and later versions of
+        // Yarn write different files.
+        let records: [String]
+
+        var command: String {
+            "\(tool.rawValue) \(arguments.first ?? "")"
+        }
     }
 
+    // yarn and pnpm run through corepack (decision 25 of group 12). pnpm asks before it removes a
+    // node_modules of another layout, and a setup cannot answer.
     private static let installers = [
-        Installer(lockFile: "composer.lock", folder: "vendor", tool: .composer, arguments: ["install", "--no-interaction"], replacesFolder: false),
-        Installer(lockFile: "package-lock.json", folder: "node_modules", tool: .npm, arguments: ["ci"], replacesFolder: true),
+        Installer(lockFile: "composer.lock", folder: "vendor", tool: .composer, arguments: ["install", "--no-interaction"], replacesFolder: false, records: ["vendor/composer/installed.json"]),
+        Installer(lockFile: "pnpm-lock.yaml", folder: "node_modules", tool: .pnpm, arguments: ["install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], replacesFolder: false, records: ["node_modules/.modules.yaml"]),
+        Installer(lockFile: "yarn.lock", folder: "node_modules", tool: .yarn, arguments: ["install", "--frozen-lockfile"], replacesFolder: false, records: ["node_modules/.yarn-integrity", "node_modules/.yarn-state.yml"]),
+        Installer(lockFile: "package-lock.json", folder: "node_modules", tool: .npm, arguments: ["ci"], replacesFolder: true, records: ["node_modules/.package-lock.json"]),
     ]
 
-    // Nexus has no yarn and no pnpm, so the user runs these.
-    private static let otherLockFiles = ["yarn.lock", "pnpm-lock.yaml"]
+    // A project with two lock files for node_modules mostly has an old one that nobody removed. So
+    // only the first one in the order of PackageManager.lockFiles gets an install, as for a Node.js
+    // app (D67).
+    private static func installers(in worktree: String) -> [Installer] {
+        let node = installers.first { $0.folder == "node_modules" && FileManager.default.fileExists(atPath: "\(worktree)/\($0.lockFile)") }
+
+        return installers.filter { $0.folder != "node_modules" || $0.lockFile == node?.lockFile }
+    }
 
     func cloneFiles(into workspace: inout Workspace, key: String, installs: Bool = true, beforeInstall: (inout Workspace) async -> Void) async {
         guard let folders = await fileFolders(of: workspace, key: key), let git = await GitTool.executable() else {
@@ -38,17 +56,19 @@ extension NexusEngine {
 
         await forgetInstalls(in: folders.worktree, of: &workspace, key: key)
 
+        let installers = Self.installers(in: folders.worktree)
+
         // A clone of a folder that the install removes costs seconds for nothing. When the install
         // fails, the worktree still gets that clone.
-        let replaced = Self.installers.filter { installs && $0.replacesFolder && workspace.state == .preparing && Self.newLockFile(of: $0, in: folders, workspace: workspace) != nil }
+        let replaced = installers.filter { installs && $0.replacesFolder && workspace.state == .preparing && Self.newLockFile(of: $0, in: folders, workspace: workspace) != nil }
         var warnings = await clone(in: folders, git: git, leavingOut: replaced.map { "\($0.folder)/" })
 
         // Another program can write vendor or node_modules of the worktree at the same time, for
         // example a script that copies them and runs composer install. The probe and the install
         // wait until it stops.
-        let installFolders = Self.installers.map { "\(folders.worktree)/\($0.folder)" }
+        let installFolders = Set(Self.installers.map(\.folder)).sorted().map { "\(folders.worktree)/\($0)" }
 
-        for installer in Self.installers {
+        for installer in installers {
             // The install before this one can give the packages that an earlier probe needed.
             if Self.newLockFile(of: installer, in: folders, workspace: workspace) != nil {
                 await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet)
@@ -68,10 +88,6 @@ extension NexusEngine {
 
         await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet)
         await waitForAutoload(in: folders.worktree)
-
-        for lockFile in Self.otherLockFiles where Self.lockFile(lockFile, differsIn: folders) {
-            warnings.append("\(lockFile) is different from the main checkout, so node_modules can be out of date. Run the install in the worktree.")
-        }
 
         workspace.warnings = warnings
     }
@@ -115,13 +131,13 @@ extension NexusEngine {
         }
     }
 
-    // Composer writes vendor/composer/installed.json and npm writes node_modules/.package-lock.json at
-    // the end of each install. A record newer than the lock file shows an install after the change.
-    static func installedAfterLockFile(_ installerFolder: String, lockFile: String, in worktree: String) -> Bool {
-        let record = installerFolder == "vendor" ? "vendor/composer/installed.json" : "node_modules/.package-lock.json"
+    // Each tool writes a record at the end of each install, for example
+    // vendor/composer/installed.json. A record newer than the lock file shows an install after the
+    // change.
+    static func installedAfterLockFile(records: [String], lockFile: String, in worktree: String) -> Bool {
         let date = { (path: String) in (try? FileManager.default.attributesOfItem(atPath: "\(worktree)/\(path)"))?[.modificationDate] as? Date }
 
-        guard let installed = date(record), let changed = date(lockFile) else {
+        guard let installed = records.compactMap(date).max(), let changed = date(lockFile) else {
             return false
         }
 
@@ -129,16 +145,7 @@ extension NexusEngine {
     }
 
     private static func installedAfterLockFile(_ installer: Installer, in worktree: String) -> Bool {
-        installedAfterLockFile(installer.folder, lockFile: installer.lockFile, in: worktree)
-    }
-
-    // True when the worktree has a lock file that the main checkout does not have.
-    private static func lockFile(_ name: String, differsIn folders: FileFolders) -> Bool {
-        guard let lock = try? Data(contentsOf: URL(filePath: "\(folders.worktree)/\(name)")) else {
-            return false
-        }
-
-        return lock != (try? Data(contentsOf: URL(filePath: "\(folders.main)/\(name)")))
+        installedAfterLockFile(records: installer.records, lockFile: installer.lockFile, in: worktree)
     }
 
     static func digest(of file: String, in folder: String) -> String? {
@@ -377,7 +384,7 @@ extension NexusEngine {
                 return nil
             }
 
-            return "\(lockFile) changed, so \(installer.folder) can be out of date. Nexus runs no install in a later setup, so run \(installer.tool == .composer ? "composer install" : "npm ci") in the worktree."
+            return "\(lockFile) changed, so \(installer.folder) can be out of date. Nexus runs no install in a later setup, so run \(installer.command) in the worktree."
         }
 
         let settings = await stateStore.current().workspaceSettings

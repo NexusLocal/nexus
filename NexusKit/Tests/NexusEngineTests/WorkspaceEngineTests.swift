@@ -3047,27 +3047,47 @@ extension NexusEngineTests {
         try writeFile("{}", to: "composer.lock", in: root)
         try writeFile("{}", to: "vendor/composer/installed.json", in: root)
         try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: "\(folder)/vendor/composer/installed.json")
-        let before = NexusEngine.installedAfterLockFile("vendor", lockFile: "composer.lock", in: folder)
+        let before = NexusEngine.installedAfterLockFile(records: ["vendor/composer/installed.json"], lockFile: "composer.lock", in: folder)
         try writeFile("{}", to: "vendor/composer/installed.json", in: root)
 
-        let after = NexusEngine.installedAfterLockFile("vendor", lockFile: "composer.lock", in: folder)
-        let withoutRecord = NexusEngine.installedAfterLockFile("node_modules", lockFile: "package-lock.json", in: folder)
+        let after = NexusEngine.installedAfterLockFile(records: ["vendor/composer/installed.json"], lockFile: "composer.lock", in: folder)
+        let withoutRecord = NexusEngine.installedAfterLockFile(records: ["node_modules/.package-lock.json"], lockFile: "package-lock.json", in: folder)
 
         #expect(!before)
         #expect(after)
         #expect(!withoutRecord)
     }
 
-    @Test func aDifferentYarnLockFileGivesAWarning() async throws {
+    @Test func theNewestRecordOfYarnCounts() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.path(percentEncoded: false)
+        let records = ["node_modules/.yarn-integrity", "node_modules/.yarn-state.yml"]
+        try writeFile("{}", to: "node_modules/.yarn-integrity", in: root)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: "\(folder)/node_modules/.yarn-integrity")
+        try writeFile("# lock", to: "yarn.lock", in: root)
+        let before = NexusEngine.installedAfterLockFile(records: records, lockFile: "yarn.lock", in: folder)
+        try writeFile("# state", to: "node_modules/.yarn-state.yml", in: root)
+
+        let after = NexusEngine.installedAfterLockFile(records: records, lockFile: "yarn.lock", in: folder)
+
+        #expect(!before)
+        #expect(after)
+    }
+
+    @Test func aDifferentYarnLockFileGetsTheInstallOfYarnAndNotOfNpm() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let shop = try await repository(in: root)
+        try writeFile("node_modules/\n", to: ".gitignore", in: shop)
         try writeFile("one", to: "yarn.lock", in: shop)
+        try writeFile(Self.npmLock, to: "package-lock.json", in: shop)
         try await git("add", "-A", in: shop)
         try await git("commit", "-q", "-m", "lock", in: shop)
         try await git("branch", "fix", in: shop)
         try await git("checkout", "-q", "fix", in: shop)
         try writeFile("two", to: "yarn.lock", in: shop)
+        try writeFile(Self.npmLock + "\n", to: "package-lock.json", in: shop)
         try await git("commit", "-q", "-am", "other lock", in: shop)
         try await git("checkout", "-q", "main", in: shop)
         let engine = try await worktreeEngine(root: root, shop: shop)
@@ -3075,9 +3095,10 @@ extension NexusEngineTests {
         try await git("worktree", "add", "-q", root.appending(path: "fix").path(percentEncoded: false), "fix", in: shop)
         try await settle(engine)
 
-        let warnings = await workspaces(engine).first?.warnings
+        let warnings = await workspaces(engine).first?.warnings ?? []
 
-        #expect(warnings == ["yarn.lock is different from the main checkout, so node_modules can be out of date. Run the install in the worktree."])
+        #expect(warnings.count == 1)
+        #expect(warnings.first?.hasPrefix("node_modules does not fit yarn.lock, and the install failed: Node") == true)
     }
 
     @Test func aCloneChangesAloneFromTheMainCheckout() async throws {

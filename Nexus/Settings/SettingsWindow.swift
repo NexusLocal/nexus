@@ -562,7 +562,7 @@ private struct WorkspacesSettings: View {
                 Toggle("Run composer install when composer.lock is different", isOn: setting(\.runsComposerInstall))
                     .toggleStyle(.switch)
 
-                Toggle("Run npm ci when package-lock.json is different", isOn: setting(\.runsNpmInstall))
+                Toggle("Run npm ci, yarn install or pnpm install when the lock file is different", isOn: setting(\.runsNpmInstall))
                     .toggleStyle(.switch)
             } header: {
                 Text("New workspaces")

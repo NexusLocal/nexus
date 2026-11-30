@@ -740,7 +740,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
         @Option(help: "on or off. With on, Nexus writes a dump of each database to the trash before it removes a workspace.") var dumps: OnOff?
         @Option(name: .customLong("dump-days"), help: "The number of days that the trash keeps a dump.") var dumpDays: Int?
         @Option(name: .customLong("composer-install"), help: "on or off. With on, a setup runs composer install when composer.lock changed.") var composerInstall: OnOff?
-        @Option(name: .customLong("npm-install"), help: "on or off. With on, a setup runs npm ci when the lock file changed.") var npmInstall: OnOff?
+        @Option(name: .customLong("npm-install"), help: "on or off. With on, a setup runs npm ci, yarn install or pnpm install when the lock file changed.") var npmInstall: OnOff?
         @Option(help: "copy or empty. What a new workspace of a site on Default gets.") var databases: WorkspaceDatabaseKind?
         @Option(name: .customLong("worktree-place"), help: "in_project, beside_project or folder. Where nexus workspace create <branch> puts a new worktree.") var worktreePlace: WorktreePlace?
         @Option(name: .customLong("worktree-folder"), help: "The folder for new worktrees with --worktree-place folder.") var worktreeFolder: String?
@@ -781,7 +781,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
                 ("Dumps before removal", onOff(settings.dumpsBeforeRemoval)),
                 ("Dump days", Count.text(settings.dumpDays, "day")),
                 ("Composer install", onOff(settings.runsComposerInstall)),
-                ("npm install", onOff(settings.runsNpmInstall)),
+                ("Node install", onOff(settings.runsNpmInstall)),
                 ("New databases", settings.newWorkspaceDatabases.rawValue),
                 ("Worktree place", place),
                 ("Old after", Count.text(settings.oldAfterDays, "day")),

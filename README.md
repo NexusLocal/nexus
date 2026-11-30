@@ -158,7 +158,8 @@ In a Laravel application:
 - **Database:** the server runs on a clone of the data folder. Your database names stay the same.
   Only the connection keys in `.env` change. Nexus then asks the application which server it reaches.
 - **Files:** Nexus clones `vendor`, `node_modules`, the build output and `storage/app`. The clones use
-  almost no disk until a file changes.
+  almost no disk until a file changes. When the branch has another lock file, a new workspace runs
+  `composer install`, `npm ci`, `yarn install` or `pnpm install`.
 - **Migrations:** `php artisan migrate --force` runs after the clone. You can change this list on the
   Site screen.
 
