@@ -391,6 +391,7 @@ final class AppModel {
     var mailCount = 0
     var mailTags: [String] = []
     var mailFilter: String?
+    var mailFilterWorkspaces: [String] = []
     var openMailID: String?
     var openMail: MailpitAPI.Message?
     var mailProblem: String?

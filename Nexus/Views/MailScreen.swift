@@ -189,7 +189,7 @@ private struct MailForm: View {
                 } else if let problem = model.mailProblem {
                     MessageText(problem)
                 } else if model.mails.isEmpty {
-                    Text(model.mailFilter.map { "The inbox has no mail of \($0)." } ?? "The inbox is empty. A mail of a site shows here within a second.")
+                    Text(model.mailFilter.map { "The inbox has no mail of \($0)\(model.mailFilterWorkspaces.isEmpty ? "" : " or its workspaces")." } ?? "The inbox is empty. A mail of a site shows here within a second.")
                         .foregroundStyle(.secondary)
                 } else {
                     // The browser fills the whole row, so it gets the rounded corners of the group.

@@ -31,7 +31,7 @@ extension NexusEngine {
     // Nexus has no yarn and no pnpm, so the user runs these.
     private static let otherLockFiles = ["yarn.lock", "pnpm-lock.yaml"]
 
-    func cloneFiles(into workspace: inout Workspace, key: String, beforeInstall: (inout Workspace) async -> Void) async {
+    func cloneFiles(into workspace: inout Workspace, key: String, installs: Bool = true, beforeInstall: (inout Workspace) async -> Void) async {
         guard let folders = await fileFolders(of: workspace, key: key), let git = await GitTool.executable() else {
             return
         }
@@ -40,7 +40,7 @@ extension NexusEngine {
 
         // A clone of a folder that the install removes costs seconds for nothing. When the install
         // fails, the worktree still gets that clone.
-        let replaced = Self.installers.filter { $0.replacesFolder && workspace.state == .preparing && Self.newLockFile(of: $0, in: folders, workspace: workspace) != nil }
+        let replaced = Self.installers.filter { installs && $0.replacesFolder && workspace.state == .preparing && Self.newLockFile(of: $0, in: folders, workspace: workspace) != nil }
         var warnings = await clone(in: folders, git: git, leavingOut: replaced.map { "\($0.folder)/" })
 
         // Another program can write vendor or node_modules of the worktree at the same time, for
@@ -55,7 +55,7 @@ extension NexusEngine {
                 await beforeInstall(&workspace)
             }
 
-            guard let warning = await install(installer, folders: folders, git: git, workspace: workspace, key: key) else {
+            guard let warning = await install(installer, folders: folders, git: git, workspace: workspace, key: key, runs: installs) else {
                 continue
             }
 
@@ -113,6 +113,23 @@ extension NexusEngine {
                 record.installedLockFiles[lockFile] = nil
             }
         }
+    }
+
+    // Composer writes vendor/composer/installed.json and npm writes node_modules/.package-lock.json at
+    // the end of each install. A record newer than the lock file shows an install after the change.
+    static func installedAfterLockFile(_ installerFolder: String, lockFile: String, in worktree: String) -> Bool {
+        let record = installerFolder == "vendor" ? "vendor/composer/installed.json" : "node_modules/.package-lock.json"
+        let date = { (path: String) in (try? FileManager.default.attributesOfItem(atPath: "\(worktree)/\(path)"))?[.modificationDate] as? Date }
+
+        guard let installed = date(record), let changed = date(lockFile) else {
+            return false
+        }
+
+        return installed >= changed
+    }
+
+    private static func installedAfterLockFile(_ installer: Installer, in worktree: String) -> Bool {
+        installedAfterLockFile(installer.folder, lockFile: installer.lockFile, in: worktree)
     }
 
     // True when the worktree has a lock file that the main checkout does not have.
@@ -343,11 +360,24 @@ extension NexusEngine {
     // the lock file after a run that worked, because a new setup must not run npm ci again. That
     // command removes node_modules first. Composer and npm run the scripts of the project, and a
     // script can use the database of the main site in a workspace that is not isolated (D48).
-    private func install(_ installer: Installer, folders: FileFolders, git: URL, workspace: Workspace, key: String) async -> String? {
+    private func install(_ installer: Installer, folders: FileFolders, git: URL, workspace: Workspace, key: String, runs: Bool = true) async -> String? {
         let lockFile = installer.lockFile
 
         guard let digest = Self.newLockFile(of: installer, in: folders, workspace: workspace) else {
             return nil
+        }
+
+        // A later setup runs no install. An install of the user after the change of the lock file
+        // writes the record of the packages, and the setup then counts that install.
+        guard runs else {
+            if Self.installedAfterLockFile(installer, in: folders.worktree) {
+                try? await updateRecord(of: workspace.name, key: key) { record in
+                    record.installedLockFiles[lockFile] = digest
+                }
+                return nil
+            }
+
+            return "\(lockFile) changed, so \(installer.folder) can be out of date. Nexus runs no install in a later setup, so run \(installer.tool == .composer ? "composer install" : "npm ci") in the worktree."
         }
 
         let settings = await stateStore.current().workspaceSettings

@@ -3026,6 +3026,38 @@ extension NexusEngineTests {
         }
     }
 
+    @Test func anAppURLOfTheMainSiteInAWorkspaceGivesAWarningWithItsKey() {
+        let partOfHost = LaravelConfiguration(version: "12.0.0", settings: ["app.url": ConfigSetting(value: .text("https://shop.test"), keys: ["APP_URL", "APP_HOST"])], databaseConnections: [], redisConnections: [])
+        let fixed = LaravelConfiguration(version: "12.0.0", settings: ["app.url": ConfigSetting(value: .text("https://shop.test"))], databaseConnections: [], redisConnections: [])
+        let workspaceURL = LaravelConfiguration(version: "12.0.0", settings: ["app.url": ConfigSetting(value: .text("https://fix.shop.test"), keys: ["APP_URL"])], databaseConnections: [], redisConnections: [])
+        let localhost = LaravelConfiguration(version: "12.0.0", settings: ["app.url": ConfigSetting(value: .text("http://localhost"), keys: ["APP_URL"])], databaseConnections: [], redisConnections: [])
+
+        let warning = NexusEngine.appURLWarning(partOfHost, siteHosts: ["shop.test"], siteHost: "shop.test")
+
+        #expect(warning == "APP_URL of this workspace is https://shop.test, the URL of the main site. It comes from APP_HOST. Give APP_HOST a value for the workspaces with: nexus site edit shop.test --workspace-key APP_HOST=<value>. The value can use {host} and {workspace}.")
+        #expect(NexusEngine.appURLWarning(fixed, siteHosts: ["shop.test"], siteHost: "shop.test")?.hasSuffix("config/app.php sets it, so Nexus cannot change it.") == true)
+        #expect(NexusEngine.appURLWarning(workspaceURL, siteHosts: ["shop.test"], siteHost: "shop.test") == nil)
+        #expect(NexusEngine.appURLWarning(localhost, siteHosts: ["shop.test"], siteHost: "shop.test") == nil)
+    }
+
+    @Test func anInstallCountsWhenItsRecordIsNewerThanTheLockFile() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.path(percentEncoded: false)
+        try writeFile("{}", to: "composer.lock", in: root)
+        try writeFile("{}", to: "vendor/composer/installed.json", in: root)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: "\(folder)/vendor/composer/installed.json")
+        let before = NexusEngine.installedAfterLockFile("vendor", lockFile: "composer.lock", in: folder)
+        try writeFile("{}", to: "vendor/composer/installed.json", in: root)
+
+        let after = NexusEngine.installedAfterLockFile("vendor", lockFile: "composer.lock", in: folder)
+        let withoutRecord = NexusEngine.installedAfterLockFile("node_modules", lockFile: "package-lock.json", in: folder)
+
+        #expect(!before)
+        #expect(after)
+        #expect(!withoutRecord)
+    }
+
     @Test func aDifferentYarnLockFileGivesAWarning() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

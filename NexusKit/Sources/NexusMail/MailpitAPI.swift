@@ -47,6 +47,11 @@ public struct MailpitAPI: Sendable {
     public struct Page: Sendable, Equatable {
         public let messages: [Summary]
         public let total: Int
+
+        public init(messages: [Summary], total: Int) {
+            self.messages = messages
+            self.total = total
+        }
     }
 
     public struct Attachment: Codable, Sendable, Equatable, Identifiable {

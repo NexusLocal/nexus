@@ -54,7 +54,7 @@ extension AppModel {
         }
 
         do {
-            let page = try await mailpit.page(tag: mailFilter, limit: 200)
+            let page = try await mailPage(of: mailpit)
             mails = page.messages
             mailCount = page.total
             mailTags = try await mailpit.tags()
@@ -68,11 +68,32 @@ extension AppModel {
         }
     }
 
+    // The search of Mailpit has no OR. So the mails of a site and of its workspaces come from one
+    // search for each tag, the newest first (decision 18 of group 12).
+    private func mailPage(of mailpit: MailpitAPI) async throws -> MailpitAPI.Page {
+        guard let mailFilter, !mailFilterWorkspaces.isEmpty else {
+            return try await mailpit.page(tag: mailFilter, limit: Self.mailListLimit)
+        }
+
+        var pages: [MailpitAPI.Page] = []
+
+        for tag in [mailFilter] + mailFilterWorkspaces {
+            pages.append(try await mailpit.page(tag: tag, limit: Self.mailListLimit))
+        }
+
+        let newestFirst = pages.flatMap(\.messages).sorted { $0.created > $1.created }
+        return MailpitAPI.Page(messages: Array(newestFirst.prefix(Self.mailListLimit)), total: pages.map(\.total).reduce(0, +))
+    }
+
+    static let mailListLimit = 200
+
     // A mail to open that is gone, for example after "Clear Inbox", gives no message. The first mail
     // of the list then opens, as after a change of the filter by hand. The id stops refreshMail from
-    // the open of the first mail before the check.
-    func filterMail(by tag: String?, opening id: String? = nil) {
+    // the open of the first mail before the check. workspaces holds the tags of the workspaces of a
+    // site, whose mails show with the mails of the site.
+    func filterMail(by tag: String?, workspaces: [String] = [], opening id: String? = nil) {
         mailFilter = tag
+        mailFilterWorkspaces = tag == nil ? [] : workspaces
         openMailID = id
         openMail = nil
 
@@ -274,8 +295,10 @@ extension AppModel {
         ]
     }
 
+    // A workspace sends its mail with its own host as the tag (decision 18 of group 12).
     func showMails(of host: String) {
-        filterMail(by: host)
+        let workspaces = site(host)?.workspaces.compactMap { $0.hosts?.first } ?? []
+        filterMail(by: host, workspaces: workspaces)
         selection = .service(.mail)
     }
 

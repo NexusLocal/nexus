@@ -338,6 +338,11 @@ extension NexusEngine {
     private func setUp(_ workspace: Workspace, key: String, startProblem: String?) async -> Workspace {
         var workspace = workspace
         workspace.warnings = []
+        // Only the first setup and a retry install packages (decision 11 of group 12). The digest is
+        // there after a setup ended, and a retry clears it. A later setup comes from a change of a
+        // file, for example while the user runs composer install. Two installs at the same time
+        // break vendor.
+        let installs = workspace.configurationDigest == nil
         await chooseDatabaseKind(of: &workspace, key: key)
 
         // The setup reads the main checkout after this line. So a fix there during the setup counts.
@@ -356,7 +361,7 @@ extension NexusEngine {
             // packages of that install to load its configuration, so a failed probe here says
             // nothing. The check after the install decides then. WordPress loads only in the last
             // check, because Bedrock has WordPress itself in its packages.
-            await cloneFiles(into: &workspace, key: key) { workspace in
+            await cloneFiles(into: &workspace, key: key, installs: installs) { workspace in
                 if let written, written.wordPress == nil {
                     try? await checkConfiguration(of: written, in: &workspace, key: key)
                 }
@@ -524,7 +529,34 @@ extension NexusEngine {
 
         if !problems.isEmpty {
             workspace.state = .notIsolated((["The configuration of this worktree is different from the main checkout."] + problems).joined(separator: " "))
+            return
         }
+
+        let state = await stateStore.current()
+        let sites = resolvedSites(state).map(\.site).filter { ProjectFolder.workspaceKey(of: $0) == key }
+
+        if let warning = Self.appURLWarning(probed, siteHosts: sites.flatMap(\.hosts), siteHost: written.site.host), !workspace.warnings.contains(warning) {
+            workspace.warnings.append(warning)
+        }
+    }
+
+    // A workspace serves its own host. Nexus changes each value of the .env that holds a host of the
+    // site. A key that holds only a part of the host, for example APP_HOST=shop in
+    // APP_URL=https://${APP_HOST}.test, keeps the URL of the main site. Links of the workspace then
+    // lead to the main site (decision 19 of group 12). Another host, for example localhost, is no
+    // sign of this.
+    static func appURLWarning(_ configuration: LaravelConfiguration, siteHosts: [String], siteHost: String) -> String? {
+        guard let setting = configuration.settings["app.url"],
+              let host = URLComponents(string: setting.value.description)?.host?.lowercased(),
+              siteHosts.map({ $0.lowercased() }).contains(host) else {
+            return nil
+        }
+
+        guard let key = setting.keys.first(where: { $0 != "APP_URL" }) ?? setting.keys.first else {
+            return "APP_URL of this workspace is \(setting.value.description), the URL of the main site. config/app.php sets it, so Nexus cannot change it."
+        }
+
+        return "APP_URL of this workspace is \(setting.value.description), the URL of the main site. It comes from \(key). Give \(key) a value for the workspaces with: nexus site edit \(siteHost) --workspace-key \(key)=<value>. The value can use {host} and {workspace}."
     }
 
     private static func adding(_ problem: String, to state: WorkspaceState) -> WorkspaceState {
