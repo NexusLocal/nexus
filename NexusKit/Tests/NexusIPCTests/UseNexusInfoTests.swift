@@ -108,6 +108,68 @@ struct UseNexusInfoTests {
         #expect(try NexusMessageCoding.decode(NexusResponse.self, from: NexusMessageCoding.encode(full)) == full)
     }
 
+    private static let postal = UseNexusDatabase(connection: "mysql_postal", database: "postal", choices: [
+        UseNexusChoice(
+            instance: "mysql-8.4",
+            name: "MySQL 8.4",
+            changes: [
+                EnvValueChange(key: "DB_HOST", oldValue: "localhost", newValue: "127.0.0.1"),
+                EnvValueChange(key: "DB_PORT_POSTAL", oldValue: "3306", newValue: "13306"),
+            ],
+            databaseExists: nil,
+            canCopy: false
+        ),
+        UseNexusChoice(instance: "mysql-8.0", name: "MySQL 8.0", changes: [EnvValueChange(key: "DB_PORT_POSTAL", oldValue: "3306", newValue: "13307")], databaseExists: nil, canCopy: false),
+    ])
+
+    private func twoConnections(database: Bool = true) -> UseNexusInfo {
+        UseNexusInfo(
+            host: "shop.test",
+            url: "https://shop.test:8443",
+            appURL: Self.appURL,
+            appURLValue: Self.appURL.oldValue,
+            database: database ? UseNexusDatabase(connection: "mysql", database: "shop", choices: [Self.mysql84, Self.mysql80]) : nil,
+            otherDatabases: [Self.postal],
+            redis: Self.redis
+        )
+    }
+
+    @Test func theNoticeNamesEachConnection() {
+        #expect(twoConnections().noticeMessage == "APP_URL, the database connection mysql, the database connection mysql_postal and Redis point to other places. So the site may not work in Nexus.")
+        #expect(twoConnections(database: false).noticeMessage == "APP_URL, the database connection mysql_postal and Redis point to other places. So the site may not work in Nexus.")
+    }
+
+    @Test func eachOtherConnectionGetsItsChosenInstanceAndARepeatedKeyShowsOneTime() {
+        let info = twoConnections()
+
+        let firstChoices = info.rows(choosing: "mysql-8.4")
+        let chosen = info.rows(choosing: "mysql-8.0", others: ["mysql_postal": "mysql-8.0"])
+
+        #expect(firstChoices.database == Self.mysql84.changes)
+        #expect(firstChoices.others == [[EnvValueChange(key: "DB_PORT_POSTAL", oldValue: "3306", newValue: "13306")]])
+        #expect(info.changes(choosing: "mysql-8.4") == [Self.appURL] + Self.mysql84.changes + firstChoices.others[0] + Self.redis)
+        #expect(chosen.others == [[EnvValueChange(key: "DB_PORT_POSTAL", oldValue: "3306", newValue: "13307")]])
+        #expect(info.changes(choosing: "mysql-8.0", others: ["mysql_postal": "mysql-8.0"]) == [Self.appURL] + Self.mysql80.changes + chosen.others[0] + Self.redis)
+    }
+
+    @Test func theRequestWithOtherConnectionsGoesThroughTheCoding() throws {
+        let info = twoConnections()
+        let request = NexusRequest.useNexus(UseNexusRequest(host: "shop.test", instance: "mysql-8.4", others: ["mysql_postal": "mysql-8.0"], copy: false, changes: info.changes(choosing: "mysql-8.4", others: ["mysql_postal": "mysql-8.0"])))
+        let answer = NexusResponse.useNexusInfo(info)
+
+        #expect(try NexusMessageCoding.decodeWithoutLoss(NexusRequest.self, from: NexusMessageCoding.encode(request)) == request)
+        #expect(try NexusMessageCoding.decode(NexusResponse.self, from: NexusMessageCoding.encode(answer)) == answer)
+    }
+
+    @Test func theInfoOfAnOlderNexusdHasNoOtherConnections() throws {
+        let older = Data(#"{"host":"shop.test","url":"https://shop.test:8443","redis":[]}"#.utf8)
+
+        let info = try NexusMessageCoding.decode(UseNexusInfo.self, from: older)
+
+        #expect(info.otherDatabases == nil)
+        #expect(info.databases.isEmpty)
+    }
+
     @Test func theActivityLogNamesOnlyTheHostAndTheCopy() {
         let request = NexusRequest.useNexus(UseNexusRequest(host: "shop.test", instance: "mysql-8.4", copy: true, changes: info().changes(choosing: "mysql-8.4")))
 

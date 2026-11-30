@@ -29,12 +29,21 @@ extension NexusEngine {
             return nil
         }
 
+        var others: [UseNexusDatabase] = []
+
+        for part in setup.plan.otherDatabases {
+            if let other = await useNexusDatabase(part, offersCopy: false) {
+                others.append(other)
+            }
+        }
+
         return UseNexusInfo(
             host: setup.site.host,
             url: setup.url,
             appURL: setup.plan.appURL,
             appURLValue: setup.plan.appURLValue,
-            database: await useNexusDatabase(setup.plan.database),
+            database: await useNexusDatabase(setup.plan.database, offersCopy: true),
+            otherDatabases: others,
             redis: setup.plan.redis
         )
     }
@@ -50,13 +59,16 @@ extension NexusEngine {
 
         let changedText = "The .env of \(host) or a server of Nexus changed after the sheet opened. Open \"Use Nexus…\" again. \(Self.changedNothing)"
 
+        let others = request.others ?? [:]
+
         // The order of the keys does not matter for the .env.
-        guard Set(setup.plan.changes(choosing: request.instance)) == Set(request.changes) else {
+        guard Set(setup.plan.changes(choosing: request.instance, others: others)) == Set(request.changes) else {
             throw RuntimeError.unsupported(changedText)
         }
 
         let part = setup.plan.database
         let choice = part?.choices.first { $0.server.id == request.instance }
+        let otherServers = setup.plan.otherDatabases.compactMap { $0.choice(in: others)?.server.id }
 
         if request.copy {
             guard let part, let choice, let name = part.name else {
@@ -75,14 +87,18 @@ extension NexusEngine {
         var step = UseNexusInfo.DatabaseStep.unchanged
 
         // The servers that the new keys point to must run, also without a database name.
-        if let choice {
-            try await startForSetup(choice.server.id)
+        var started: Set<String> = []
+
+        for id in [choice?.server.id].compactMap({ $0 }) + otherServers where !started.contains(id) {
+            try await startForSetup(id)
+            started.insert(id)
         }
 
         if let redis = setup.plan.redisServer, !setup.plan.redis.isEmpty {
             try await startForSetup(redis)
         }
 
+        // Nexus copies or makes only the database of the default connection.
         if let part, let choice, let name = part.name {
             let id = choice.server.id
             let exists = try await databaseExists(name, on: id)
@@ -98,6 +114,23 @@ extension NexusEngine {
                 _ = try await createDatabase(name, on: .instance(id))
                 step = .made
             }
+        }
+
+        // Each other connection gets its empty database too, so that the application finds it
+        // (owner, 2026-11-30). Only the default connection gets a copy of the data.
+        var madeOthers: [String] = []
+
+        for other in setup.plan.otherDatabases {
+            guard let otherChoice = other.choice(in: others), let name = other.name, otherChoice.server.kind.usesSQL else {
+                continue
+            }
+
+            guard try await !databaseExists(name, on: otherChoice.server.id) else {
+                continue
+            }
+
+            _ = try await createDatabase(name, on: .instance(otherChoice.server.id))
+            madeOthers.append("\(name) on \(otherChoice.server.name)")
         }
 
         // The keys go into the state before the .env changes. Else a failed save of the state leaves
@@ -116,7 +149,9 @@ extension NexusEngine {
             throw RuntimeError.unsupported("Nexus \(done), but it could not write the .env. \(ErrorText.plain(error))")
         }
 
-        return UseNexusInfo.doneMessage(database: part?.name, server: choice?.server.name, step: step, keys: request.changes.count)
+        let madeText = madeOthers.isEmpty ? "" : " Nexus also made the empty \(madeOthers.count == 1 ? "database" : "databases") \(EnglishList.joined(madeOthers))."
+
+        return UseNexusInfo.doneMessage(database: part?.name, server: choice?.server.name, step: step, keys: request.changes.count) + madeText
     }
 
     private static func existsText(_ database: String, on server: UseNexusPlan.Server) -> String {
@@ -188,8 +223,8 @@ extension NexusEngine {
     }
 
     // The version of the old server orders the choices again. The client of the first choice
-    // reads the old server, as a copy does.
-    private func useNexusDatabase(_ part: UseNexusPlan.Database?) async -> UseNexusDatabase? {
+    // reads the old server, as a copy does. Only the default connection offers a copy.
+    private func useNexusDatabase(_ part: UseNexusPlan.Database?, offersCopy: Bool) async -> UseNexusDatabase? {
         guard let part, let first = part.choices.first else {
             return nil
         }
@@ -205,7 +240,7 @@ extension NexusEngine {
                 name: choice.server.name,
                 changes: choice.changes,
                 databaseExists: exists,
-                canCopy: old.holdsDatabase && exists != true && part.name != nil
+                canCopy: offersCopy && old.holdsDatabase && exists != true && part.name != nil
             ))
         }
 

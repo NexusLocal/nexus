@@ -1157,8 +1157,12 @@ public struct ServiceList: Codable, Sendable, Equatable {
     // service. So without this list the app did not see a remove of them from the command line.
     // An older nexusd does not send it.
     public let installed: [String]?
+    // The ports of Nexus that Herd also listens on while it runs, for example 80, 443 and 3306.
+    // Herd listens on 127.0.0.1, so macOS gives it the connections to these ports and not Nexus.
+    // An older nexusd does not send it.
+    public let herdPorts: [Int]?
 
-    public init(services: [ServiceInfo], stoppedByStopAll: [String], lanAccess: Bool? = nil, newInstanceAccount: DatabaseAccount? = nil, build: String? = nil, updateBuild: String? = nil, installed: [String]? = nil) {
+    public init(services: [ServiceInfo], stoppedByStopAll: [String], lanAccess: Bool? = nil, newInstanceAccount: DatabaseAccount? = nil, build: String? = nil, updateBuild: String? = nil, installed: [String]? = nil, herdPorts: [Int]? = nil) {
         self.services = services
         self.stoppedByStopAll = stoppedByStopAll
         self.lanAccess = lanAccess
@@ -1166,6 +1170,7 @@ public struct ServiceList: Codable, Sendable, Equatable {
         self.build = build
         self.updateBuild = updateBuild
         self.installed = installed
+        self.herdPorts = herdPorts
     }
 }
 

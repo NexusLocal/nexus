@@ -11,6 +11,10 @@ struct HerdMoveRun: Equatable {
     let movedText: String
     let tld: String
     var result: HerdMoveResult?
+    var started = Date.now
+    // The notes of the run, from notes.json next to its report. The Done sheet and the sheet of a
+    // stopped move list them.
+    var notes: [String] = []
 }
 
 enum HerdMoveResult: Equatable {
@@ -27,6 +31,14 @@ struct HerdMoveChoices: Equatable {
     var databaseLines: [String: String] = [:]
     // Local: the switch "New sites get .local". Nil keeps the default of the plan.
     var devTLD: Bool?
+    // The databases that Nexus has already and that the user chose to replace (decision 2 of
+    // group 12). Keep is the default.
+    var replaced: Set<String> = []
+
+    // The items that are off by default start in skipped, for example shop_testing.
+    init(plan: HerdMovePlan? = nil) {
+        skipped = Set(plan?.databases.filter(\.isOffByDefault).map(\.id) ?? [])
+    }
 
     func usesDevTLD(_ plan: HerdMovePlan) -> Bool {
         guard let item = plan.devTLD else {
@@ -69,8 +81,9 @@ struct HerdMoveChoices: Equatable {
         plan.redis.filter { isOn([$0.id]) }
     }
 
+    // A plan that finishes a stopped move has only files.
     func movesItems(of plan: HerdMovePlan) -> Bool {
-        !sites(of: plan).isEmpty || !databases(of: plan).isEmpty || !redis(of: plan).isEmpty
+        !sites(of: plan).isEmpty || !databases(of: plan).isEmpty || !redis(of: plan).isEmpty || (plan.isFinish && movesSettings(of: plan))
     }
 
     func movesSettings(of plan: HerdMovePlan) -> Bool {
@@ -81,11 +94,16 @@ struct HerdMoveChoices: Equatable {
     }
 
     func request(for plan: HerdMovePlan) -> HerdMoveRequest {
-        HerdMoveRequest(
+        let replacedIDs = plan.databases.filter { replaced.contains($0.id) && $0.exists(on: line(of: $0)) }.map(\.id)
+        let includedIDs = plan.databases.filter { $0.isOffByDefault && isOn([$0.id]) }.map(\.id)
+
+        return HerdMoveRequest(
             skipped: skipped.sorted(),
             php: php.filter { id, line in plan.sites.first { $0.id == id }?.php != line },
             databaseLines: databaseLines.filter { id, line in plan.databases.first { $0.id == id }?.line != line },
-            useDevTLD: plan.devTLD == nil ? nil : devTLD
+            useDevTLD: plan.devTLD == nil ? nil : devTLD,
+            replaced: replacedIDs.isEmpty ? nil : replacedIDs,
+            included: includedIDs.isEmpty ? nil : includedIDs
         )
     }
 
@@ -302,6 +320,12 @@ extension AppModel {
             return "Nexus found \(Count.text(plan.sites.count, "WordPress site")) in Local. Nexus copies their databases and serves each site from its folder. Local and its files stay as they are."
         }
 
+        if plan.isFinish {
+            let files = (plan.envFiles.isEmpty ? [] : [Count.text(plan.envFiles.count, ".env file")]) + plan.files.map { HerdMoveText.shortPath($0.path) }
+            let count = plan.envFiles.count + plan.files.count
+            return "Each site of \(plan.source.name) is in Nexus. \(EnglishList.joined(files)) still \(count == 1 ? "points" : "point") to \(plan.source.name)."
+        }
+
         var parts = [Count.text(plan.sites.count, "site")]
 
         if !plan.databases.isEmpty {
@@ -359,6 +383,8 @@ extension AppModel {
 
     func tryHerdMoveAgain() {
         herdMoveRun?.result = nil
+        herdMoveRun?.started = .now
+        herdMoveRun?.notes = []
         herdMoveTask = nil
         runHerdMove()
     }
@@ -392,6 +418,7 @@ extension AppModel {
     // The sheet opens again at the end, so the user sees it. Another sheet that is open stays.
     private func finishHerdMove(with result: HerdMoveResult) {
         herdMoveRun?.result = result
+        herdMoveRun?.notes = herdMoveRun.map { newestHerdMoveNotes(since: $0.started) } ?? []
 
         if case .done = result, let text = herdMoveRun?.movedText {
             herdMovedText = text
@@ -444,6 +471,47 @@ extension AppModel {
         }
     }
 
+    // Before a move, the notice of the move and the notice of the other web servers name Herd. So
+    // the warning shows only after a move from Herd, and each such move leaves a report folder.
+    var herdRunsAgainPorts: [Int] {
+        guard !herdPorts.isEmpty, isLive else {
+            return herdPorts
+        }
+
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: NexusPaths.standard.moves.path(percentEncoded: false))) ?? []
+        return folders.contains { $0.hasPrefix("\(MoveSource.herd.rawValue)-") } ? herdPorts : []
+    }
+
+    // "Herd listens on ports 80, 443 and 3306 of 127.0.0.1. So macOS gives the requests for .test
+    // and the database connections to Herd, not to Nexus."
+    var herdRunsAgainText: String {
+        let ports = herdRunsAgainPorts
+        let webPorts = ports.filter([OtherWebServers.webPorts.http, OtherWebServers.webPorts.https].contains)
+        let reaches = [webPorts.isEmpty ? nil : "the requests for .\(settings.tld)", ports.count > webPorts.count ? "the database connections" : nil].compactMap { $0 }
+
+        return "Herd listens on \(ports.count == 1 ? "port" : "ports") \(EnglishList.joined(ports.map(String.init))) of 127.0.0.1. So macOS gives \(EnglishList.joined(reaches)) to Herd, not to Nexus. Quit Herd and turn it off in Login Items."
+    }
+
+    // Herd asks no question before it quits. A quit that works hides the warning at once. Else the
+    // check of nexusd hides it within a minute.
+    func quitHerdThatRunsAgain() async {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: HerdReader.bundleIdentifier)
+        quittingHerd = true
+        defer { quittingHerd = false }
+
+        for app in apps {
+            app.terminate()
+        }
+
+        for _ in 0..<60 where apps.contains(where: { !$0.isTerminated }) {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+
+        if apps.allSatisfy(\.isTerminated) {
+            herdPorts = []
+        }
+    }
+
     func openLoginItems() {
         if let url = Self.loginItemsSettings {
             NSWorkspace.shared.open(url)
@@ -462,6 +530,18 @@ extension AppModel {
         let report = dated.max { $0.date < $1.date }?.folder.appending(path: "report.md")
 
         return report.flatMap { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) ? $0 : nil }
+    }
+
+    // A move that failed before its report folder has no notes. So an older report does not count.
+    func newestHerdMoveNotes(since start: Date) -> [String] {
+        guard let folder = newestHerdReport?.deletingLastPathComponent(),
+              let created = try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate,
+              created >= start.addingTimeInterval(-1),
+              let data = try? Data(contentsOf: folder.appending(path: "notes.json")) else {
+            return []
+        }
+
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
     func showHerdReport() {
@@ -562,6 +642,9 @@ extension AppModel {
         if states {
             sites.append(HerdMovePlan.SiteItem(hosts: ["next.test"], folder: "\(parked)/next", kind: .php, herdPHP: "8.6", php: "8.5", phpChoices: phpLines, parkedIn: parked, projectType: .laravel))
             databases.append(HerdMovePlan.DatabaseItem(name: "crm", kind: "mysql", version: "9.4.0", port: 3307, account: account, line: "9.7", lineChoices: ["9.7"], bytes: mb(2.1), sites: ["next.test"]))
+            databases.append(HerdMovePlan.DatabaseItem(name: "mytp", kind: "mysql", version: "8.4.7", port: 3306, account: account, line: "8.4", lineChoices: ["8.4", "9.7"], bytes: mb(1.2), sites: ["next.test"], existingLines: ["8.4"]))
+            databases.append(HerdMovePlan.DatabaseItem(name: "shop_postal", kind: "mysql", version: "8.4.7", port: 3306, account: account, line: "8.4", lineChoices: ["8.4", "9.7"], bytes: mb(0.4), sites: ["shop.test"]))
+            databases.append(HerdMovePlan.DatabaseItem(name: "shop_testing", kind: "mysql", version: "8.4.7", port: 3306, account: account, line: "8.4", lineChoices: ["8.4", "9.7"], bytes: mb(0.2), sites: ["shop.test"], unused: true))
             redis.append(HerdMovePlan.RedisItem(port: 6380, password: nil, valkey: true, version: "8.1.1", keys: 12, line: "8.2", sites: ["next.test"]))
             notes.append("next.test uses PHP 8.6. Nexus has no PHP 8.6 yet, so the site gets PHP 8.5 until then.")
         }
@@ -594,6 +677,23 @@ extension AppModel {
             files: source == .herd ? files : [],
             notes: notes
         )
+    }
+
+    // "Sheet Move From Herd · Finish": each site is in Nexus, 13 .env files and ~/.zshrc are left.
+    static func sampleFinishPlan(from plan: HerdMovePlan) -> HerdMovePlan {
+        var finish = plan
+        let hosts = plan.sites.map { $0.hosts[0] }
+        finish.inNexus = hosts
+        finish.packages = []
+        finish.parked = []
+        finish.sites = []
+        finish.databases = []
+        finish.redis = []
+        finish.ini = []
+        finish.notes = []
+        finish.files = plan.files.filter { $0.kind == .shell }
+        finish.envFiles = (1...13).map { HerdMovePlan.EnvItem(host: "site\($0).test", file: "\(NSHomeDirectory())/Herd/site\($0)/.env") }
+        return finish
     }
 
     // The plan of "Sheet Move From Local" in nexus.pen: the VM local-golden of docs/group11-local.md.
@@ -649,14 +749,18 @@ extension AppModel {
         )
     }
 
-    // --herd-move review|states|progress|quit-herd|done|failed opens a state of the sheet. The steps
+    // --herd-move review|states|finish|progress|quit-herd|done|done-notes|failed opens a state of the sheet. The steps
     // have the order of NexusEngine.herdMoveSteps.
     func showSampleHerdMove(_ state: String, source: MoveSource = .herd) {
         herdFound = true
         foundMoveSource = source
         herdMovePlan = source == .local ? Self.sampleLocalMovePlan(states: state == "states") : Self.sampleHerdMovePlan(states: state == "states", source: source)
 
-        guard !["review", "states"].contains(state) else {
+        if state == "finish", let plan = herdMovePlan {
+            herdMovePlan = Self.sampleFinishPlan(from: plan)
+        }
+
+        guard !["review", "states", "finish"].contains(state) else {
             herdMoveRun = nil
             return
         }
@@ -692,6 +796,12 @@ extension AppModel {
         switch state {
         case "done":
             herdMoveRun?.result = .done("Nexus moved 6 sites and 3 databases from \(source.name). The report is in ~/Library/Application Support/Nexus/moves/\(source.rawValue)-sample/report.md.")
+        case "done-notes":
+            herdMoveRun?.result = .done("Nexus moved 6 sites and 3 databases from \(source.name). The report has 2 notes about what did not move. The report is in ~/Library/Application Support/Nexus/moves/\(source.rawValue)-sample/report.md.")
+            herdMoveRun?.notes = [
+                "The .env of blog.test did not change: the configuration refused a test value. After you fix this, click Use Nexus… on the screen of blog.test.",
+                "mysql-8.4 keeps its free port, because another program still uses port 3306 30 seconds after \(source.name) stopped. The .env files get that port.",
+            ]
         case "failed":
             herdMoveRun?.result = .failed("Nexus could not download PostgreSQL 17. The connection to the download server ended.")
         default:
@@ -699,12 +809,17 @@ extension AppModel {
         }
     }
 
-    // --herd-notice move|moved shows a notice of the Overview.
+    // --herd-notice move|moved|finish|runs-again shows a notice of the Overview.
     func showSampleHerdNotice(_ state: String, source: MoveSource = .herd) {
         herdFound = true
         foundMoveSource = source
         herdMovePlan = source == .local ? Self.sampleLocalMovePlan() : Self.sampleHerdMovePlan(source: source)
         hiddenMoveNotices.remove(source.rawValue)
+        herdPorts = state == "runs-again" ? [80, 443, 3306] : []
+
+        if state == "finish", let plan = herdMovePlan {
+            herdMovePlan = Self.sampleFinishPlan(from: plan)
+        }
         herdMovedText = state == "moved" ? (source == .local ? "6 sites and their databases are in Nexus now. Nexus kept a copy of each file that it changed." : "6 sites, 3 databases and your PHP settings are in Nexus now. Nexus kept a copy of each file that it changed.") : nil
     }
 }

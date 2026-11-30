@@ -74,7 +74,7 @@ extension NexusEngine {
         let record = HerdMoveRecord()
         let movedEarlier = await stateStore.current().movedPorts
         record.update { $0.movedPorts = movedEarlier }
-        let steps = herdMoveSteps(plan, home: home, report: report, log: log, record: record)
+        let steps = herdMoveSteps(plan, replacing: Set(request.replaced ?? []), home: home, report: report, log: log, record: record)
         let progress = TaskProgress()
         progress.update { values in
             values.steps = steps.map { TaskStep(title: $0.title) }
@@ -112,8 +112,9 @@ extension NexusEngine {
         let sites = Count.text(plan.sites.count - values.skipped.count, "site")
         let databases = values.copied.isEmpty ? "" : " and \(Count.text(values.copied.count, "database"))"
         let notes = values.notes.isEmpty ? "" : " The report has \(Count.text(values.notes.count, "note")) about what did not move."
+        let moved = plan.isFinish ? "Nexus finished the move from \(plan.source.name)." : "Nexus moved \(sites)\(databases) from \(plan.source.name)."
 
-        return "Nexus moved \(sites)\(databases) from \(plan.source.name).\(notes) The report is in \(report.appending(path: "report.md").path(percentEncoded: false))."
+        return "\(moved)\(notes) The report is in \(report.appending(path: "report.md").path(percentEncoded: false))."
     }
 
     // A move that stops gives each moved instance its standard port again, when the other app no
@@ -167,7 +168,7 @@ extension NexusEngine {
         return free
     }
 
-    func herdMoveSteps(_ plan: HerdMovePlan, home: URL, report: URL, log: URL, record: HerdMoveRecord) -> [HerdMoveStep] {
+    func herdMoveSteps(_ plan: HerdMovePlan, replacing replaced: Set<String> = [], home: URL, report: URL, log: URL, record: HerdMoveRecord) -> [HerdMoveStep] {
         var steps: [HerdMoveStep] = []
 
         if !plan.packages.isEmpty {
@@ -186,7 +187,7 @@ extension NexusEngine {
 
         if !plan.databases.isEmpty {
             steps.append(HerdMoveStep(title: "Databases: \(EnglishList.joined(plan.databases.map(\.name)))") {
-                try await self.herdMoveDatabases(plan, log: log, record: record)
+                try await self.herdMoveDatabases(plan, replacing: replaced, log: log, record: record)
             })
         }
 
@@ -393,7 +394,9 @@ extension NexusEngine {
         return key == "extension" || key == "zend_extension" ? line : key
     }
 
-    func herdMoveDatabases(_ plan: HerdMovePlan, log: URL, record: HerdMoveRecord) async throws {
+    // A database that Nexus has already stays as it is, unless the user chose Replace (decision 2
+    // of group 12). Replace first puts a dump of the copy in Nexus in the trash.
+    func herdMoveDatabases(_ plan: HerdMovePlan, replacing replaced: Set<String> = [], log: URL, record: HerdMoveRecord) async throws {
         for database in plan.databases {
             guard let line = database.line, let id = ServiceID.of(package: database.kind, line: line) else {
                 record.note("Nexus has no server for the database \(database.name), so it did not copy it.")
@@ -413,21 +416,20 @@ extension NexusEngine {
             }
 
             let source = DatabaseServer(host: "127.0.0.1", port: database.port, account: database.account, socket: database.socket)
-            Self.appendLine("$ nexus db copy \(database.name) --to \(id) --from-port \(database.port.map(String.init) ?? "-")", to: log)
+            let replaces = replaced.contains(database.id)
+            Self.appendLine("$ nexus db copy \(database.name) --to \(id) --from-port \(database.port.map(String.init) ?? "-")\(replaces ? " --replace" : "")", to: log)
 
             do {
-                Self.appendLine(try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name)), to: log)
+                Self.appendLine(try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name, replace: replaces), trashingOld: true), to: log)
                 record.update { $0.copied[database.id] = id }
-                record.done("The database \(database.name) on \(Self.packageTitle(database.kind, line))")
+                record.done("The database \(database.name) on \(Self.packageTitle(database.kind, line))\(replaces ? ", in place of the old copy" : "")")
+            } catch is DatabaseTargetExists {
+                record.update { $0.copied[database.id] = id }
+                record.note("\(Self.packageTitle(database.kind, line)) has a database \(database.name) already, so Nexus kept it and copied nothing into it. To copy it again, choose Replace in the next move or run: nexus db copy \(database.name) --to \(id) --replace")
+                continue
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
-                if await runningDatabaseExists(database.name, on: id) == true {
-                    record.update { $0.copied[database.id] = id }
-                    record.note("\(Self.packageTitle(database.kind, line)) has a database \(database.name) already, so Nexus kept it and did not copy it.")
-                    continue
-                }
-
                 throw RuntimeError.unsupported("Nexus could not copy the database \(database.name). \(ErrorText.plain(error))")
             }
 
@@ -598,17 +600,9 @@ extension NexusEngine {
         for item in plan.envFiles where !skipped.contains(item.host) {
             Self.keepCopy(of: item.file, in: report, record: record)
 
-            let database = plan.databases.first { $0.sites.contains(item.host) }
-            let instance = database.flatMap { record.current.copied[$0.id] }
-
             // One site whose configuration does not load must not stop the .env of the other sites.
             do {
-                if let setup = try await useNexusSetup(host: item.host) {
-                    let changes = setup.plan.changes(choosing: instance)
-                    Self.appendLine("$ Use Nexus for \(item.host): \(changes.map(\.key).joined(separator: ", "))", to: log)
-                    Self.appendLine(try await useNexus(UseNexusRequest(host: item.host, instance: instance, copy: false, changes: changes)), to: log)
-                    record.done(".env of \(item.host): \(changes.map(\.key).joined(separator: ", "))")
-                }
+                try await herdMoveUseNexus(item.host, databases: plan.databases.filter { $0.sites.contains(item.host) }, log: log, record: record)
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
@@ -621,6 +615,33 @@ extension NexusEngine {
                 Self.appendLine((try? await sendMailToNexus(host: item.host)) ?? "The mail settings of \(item.host) did not change.", to: log)
             }
         }
+    }
+
+    // Each connection gets the instance that received its database (decision 3 of group 12). A plan
+    // that finishes a stopped move copies no database. A connection without a copied database then
+    // gets the first choice of Use Nexus.
+    func herdMoveUseNexus(_ host: String, databases: [HerdMovePlan.DatabaseItem], log: URL, record: HerdMoveRecord) async throws {
+        guard let setup = try await useNexusSetup(host: host) else {
+            Self.appendLine("The .env of \(host) uses Nexus already.", to: log)
+            return
+        }
+
+        let copied = record.current.copied
+        let instance = { (name: String?) in databases.first { $0.name == name }.flatMap { copied[$0.id] } }
+        let main = instance(setup.plan.database?.name) ?? databases.first.flatMap { copied[$0.id] } ?? setup.plan.database?.choices.first?.server.id
+        let others = setup.plan.otherDatabases.reduce(into: [String: String]()) { chosen, other in
+            chosen[other.connection] = instance(other.name)
+        }
+        let changes = setup.plan.changes(choosing: main, others: others)
+
+        guard !changes.isEmpty else {
+            Self.appendLine("The .env of \(host) uses Nexus already.", to: log)
+            return
+        }
+
+        Self.appendLine("$ Use Nexus for \(host): \(changes.map(\.key).joined(separator: ", "))", to: log)
+        Self.appendLine(try await useNexus(UseNexusRequest(host: host, instance: main, others: others.isEmpty ? nil : others, copy: false, changes: changes)), to: log)
+        record.done(".env of \(host): \(changes.map(\.key).joined(separator: ", "))")
     }
 
     func herdMoveFiles(_ plan: HerdMovePlan, home: URL, report: URL, log: URL, record: HerdMoveRecord) async throws {
@@ -783,5 +804,12 @@ extension NexusEngine {
         }
 
         try? Data(text.utf8).write(to: folder.appending(path: "report.md"))
+
+        // The Done sheet and the sheet of a stopped move list the notes of the run.
+        if let notes = try? JSONEncoder().encode(values.notes) {
+            try? notes.write(to: folder.appending(path: notesFile))
+        }
     }
+
+    static let notesFile = "notes.json"
 }

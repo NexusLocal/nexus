@@ -6,22 +6,38 @@ import SwiftUI
 // · Copying" in nexus.pen. Each row shows a key with its old and its new value. The popup in the
 // header of the database group chooses the instance. A copy shows its progress, and the user can
 // close the sheet while it runs. Without a copy the sheet closes at once, as "Send mail to Nexus".
+// Each other SQL connection gets a group with its own popup, as in "Sheet Use Nexus · Two
+// connections" (owner, decision 3 of group 12).
 struct UseNexusSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let info: UseNexusInfo
 
     @State private var instance: String?
+    @State private var otherInstances: [String: String]
     @State private var copies = true
     @State private var errorReport: ErrorReport?
 
     init(info: UseNexusInfo) {
         self.info = info
         _instance = State(initialValue: info.database?.choices.first?.instance)
+
+        let firstChoices = (info.otherDatabases ?? []).compactMap { database in
+            database.choices.first.map { (database.connection, $0.instance) }
+        }
+        _otherInstances = State(initialValue: Dictionary(firstChoices) { first, _ in first })
     }
 
     private var choice: UseNexusChoice? {
         info.database?.choices.first { $0.instance == instance }
+    }
+
+    private var otherDatabases: [UseNexusDatabase] {
+        info.otherDatabases ?? []
+    }
+
+    private var rows: UseNexusRows {
+        info.rows(choosing: choice?.instance, others: otherInstances)
     }
 
     private var run: UseNexusRun? {
@@ -61,29 +77,29 @@ struct UseNexusSheet: View {
 
                 if let database = info.database {
                     Section {
-                        ForEach(choice?.changes ?? [], id: \.key) { change in
+                        ForEach(rows.database, id: \.key) { change in
                             EnvKeyRow(change)
                         }
                     } header: {
-                        HStack {
-                            Text("Database")
-                            Spacer()
-                            Picker("Instance", selection: $instance) {
-                                ForEach(database.choices, id: \.instance) { choice in
-                                    Text(choice.name).tag(Optional(choice.instance))
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                        }
+                        databaseHeader(database, selection: $instance)
                     } footer: {
                         databaseFooter(database.database)
                     }
                 }
 
-                if !info.redis.isEmpty {
+                ForEach(Array(zip(otherDatabases, rows.others)), id: \.0.connection) { database, changes in
                     Section {
-                        ForEach(info.redis, id: \.key) { change in
+                        ForEach(changes, id: \.key) { change in
+                            EnvKeyRow(change)
+                        }
+                    } header: {
+                        databaseHeader(database, selection: otherInstance(of: database.connection))
+                    }
+                }
+
+                if !rows.redis.isEmpty {
+                    Section {
+                        ForEach(rows.redis, id: \.key) { change in
                             EnvKeyRow(change)
                         }
                     } header: {
@@ -96,6 +112,13 @@ struct UseNexusSheet: View {
             .padding(.horizontal, -20)
             .fixedSize(horizontal: false, vertical: true)
             .disabled(copying)
+
+            if !otherDatabases.isEmpty {
+                Text("Nexus reads each connection from the configuration of the application. Each connection gets its own popup. A key that the configuration does not read from the .env stays as it is.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             switch run?.result {
             case .failed(let message):
@@ -156,6 +179,7 @@ struct UseNexusSheet: View {
 
             if let run {
                 instance = run.request.instance
+                otherInstances = run.request.others ?? otherInstances
                 copies = run.request.copy
             }
         }
@@ -172,6 +196,38 @@ struct UseNexusSheet: View {
             if isDone {
                 dismiss()
             }
+        }
+    }
+
+    // With other connections, each head names its connection.
+    private func databaseHeader(_ database: UseNexusDatabase, selection: Binding<String?>) -> some View {
+        HStack {
+            Text("Database")
+
+            if !otherDatabases.isEmpty {
+                Text(verbatim: database.connection)
+                    .font(.system(.body, design: .monospaced))
+                    .fontWeight(.regular)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Picker("Instance", selection: selection) {
+                ForEach(database.choices, id: \.instance) { choice in
+                    Text(choice.name).tag(Optional(choice.instance))
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+    }
+
+    private func otherInstance(of connection: String) -> Binding<String?> {
+        Binding {
+            otherInstances[connection]
+        } set: { instance in
+            otherInstances[connection] = instance
         }
     }
 
@@ -200,11 +256,13 @@ struct UseNexusSheet: View {
     }
 
     private func useNexus() {
+        // Without other connections the request has no others. So an older nexusd still accepts it.
         let request = UseNexusRequest(
             host: info.host,
             instance: choice?.instance,
+            others: otherDatabases.isEmpty ? nil : otherInstances,
             copy: choice?.canCopy == true && copies,
-            changes: info.changes(choosing: choice?.instance)
+            changes: rows.changes
         )
 
         model.startUseNexus(request, database: info.database?.database)

@@ -91,6 +91,24 @@ public struct ConfigurationProbe: Sendable {
         return LaravelConfiguration(version: real.version, settings: settings, databaseConnections: real.databaseConnections, redisConnections: real.redisConnections)
     }
 
+    // Only the pass with the real environment: the values without their keys. The move from Herd
+    // reads each database connection with it (decision 3 of group 12). One PHP run is enough there,
+    // and a configuration that refuses a marker value still gives its values.
+    public func values(root: URL) async throws -> LaravelConfiguration {
+        guard !FileManager.default.fileExists(atPath: root.appending(path: "bootstrap/cache/config.php").path(percentEncoded: false)) else {
+            throw ProbeError.cachedConfiguration
+        }
+
+        guard FileManager.default.fileExists(atPath: root.appending(path: "vendor/autoload.php").path(percentEncoded: false)) else {
+            throw ProbeError.noDependencies
+        }
+
+        let real = try await pass(root: root, markers: [:])
+        let settings = real.settings.mapValues { ConfigSetting(value: $0) }
+
+        return LaravelConfiguration(version: real.version, settings: settings, databaseConnections: real.databaseConnections, redisConnections: real.redisConnections)
+    }
+
     // The ports of the servers that each connection reaches.
     public func serverPorts(of connections: [String], root: URL) async throws -> [String: [Int]] {
         let command = Command(

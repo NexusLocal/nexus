@@ -1,6 +1,7 @@
 import Foundation
 import NexusCore
 import NexusIPC
+import NexusSupervisor
 import Testing
 @testable import NexusEngine
 
@@ -93,5 +94,32 @@ struct HerdMoveRunTests {
         #expect(partial.parked.isEmpty)
         #expect(partial.sites.map(\.hosts) == [["shop.test"]])
         #expect(partial.sites.first?.parkedIn == nil)
+    }
+
+    @Test func aRunningHerdHoldsTheWebPortsAndEachServerPortWhereItListens() {
+        let running = ServiceState.running(pid: 40, since: .now)
+        let services = [
+            ServiceInfo(id: "nginx", name: "nginx", line: "1.30", version: "1.30.0", ports: [80, 443], state: running),
+            ServiceInfo(id: "mysql-8.4", name: "mysql", line: "8.4", version: "8.4.7", ports: [3306], state: running),
+            ServiceInfo(id: "redis-8.2", name: "redis", line: "8.2", version: "8.2.3", ports: [6379], state: running),
+            ServiceInfo(id: "postgresql-17", name: "postgresql", line: "17", version: "17.7", ports: [5432], state: .stopped),
+        ]
+        let herdServer = PortOwner(pid: 41, command: "mysqld", executable: "/Users/ann/Library/Application Support/Herd/bin/mysqld")
+        let nexusServer = PortOwner(pid: 42, command: "redis-server", executable: "/Users/ann/Library/Application Support/Nexus/packages/redis/8.2/bin/redis-server")
+        let owners = [3306: [nexusServer, herdServer], 6379: [nexusServer], 5432: [herdServer]]
+
+        let held = NexusEngine.portsHeldByHerd(services: services, herdRuns: true) { owners[$0] ?? [] }
+        let quit = NexusEngine.portsHeldByHerd(services: services, herdRuns: false) { owners[$0] ?? [] }
+
+        #expect(held == [80, 443, 3306])
+        #expect(quit.isEmpty)
+    }
+
+    @Test func herdDoesNotHoldTheWebPortsWhenNginxOfNexusUsesOtherPorts() {
+        let services = [ServiceInfo(id: "nginx", name: "nginx", line: "1.30", version: "1.30.0", ports: [8080, 8443], state: .running(pid: 40, since: .now))]
+
+        let ports = NexusEngine.portsHeldByHerd(services: services, herdRuns: true) { _ in [] }
+
+        #expect(ports.isEmpty)
     }
 }

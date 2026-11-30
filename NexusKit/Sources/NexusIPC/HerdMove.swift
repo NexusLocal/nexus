@@ -118,6 +118,13 @@ public struct HerdMovePlan: Codable, Sendable, Equatable {
         public var readerLine: String?
         public var dump: String?
         public var dumpDate: Date?
+        // The lines of Nexus whose running server has a database with this name already (decision
+        // 2 of group 12). The move keeps that database unless the user chooses Replace.
+        public var existingLines: [String]?
+        // A database that no connection of a site uses, but whose name starts with the name of a
+        // database of the plan, for example shop_testing (decision 3 of group 12). It is off by
+        // default.
+        public var unused: Bool?
 
         public var id: String { "database:\(kind):\(port.map(String.init) ?? socket ?? ""):\(name)" }
 
@@ -125,7 +132,17 @@ public struct HerdMovePlan: Codable, Sendable, Equatable {
             target ?? name
         }
 
-        public init(name: String, kind: String, version: String?, port: Int?, socket: String? = nil, account: DatabaseAccount, line: String?, lineChoices: [String], bytes: Int64? = nil, sites: [String], target: String? = nil, runs: Bool? = nil, dataFolder: String? = nil, readerLine: String? = nil, dump: String? = nil, dumpDate: Date? = nil) {
+        public var isOffByDefault: Bool {
+            unused == true
+        }
+
+        public func exists(on line: String?) -> Bool {
+            line.map { existingLines?.contains($0) == true } ?? false
+        }
+
+        public init(name: String, kind: String, version: String?, port: Int?, socket: String? = nil, account: DatabaseAccount, line: String?, lineChoices: [String], bytes: Int64? = nil, sites: [String], target: String? = nil, runs: Bool? = nil, dataFolder: String? = nil, readerLine: String? = nil, dump: String? = nil, dumpDate: Date? = nil, existingLines: [String]? = nil, unused: Bool? = nil) {
+            self.existingLines = existingLines
+            self.unused = unused
             self.runs = runs
             self.name = name
             self.kind = kind
@@ -145,7 +162,7 @@ public struct HerdMovePlan: Codable, Sendable, Equatable {
         }
 
         public func choosing(_ line: String) -> DatabaseItem {
-            DatabaseItem(name: name, kind: kind, version: version, port: port, socket: socket, account: account, line: line, lineChoices: lineChoices, bytes: bytes, sites: sites, target: target, runs: runs, dataFolder: dataFolder, readerLine: readerLine, dump: dump, dumpDate: dumpDate)
+            DatabaseItem(name: name, kind: kind, version: version, port: port, socket: socket, account: account, line: line, lineChoices: lineChoices, bytes: bytes, sites: sites, target: target, runs: runs, dataFolder: dataFolder, readerLine: readerLine, dump: dump, dumpDate: dumpDate, existingLines: existingLines, unused: unused)
         }
 
         // Local: how Nexus reads the database.
@@ -302,7 +319,13 @@ public struct HerdMovePlan: Codable, Sendable, Equatable {
     }
 
     public var isEmpty: Bool {
-        sites.isEmpty && parked.isEmpty && databases.isEmpty
+        sites.isEmpty && parked.isEmpty && databases.isEmpty && envFiles.isEmpty && files.isEmpty
+    }
+
+    // A move that stopped after the sites step (decision 4 of group 12). Each site is in Nexus, but
+    // .env files or a shell file still point to the other app. A retry finishes them.
+    public var isFinish: Bool {
+        sites.isEmpty && parked.isEmpty && databases.isEmpty && !isEmpty
     }
 }
 
@@ -314,12 +337,19 @@ public struct HerdMoveRequest: Codable, Sendable, Equatable {
     public var databaseLines: [String: String]
     // Local: the switch "New sites get .local". Nil keeps the default of the plan.
     public var useDevTLD: Bool?
+    // The databases that Nexus has already and that the user chose to replace. Each other database
+    // that Nexus has stays as it is.
+    public var replaced: [String]?
+    // The items that are off by default and that the user turned on.
+    public var included: [String]?
 
-    public init(skipped: [String] = [], php: [String: String] = [:], databaseLines: [String: String] = [:], useDevTLD: Bool? = nil) {
+    public init(skipped: [String] = [], php: [String: String] = [:], databaseLines: [String: String] = [:], useDevTLD: Bool? = nil, replaced: [String]? = nil, included: [String]? = nil) {
         self.skipped = skipped
         self.php = php
         self.databaseLines = databaseLines
         self.useDevTLD = useDevTLD
+        self.replaced = replaced
+        self.included = included
     }
 }
 
@@ -384,7 +414,8 @@ public enum HerdMoveText {
             let source = [packageTitle(database.kind, database.version ?? "").trimmingCharacters(in: .whitespaces), database.port.map { "port \($0)" }].compactMap { $0 }.joined(separator: ", ")
             let target = database.line.map { packageTitle(database.kind, $0) } ?? "no server of Nexus"
             let label = database.target.map { "\(database.sites.first ?? database.name): \(database.name) as \($0)" } ?? database.name
-            return "\(label) · \(source) → \(target)\(database.way.map { " · \($0)" } ?? "")"
+            let state = database.isOffByDefault ? " · off: no connection uses it" : database.exists(on: database.line) ? " · Nexus has it and keeps it" : ""
+            return "\(label) · \(source) → \(target)\(database.way.map { " · \($0)" } ?? "")\(state)"
         })
         section("Redis:", plan.redis.map { "\($0.keys.map { "\($0) keys" } ?? "The keys") of \($0.valkey ? "Valkey" : "Redis") on port \($0.port) → Redis \($0.line)" })
 

@@ -378,7 +378,10 @@ extension NexusEngine {
         }
 
         idleCheck = Task { [weak self, wait = idleCheckWait] in
+            await self?.checkHerdPorts()
+
             while (try? await Task.sleep(for: wait)) != nil, let engine = self {
+                await engine.checkHerdPorts()
                 await engine.checkIdleWorkspaces()
             }
         }

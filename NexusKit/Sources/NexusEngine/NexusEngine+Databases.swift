@@ -240,7 +240,9 @@ extension NexusEngine {
 // Copying a database from another server (D37). Nexus only reads the other server. It changes only
 // the database in its own instance.
 extension NexusEngine {
-    func copyDatabase(_ request: DatabaseCopy) async throws -> String {
+    // trashingOld: a replace first puts a dump of the old database in the trash, as the import of a
+    // dump file does. The move from Herd asks for it (decision 2 of group 12).
+    func copyDatabase(_ request: DatabaseCopy, trashingOld: Bool = false) async throws -> String {
         guard let tools = await databaseRuntime(request.instance) else {
             throw RuntimeError.unsupported("Nexus has no database instance \(request.instance). See: nexus db list")
         }
@@ -286,6 +288,16 @@ extension NexusEngine {
             throw DatabaseTargetExists(description: "\(request.instance) has a database \(name) already. Add --replace to drop it and copy it again, or give the copy another name with --as.")
         }
 
+        var trashCopy: URL?
+
+        if replaces, trashingOld {
+            let ownWork = work.appending(path: "own", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: ownWork, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let own = DatabaseCopier(tools: tools, source: target, target: target, work: ownWork)
+            try own.prepare()
+            trashCopy = try await writeDump(of: name, as: name, with: own, instance: request.instance, kind: tools.kind)
+        }
+
         if replaces {
             try await copier.drop(name)
         }
@@ -304,9 +316,10 @@ extension NexusEngine {
         let tables = Count.text(copied.tables, "table")
         let views = Count.text(copied.views, "view")
         let contents = copied.views > 0 ? "\(tables) and \(views)" : tables
+        let keptCopy = trashCopy.map { " Nexus put a copy of the old \(name) in the trash: \($0.lastPathComponent)." } ?? ""
 
         return """
-            \(database) is copied from \(source.address) to \(request.instance) as \(name), with \(contents).
+            \(database) is copied from \(source.address) to \(request.instance) as \(name), with \(contents).\(keptCopy)
             Connect to port \(port) on 127.0.0.1 with the user \(target.account.user) and \(target.account.password.isEmpty ? "no password" : "the password \(target.account.password)").
             """
     }

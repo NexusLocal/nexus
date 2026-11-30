@@ -52,6 +52,10 @@ struct OverviewScreen: View {
                 }
 
                 // The move from Herd frees the ports of the problems below. So it comes first.
+                if !model.herdRunsAgainPorts.isEmpty {
+                    HerdRunsAgainWarning()
+                }
+
                 if let movedText = model.herdMovedText {
                     HerdMovedNotice(text: movedText)
                 } else if model.showsHerdMoveNotice {
@@ -179,16 +183,49 @@ private struct HerdMoveNotice: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        NoticeBanner(systemImage: "tray.and.arrow.down", color: .accentText, background: AnyShapeStyle(Color.accentSoft), title: "Move your sites from \(model.moveSource.name)") {
+        let name = model.moveSource.name
+        let finishes = model.herdMovePlan?.isFinish == true
+
+        NoticeBanner(systemImage: "tray.and.arrow.down", color: .accentText, background: AnyShapeStyle(Color.accentSoft), title: finishes ? "Finish the move from \(name)" : "Move your sites from \(name)") {
             Text(model.herdMoveNoticeText)
         } actions: {
-            Button("Move from \(model.moveSource.name)…") {
+            Button(finishes ? "Finish the Move…" : "Move from \(name)…") {
                 model.sheet = .moveFromHerd
             }
             .buttonStyle(.borderedProminent)
 
             HideNoticeButton {
                 model.hideHerdMoveNotice()
+            }
+        }
+    }
+}
+
+// The design is "Herd runs again after the move" in "Overview Notice Move From Herd" in nexus.pen.
+// The warning has no close button. It shows until Herd quits (owner, 2026-11-30).
+private struct HerdRunsAgainWarning: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        WarningBanner(title: "Herd runs again", message: model.herdRunsAgainText) {
+            Button("Open Login Items") {
+                model.openLoginItems()
+            }
+
+            if model.quittingHerd {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Quitting…")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Button("Quit Herd") {
+                    Task {
+                        await model.quitHerdThatRunsAgain()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
     }

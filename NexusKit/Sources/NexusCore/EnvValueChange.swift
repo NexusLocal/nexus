@@ -13,4 +13,14 @@ public struct EnvValueChange: Codable, Sendable, Hashable {
         self.oldValue = oldValue
         self.newValue = newValue
     }
+
+    // Two database connections can read the same key. A key changes one time, with the change of
+    // the first list that has it. So each list keeps only the keys that no list before it has.
+    public static func withoutRepeatedKeys(_ lists: [[EnvValueChange]]) -> [[EnvValueChange]] {
+        var keys: Set<String> = []
+
+        return lists.map { list in
+            list.filter { keys.insert($0.key).inserted }
+        }
+    }
 }

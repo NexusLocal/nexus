@@ -10,14 +10,18 @@ public struct UseNexusInfo: Codable, Sendable, Equatable {
     public let appURL: EnvValueChange?
     public let appURLValue: String?
     public let database: UseNexusDatabase?
+    // The SQL connections other than the default connection (owner, decision 3 of group 12). Each
+    // one has its own popup. An older nexusd does not send them.
+    public let otherDatabases: [UseNexusDatabase]?
     public let redis: [EnvValueChange]
 
-    public init(host: String, url: String, appURL: EnvValueChange?, appURLValue: String?, database: UseNexusDatabase?, redis: [EnvValueChange]) {
+    public init(host: String, url: String, appURL: EnvValueChange?, appURLValue: String?, database: UseNexusDatabase?, otherDatabases: [UseNexusDatabase]? = nil, redis: [EnvValueChange]) {
         self.host = host
         self.url = url
         self.appURL = appURL
         self.appURLValue = appURLValue
         self.database = database
+        self.otherDatabases = otherDatabases
         self.redis = redis
     }
 }
@@ -33,6 +37,16 @@ public struct UseNexusDatabase: Codable, Sendable, Equatable {
         self.connection = connection
         self.database = database
         self.choices = choices
+    }
+
+    // The choice of a connection other than the default connection. others maps a connection to
+    // an instance. Without an instance there, the first choice counts.
+    public func choice(in others: [String: String]) -> UseNexusChoice? {
+        guard let instance = others[connection] else {
+            return choices.first
+        }
+
+        return choices.first { $0.instance == instance }
     }
 }
 
@@ -54,18 +68,35 @@ public struct UseNexusChoice: Codable, Sendable, Equatable {
     }
 }
 
-// What the user confirmed. nexusd refuses when the plan is different now.
+// What the user confirmed. nexusd refuses when the plan is different now. others maps each other
+// connection to its instance. nil gives each other connection its first choice. So an older app
+// and the move from Herd need no others.
 public struct UseNexusRequest: Codable, Sendable, Equatable {
     public let host: String
     public let instance: String?
+    public let others: [String: String]?
     public let copy: Bool
     public let changes: [EnvValueChange]
 
-    public init(host: String, instance: String?, copy: Bool, changes: [EnvValueChange]) {
+    public init(host: String, instance: String?, others: [String: String]? = nil, copy: Bool, changes: [EnvValueChange]) {
         self.host = host
         self.instance = instance
+        self.others = others
         self.copy = copy
         self.changes = changes
+    }
+}
+
+// The rows of the sheet for one instance of each connection. others has one list for each of the
+// other connections, in the same order.
+public struct UseNexusRows: Sendable, Equatable {
+    public let appURL: EnvValueChange?
+    public let database: [EnvValueChange]
+    public let others: [[EnvValueChange]]
+    public let redis: [EnvValueChange]
+
+    public var changes: [EnvValueChange] {
+        (appURL.map { [$0] } ?? []) + database + others.flatMap { $0 } + redis
     }
 }
 
@@ -74,9 +105,16 @@ extension UseNexusInfo {
         "The .env of \(host) does not use Nexus"
     }
 
-    // Only APP_URL names the value and the URL of Nexus. More parts name only what differs.
+    // The database part, then the other connections.
+    public var databases: [UseNexusDatabase] {
+        (database.map { [$0] } ?? []) + (otherDatabases ?? [])
+    }
+
+    // Only APP_URL names the value and the URL of Nexus. More parts name only what differs. Each
+    // database connection is a part of its own.
     public var noticeMessage: String {
-        let parts = [appURL?.key, database.map { "the database connection \($0.connection)" }, redis.isEmpty ? nil : "Redis"].compactMap { $0 }
+        let connections = databases.map { "the database connection \($0.connection)" }
+        let parts = [appURL?.key].compactMap { $0 } + connections + (redis.isEmpty ? [] : ["Redis"])
 
         if let appURL, parts.count == 1 {
             let value = appURLValue ?? ""
@@ -94,12 +132,20 @@ extension UseNexusInfo {
         "Use Nexus for \(host)?"
     }
 
-    // APP_URL, then the database keys of the chosen instance, then Redis. This is also the order
-    // of the rows in the sheet.
-    public func changes(choosing instance: String?) -> [EnvValueChange] {
+    // APP_URL, then the database keys of the chosen instance, then the keys of each other
+    // connection, then Redis. This is also the order of the rows in the sheet. others maps each
+    // other connection to its instance. A connection without an instance there gets its first
+    // choice.
+    public func rows(choosing instance: String?, others: [String: String] = [:]) -> UseNexusRows {
         let choice = database?.choices.first { $0.instance == instance }
+        let otherChanges = (otherDatabases ?? []).map { $0.choice(in: others)?.changes ?? [] }
+        let lists = EnvValueChange.withoutRepeatedKeys([appURL.map { [$0] } ?? [], choice?.changes ?? []] + otherChanges + [redis])
 
-        return (appURL.map { [$0] } ?? []) + (choice?.changes ?? []) + redis
+        return UseNexusRows(appURL: lists[0].first, database: lists[1], others: Array(lists.dropFirst(2).dropLast()), redis: lists.last ?? [])
+    }
+
+    public func changes(choosing instance: String?, others: [String: String] = [:]) -> [EnvValueChange] {
+        rows(choosing: instance, others: others).changes
     }
 
     // What Nexus did with the database before it changed the .env.

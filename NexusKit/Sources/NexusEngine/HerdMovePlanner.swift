@@ -1,6 +1,7 @@
 import Foundation
 import NexusCore
 import NexusIPC
+import NexusLaravel
 
 // What nexusd knows about this Mac when it plans the move from Herd. The planner itself reads no
 // file and starts no program, so the tests give it these facts.
@@ -13,12 +14,15 @@ struct HerdMoveFacts: Sendable {
         let version: String?
     }
 
-    // The files of one project that the plan needs.
+    // The files of one project that the plan needs. connections comes from the configuration of a
+    // Laravel application. It is nil when the configuration did not load, and the plan then reads
+    // the DB_ keys of the .env.
     struct Project: Sendable, Equatable {
         let type: PHPProjectType
         let env: [String: String]?
         let wordPress: [String: String]?
         let projectFiles: [String: [String]]
+        var connections: [LocalDatabaseConnection]?
     }
 
     var home: URL
@@ -36,6 +40,10 @@ struct HerdMoveFacts: Sendable {
     // The hosts and the parked folders that Nexus has already, for example after a move.
     var nexusHosts: Set<String> = []
     var nexusParked: Set<String> = []
+    // The ports of the database and Redis servers of Nexus.
+    var nexusPorts: Set<Int> = []
+    // The databases on each SQL server of the plan, by its port.
+    var serverDatabases: [Int: [String]] = [:]
 }
 
 enum HerdMovePlanner {
@@ -87,7 +95,8 @@ enum HerdMovePlanner {
             sites.append(HerdMovePlan.SiteItem(hosts: [file.host], folder: "", kind: .proxy, herdPHP: nil, php: nil, phpChoices: [], address: address))
         }
 
-        let inNexus = sites.filter { site in site.hosts.contains(where: facts.nexusHosts.contains) }.map { $0.hosts[0] }
+        let movedSites = sites.filter { site in site.hosts.contains(where: facts.nexusHosts.contains) }
+        let inNexus = movedSites.map { $0.hosts[0] }
         sites.removeAll { site in inNexus.contains(site.hosts[0]) }
         parked.removeAll { facts.nexusParked.contains($0.folder) }
 
@@ -114,8 +123,16 @@ enum HerdMovePlanner {
                 : "\(facts.source.name) does not run, so Nexus cannot copy the database \(database.name) from port \(database.port ?? 0). Start \(facts.source.name), then open this sheet again."
         }
         let redis = redisItems(sites: sites, facts: facts)
-        let ini = iniItems(setup: setup, phpLines: phpLines)
-        let envFiles = sites.compactMap { site -> HerdMovePlan.EnvItem? in
+        // The php.ini lines move with the sites. A plan that only finishes a stopped move has them
+        // in Nexus already.
+        let ini = sites.isEmpty && parked.isEmpty ? [] : iniItems(setup: setup, phpLines: phpLines)
+        // A site in Nexus keeps its .env item while the .env points to a server that is not Nexus.
+        // So a retry after a move that stopped before the .env step finishes it (decision 4 of
+        // group 12). This changes the rule of commit ebab2bb, which left each site in Nexus out.
+        let unfinished = movedSites.filter { site in
+            facts.projects[site.folder].map { pointsOutsideNexus($0, nexusPorts: facts.nexusPorts) } == true
+        }
+        let envFiles = (sites + unfinished).compactMap { site -> HerdMovePlan.EnvItem? in
             guard site.projectType == .laravel, facts.projects[site.folder]?.env != nil else {
                 return nil
             }
@@ -234,22 +251,103 @@ enum HerdMovePlanner {
         var sitesOf: [Endpoint: [String]] = [:]
 
         for site in sites {
-            guard let endpoint = databaseEndpoint(of: facts.projects[site.folder], servers: facts.servers) else {
-                continue
-            }
+            for endpoint in databaseEndpoints(of: facts.projects[site.folder], servers: facts.servers, serverDatabases: facts.serverDatabases) {
+                if sitesOf[endpoint] == nil {
+                    endpoints.append(endpoint)
+                }
 
-            if sitesOf[endpoint] == nil {
-                endpoints.append(endpoint)
+                if sitesOf[endpoint]?.contains(site.hosts[0]) != true {
+                    sitesOf[endpoint, default: []].append(site.hosts[0])
+                }
             }
-
-            sitesOf[endpoint, default: []].append(site.hosts[0])
         }
 
-        return endpoints.map { endpoint in
+        let items = endpoints.map { endpoint in
             let version = endpoint.port.flatMap { facts.servers[$0]?.version }
             let target = databaseLine(for: version, offered: facts.offered[endpoint.kind] ?? [])
 
             return HerdMovePlan.DatabaseItem(name: endpoint.name, kind: endpoint.kind, version: version, port: endpoint.port, socket: endpoint.socket, account: endpoint.account, line: target.line, lineChoices: target.choices, sites: sitesOf[endpoint] ?? [])
+        }
+
+        return items + unusedDatabases(next: items, facts: facts)
+    }
+
+    // Tests often use a copy of a database with a suffix, for example shop_testing or shop_test_1
+    // of parallel tests. No connection names them. So the plan offers them, and they are off.
+    static func unusedDatabases(next items: [HerdMovePlan.DatabaseItem], facts: HerdMoveFacts) -> [HerdMovePlan.DatabaseItem] {
+        var offered: [HerdMovePlan.DatabaseItem] = []
+
+        for item in items where item.kind != "mongodb" && item.socket == nil {
+            guard let port = item.port else {
+                continue
+            }
+
+            let names = (facts.serverDatabases[port] ?? []).filter { name in
+                name.hasPrefix("\(item.name)_") && !(items + offered).contains { $0.port == port && $0.name == name }
+            }
+
+            offered += names.sorted().map { name in
+                HerdMovePlan.DatabaseItem(name: name, kind: item.kind, version: item.version, port: port, account: item.account, line: item.line, lineChoices: item.lineChoices, sites: item.sites, unused: true)
+            }
+        }
+
+        return offered
+    }
+
+    // Each connection of the configuration, else the DB_ keys of the .env or wp-config.php. The
+    // connections of a new application for the other drivers read the keys of the default
+    // connection, for example pgsql with DB_DATABASE on the port of MySQL. So another connection
+    // counts only when its server runs, speaks its protocol and has its database, and when no
+    // connection before it reaches the same database.
+    static func databaseEndpoints(of project: HerdMoveFacts.Project?, servers: [Int: HerdMoveFacts.Server], serverDatabases: [Int: [String]] = [:]) -> [Endpoint] {
+        guard let connections = project?.connections else {
+            return databaseEndpoint(of: project, servers: servers).map { [$0] } ?? []
+        }
+
+        var endpoints: [Endpoint] = []
+
+        for connection in connections {
+            guard let driverKind = databaseKinds[connection.driver] else {
+                continue
+            }
+
+            let port = connection.port ?? standardPort(of: driverKind)
+            let server = servers[port]
+            let sameProtocol = server.map { mysqlProtocol.contains($0.kind) && mysqlProtocol.contains(driverKind) || $0.kind == driverKind } ?? false
+            let kind = sameProtocol ? server?.kind ?? driverKind : driverKind
+
+            if !connection.isDefault {
+                let exists = serverDatabases[port]?.contains(connection.database) == true
+                let reachedBefore = endpoints.contains { $0.port == port && $0.name == connection.database }
+
+                guard connection.socket == nil, sameProtocol, exists, !reachedBefore else {
+                    continue
+                }
+            }
+
+            endpoints.append(Endpoint(kind: kind, port: port, socket: connection.socket, name: connection.database, account: connection.account))
+        }
+
+        return endpoints
+    }
+
+    static let mysqlProtocol: Set<String> = ["mysql", "mariadb"]
+
+    // The port and the account of each SQL server that a project names, before the plan checks the
+    // connections. nexusd reads the databases of these servers with them.
+    static func serverAccounts(of project: HerdMoveFacts.Project) -> [(kind: String, port: Int, account: DatabaseAccount)] {
+        guard let connections = project.connections else {
+            return databaseEndpoint(of: project, servers: [:]).flatMap { endpoint in
+                endpoint.port.map { [(endpoint.kind, $0, endpoint.account)] }
+            } ?? []
+        }
+
+        return connections.compactMap { connection in
+            guard connection.socket == nil, let kind = databaseKinds[connection.driver], kind != "mongodb" else {
+                return nil
+            }
+
+            return (kind, connection.port ?? standardPort(of: kind), connection.account)
         }
     }
 
@@ -261,8 +359,7 @@ enum HerdMovePlanner {
                 return nil
             }
 
-            let standard = kind == "postgresql" ? 5432 : kind == "mongodb" ? 27017 : 3306
-            let port = env["DB_PORT"].flatMap(Int.init) ?? standard
+            let port = env["DB_PORT"].flatMap(Int.init) ?? standardPort(of: kind)
 
             if kind == "mysql", servers[port]?.kind == "mariadb" {
                 kind = "mariadb"
@@ -284,6 +381,46 @@ enum HerdMovePlanner {
         }
 
         return nil
+    }
+
+    // The database or the Redis server in the .env is on this Mac, on a port that no server of
+    // Nexus has. A server on another computer or a socket is not part of a move.
+    static func pointsOutsideNexus(_ env: [String: String], nexusPorts: Set<Int>) -> Bool {
+        let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
+        var ports: [Int] = []
+
+        if let kind = databaseKinds[env["DB_CONNECTION"] ?? ""], localHosts.contains(env["DB_HOST"] ?? "127.0.0.1"), (env["DB_SOCKET"] ?? "").isEmpty {
+            ports.append(env["DB_PORT"].flatMap(Int.init) ?? standardPort(of: kind))
+        }
+
+        if redisDrivers.contains(where: { env[$0] == "redis" }), localHosts.contains(env["REDIS_HOST"] ?? "127.0.0.1") {
+            ports.append(env["REDIS_PORT"].flatMap(Int.init) ?? 6379)
+        }
+
+        return ports.contains { !nexusPorts.contains($0) }
+    }
+
+    // The default connection of the configuration counts too, because config/database.php can set
+    // its port. The other connections do not count: after a move the servers of the other app are
+    // gone, so nothing shows which of them are real.
+    static func pointsOutsideNexus(_ project: HerdMoveFacts.Project, nexusPorts: Set<Int>) -> Bool {
+        guard let env = project.env else {
+            return false
+        }
+
+        if let connection = project.connections?.first(where: { $0.isDefault && $0.socket == nil }), let kind = databaseKinds[connection.driver] {
+            let port = connection.port ?? standardPort(of: kind)
+
+            if !nexusPorts.contains(port) {
+                return true
+            }
+        }
+
+        return pointsOutsideNexus(env, nexusPorts: nexusPorts)
+    }
+
+    static func standardPort(of kind: String) -> Int {
+        kind == "postgresql" ? 5432 : kind == "mongodb" ? 27017 : 3306
     }
 
     static func redisItems(sites: [HerdMovePlan.SiteItem], facts: HerdMoveFacts) -> [HerdMovePlan.RedisItem] {

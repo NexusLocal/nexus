@@ -52,7 +52,7 @@ private struct HerdMoveReview: View {
         let name = model.moveSource.name
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("Move from \(name)")
+            Text(plan?.isFinish == true ? "Finish the move from \(name)" : "Move from \(name)")
                 .font(.headline)
 
             if let plan {
@@ -97,7 +97,7 @@ private struct HerdMoveReview: View {
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("Move") {
+                Button(plan?.isFinish == true ? "Finish" : "Move") {
                     if let plan {
                         model.startHerdMove(plan: plan, choices: choices)
                     }
@@ -109,6 +109,7 @@ private struct HerdMoveReview: View {
         }
         .task {
             await model.loadHerdMovePlan()
+            choices = HerdMoveChoices(plan: model.herdMovePlan)
             loaded = true
         }
         .sheet(item: $errorReport) { report in
@@ -121,6 +122,10 @@ private struct HerdMoveReview: View {
 
         if plan.source == .local {
             return "Local by WP Engine, earlier Local by Flywheel. Nexus copies each item that is on. Nexus changes nothing in Local. Local can stay open while Nexus copies the databases."
+        }
+
+        if plan.isFinish {
+            return "A move from \(name) stopped before its last steps. Each site of \(name) is in Nexus now. These files still point to \(name). Nexus changes them as the move does."
         }
 
         let runs = plan.herdRuns ? " \(name) still runs while Nexus copies the databases." : ""
@@ -181,7 +186,7 @@ private struct HerdMovePlanSections: View {
             }
 
             if hasSettings {
-                HerdMoveSection(title: "Settings") {
+                HerdMoveSection(title: "Settings", footer: plan.isFinish && !plan.envFiles.isEmpty ? "Nexus does \"Use Nexus\" for each of these sites. The database and Redis lines of each .env then point to Nexus. Sites whose .env uses Nexus already are not in the list." : "") {
                     if !plan.ini.isEmpty {
                         let lines = plan.ini.reduce(0) { $0 + $1.lines.count }
                         HerdMoveRow(title: "php.ini lines", detail: "PHP \(EnglishList.joined(plan.ini.map(\.line))) · \(Count.text(lines, "line"))", isOn: isOn(plan.ini.map(\.id)))
@@ -310,8 +315,25 @@ private struct HerdMovePlanSections: View {
     @ViewBuilder
     private func databaseValue(_ database: HerdMovePlan.DatabaseItem) -> some View {
         let size = [size(database.bytes)].compactMap { $0 }
+        let chosen = choices.line(of: database)
 
-        if let source = changedSource(of: database) {
+        if database.exists(on: chosen), let chosen {
+            // "Sheet Move From Herd · States": a database that Nexus has already (decision 2 of
+            // group 12). Keep is the default.
+            HStack(spacing: 6) {
+                Text(([HerdMoveText.packageTitle(database.kind, chosen)] + size + ["Nexus has it"]).joined(separator: " · "))
+                    .foregroundStyle(Color.orangeText)
+
+                Picker("Existing database", selection: replaces(database)) {
+                    Text("Keep the copy in Nexus").tag(false)
+                    Text("Replace it with the data of \(plan.source.name)").tag(true)
+                }
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+                .disabled(!choices.isOn([database.id]))
+            }
+        } else if let source = changedSource(of: database) {
             HStack(spacing: 6) {
                 Text(([HerdMoveText.packageTitle(database.kind, source)] + size).joined(separator: " · ") + " →")
                     .foregroundStyle(Color.orangeText)
@@ -325,7 +347,7 @@ private struct HerdMovePlanSections: View {
                 .disabled(!choices.isOn([database.id]))
             }
         } else if let line = database.line {
-            Text(([HerdMoveText.packageTitle(database.kind, line)] + size).joined(separator: " · "))
+            Text(((database.isOffByDefault ? ["No connection uses it"] : []) + [HerdMoveText.packageTitle(database.kind, line)] + size).joined(separator: " · "))
                 .foregroundStyle(.secondary)
         } else {
             Text("Nexus has no server for it")
@@ -353,6 +375,19 @@ private struct HerdMovePlanSections: View {
         )
     }
 
+    private func replaces(_ database: HerdMovePlan.DatabaseItem) -> Binding<Bool> {
+        Binding(
+            get: { choices.replaced.contains(database.id) },
+            set: { replace in
+                if replace {
+                    choices.replaced.insert(database.id)
+                } else {
+                    choices.replaced.remove(database.id)
+                }
+            }
+        )
+    }
+
     private func redisTitle(_ server: HerdMovePlan.RedisItem) -> String {
         let title = server.valkey ? "Valkey \(server.version.map(VersionText.majorMinor) ?? "")".trimmingCharacters(in: .whitespaces) : "Redis"
         let same = plan.redis.filter { $0.valkey == server.valkey }.count > 1
@@ -369,7 +404,7 @@ private struct HerdMovePlanSections: View {
 
     private var databasesFooter: String {
         let changed = plan.databases.compactMap { database in changedSource(of: database).map { HerdMoveText.packageTitle(database.kind, $0) } }
-        var sentences = ["Nexus reads each database from the server in the .env of the site, also when DBngin or Homebrew runs that server."]
+        var sentences = ["Nexus reads the database of each connection of a site from its server, also when DBngin or Homebrew runs that server."]
 
         if changed.isEmpty {
             sentences.append("Each database goes to the same version in Nexus.")
@@ -378,6 +413,18 @@ private struct HerdMovePlanSections: View {
         }
 
         sentences.append("The server keeps its data.")
+
+        let existing = plan.databases.filter { $0.exists(on: choices.line(of: $0)) }.map(\.name)
+
+        if !existing.isEmpty {
+            sentences.append("Nexus has \(EnglishList.joined(existing)) already. Keep is the default: the database in Nexus stays as it is, and the move copies nothing into it. Replace first puts the copy in Nexus in the trash. You can restore it for 7 days.")
+        }
+
+        let unused = plan.databases.filter(\.isOffByDefault).map(\.name)
+
+        if !unused.isEmpty {
+            sentences.append("No connection of a site uses \(EnglishList.joined(unused)), but \(unused.count == 1 ? "its name starts" : "their names start") with the name of a database above. Tests often use such databases. \(unused.count == 1 ? "It is" : "They are") off. Turn one on to copy it too.")
+        }
 
         if let valkey = plan.redis.first(where: \.valkey) {
             sentences.append("Nexus has no Valkey. Redis \(valkey.line) reads the keys of Valkey, so the applications need no change.")
@@ -883,6 +930,8 @@ private struct HerdMoveDoneView: View {
                 TaskStepList(steps: steps)
             }
 
+            HerdMoveNotes(notes: model.herdMoveRun?.notes ?? [])
+
             if model.hasHerdCertificate {
                 HerdCertificateBanner()
             }
@@ -914,6 +963,49 @@ private struct HerdMoveDoneView: View {
         }
 
         return String(message[..<range.lowerBound])
+    }
+}
+
+// The design is "Sheet Move From Herd · Done · Notes" in nexus.pen. Each note of the run is one
+// sentence, for example a .env that did not change (A7 of group 12).
+private struct HerdMoveNotes: View {
+    @State private var contentHeight: CGFloat = 0
+    let notes: [String]
+
+    // The sheet keeps its buttons on the screen. Many notes scroll.
+    private static let longestList: CGFloat = 220
+
+    var body: some View {
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notes")
+                    .fontWeight(.semibold)
+
+                ScrollView {
+                    RowGroup {
+                        ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .foregroundStyle(Color.statusOrange)
+
+                                Text(note)
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .frame(height: min(contentHeight, Self.longestList))
+                .scrollBounceBehavior(.basedOnSize)
+
+                Text("The report has the same notes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -1007,6 +1099,8 @@ private struct HerdMoveEndedView: View {
             if !steps.isEmpty {
                 TaskStepList(steps: steps)
             }
+
+            HerdMoveNotes(notes: model.herdMoveRun?.notes ?? [])
 
             Text(failedInstall ? "The move stops before it copies anything. \(name) still runs, and your sites keep working." : "\(name) and its files stay as they are. The report tells you what moved and how to go back to \(name).")
                 .font(.caption)

@@ -287,6 +287,10 @@ final class AppModel {
     // from Herd.
     var hiddenMoveNotices = AppModel.loadHiddenMoveNotices()
     var herdMovedText = UserDefaults.standard.string(forKey: AppPreference.herdMovedText)
+    // The ports of Nexus that a running Herd also listens on (decision 5 of group 12). nexusd checks
+    // each minute.
+    var herdPorts: [Int] = []
+    var quittingHerd = false
     @ObservationIgnored var herdMovePlanLoaded: Date?
     var nexusdProblem: NexusdProblem? {
         didSet {
@@ -1153,6 +1157,7 @@ final class AppModel {
             stoppedByStopAll = list.stoppedByStopAll
             settings.lanAccess = list.lanAccess ?? false
             settings.newInstanceAccount = list.newInstanceAccount ?? settings.newInstanceAccount
+            herdPorts = list.herdPorts ?? []
             notifyUnexpectedStops(from: previous)
 
             for id in finishedSwitches {

@@ -101,37 +101,58 @@ public struct UseNexusPlan: Sendable, Equatable {
             self.source = source
             self.choices = choices
         }
+
+        // The choice of a connection other than the default connection. others maps a connection
+        // to an instance. Without an instance there, the first choice counts.
+        public func choice(in others: [String: String]) -> Choice? {
+            guard let instance = others[connection] else {
+                return choices.first
+            }
+
+            return choices.first { $0.server.id == instance }
+        }
     }
 
     // appURLValue is the value that Laravel reads now.
     public var appURL: EnvValueChange?
     public var appURLValue: String?
     public var database: Database?
+    // Each SQL connection other than the default connection that does not use Nexus, in the order
+    // of config/database.php (owner, decision 3 of group 12). Each one gets its own instance.
+    public var otherDatabases: [Database] = []
     public var redis: [EnvValueChange] = []
     // The Redis server of Nexus that the Redis changes point to. "Use Nexus" starts it.
     public var redisServer: String?
 
     public var isEmpty: Bool {
-        appURL == nil && database == nil && redis.isEmpty
+        appURL == nil && database == nil && otherDatabases.isEmpty && redis.isEmpty
     }
 
-    // The same order as UseNexusInfo.changes(choosing:). The sheet sends those changes.
-    public func changes(choosing instance: String?) -> [EnvValueChange] {
+    // The same order as UseNexusInfo.changes(choosing:others:). The sheet sends those changes.
+    // others maps a connection of otherDatabases to an instance.
+    public func changes(choosing instance: String?, others: [String: String] = [:]) -> [EnvValueChange] {
         let choice = database?.choices.first { $0.server.id == instance }
+        let otherChanges = otherDatabases.map { $0.choice(in: others)?.changes ?? [] }
+        let lists = [appURL.map { [$0] } ?? [], choice?.changes ?? []] + otherChanges + [redis]
 
-        return (appURL.map { [$0] } ?? []) + (choice?.changes ?? []) + redis
+        return EnvValueChange.withoutRepeatedKeys(lists).flatMap { $0 }
     }
 
     private typealias NeededChange = (setting: ConfigSetting?, value: String?)
 
     public init(configuration: LaravelConfiguration, input: Input) {
         let values = EnvFile.values(in: input.envText)
+        let settings = configuration.settings
 
-        addAppURL(configuration.settings, input: input, values: values)
-        addDatabase(configuration.settings, input: input, values: values)
+        addAppURL(settings, input: input, values: values)
+        database = Self.database(Self.text(settings["database.default"]?.value), settings: settings, input: input, values: values)
 
         if database == nil {
             addMongoDB(configuration, input: input, values: values)
+        }
+
+        otherDatabases = Self.otherConnections(configuration, values: values).compactMap { name in
+            Self.database(name, settings: settings, input: input, values: values)
         }
 
         addRedis(configuration, input: input, values: values)
@@ -201,36 +222,68 @@ public struct UseNexusPlan: Sendable, Equatable {
         return hosts.contains(host) && (components.port ?? 443) == input.httpsPort && ["", "/"].contains(components.path)
     }
 
-    private mutating func addDatabase(_ settings: [String: ConfigSetting], input: Input, values: [String: String]) {
-        let connection = Self.text(settings["database.default"]?.value)
+    // A SQL connection on this Mac that does not use a server of Nexus. The default connection and
+    // each other connection follow this rule.
+    private static func database(_ connection: String, settings: [String: ConfigSetting], input: Input, values: [String: String]) -> Database? {
         let path = "database.connections.\(connection)"
-        let driver = Self.text(settings["\(path).driver"]?.value)
+        let driver = text(settings["\(path).driver"]?.value)
 
-        guard !connection.isEmpty, let kind = Self.kind(ofDriver: driver), Self.text(settings["\(path).url"]?.value).isEmpty else {
-            return
+        guard !connection.isEmpty, let kind = Self.kind(ofDriver: driver), text(settings["\(path).url"]?.value).isEmpty else {
+            return nil
         }
 
         let address = ConnectionAddress(path: path, driver: driver, settings: settings)
         let servers = input.databaseServers.filter { $0.kind.laravelConnections == kind.laravelConnections }
 
         guard address.isOnThisMac, !servers.isEmpty, !servers.contains(where: { address.reaches(port: $0.port, socket: $0.socket) }) else {
-            return
+            return nil
         }
 
-        let choices = servers.compactMap { Self.choice(of: $0, path: path, settings: settings, values: values) }
+        let choices = servers.compactMap { choice(of: $0, path: path, settings: settings, values: values) }
 
         guard !choices.isEmpty else {
-            return
+            return nil
         }
 
-        let name = Self.text(WorkspaceEnvPlan.value("database", at: path, settings: settings))
+        let name = text(WorkspaceEnvPlan.value("database", at: path, settings: settings))
 
-        database = Database(
+        return Database(
             connection: connection,
             name: try? DatabaseName.validated(name),
-            source: Self.source(address, kind: kind, path: path, settings: settings),
-            choices: Self.ordered(choices, kind: kind, oldVersion: nil)
+            source: source(address, kind: kind, path: path, settings: settings),
+            choices: ordered(choices, kind: kind, oldVersion: nil)
         )
+    }
+
+    // config/database.php of a new Laravel application has a connection for each driver. These
+    // connections read the server keys of the default connection, or keys that the .env does not
+    // set. So another connection counts only when the .env sets a server key that no connection
+    // before it reads. A connection that reads only the server keys of a connection before it moves
+    // together with that connection.
+    private static func otherConnections(_ configuration: LaravelConfiguration, values: [String: String]) -> [String] {
+        let settings = configuration.settings
+        let defaultConnection = text(settings["database.default"]?.value)
+        var readKeys = serverKeys(of: defaultConnection, settings: settings)
+        var names: [String] = []
+
+        for name in configuration.databaseConnections where name != defaultConnection {
+            let keys = serverKeys(of: name, settings: settings)
+            let ownKeys = keys.subtracting(readKeys)
+            readKeys.formUnion(keys)
+
+            if ownKeys.contains(where: { values[$0] != nil }) {
+                names.append(name)
+            }
+        }
+
+        return names
+    }
+
+    // The keys that say which server a connection reaches.
+    private static func serverKeys(of connection: String, settings: [String: ConfigSetting]) -> Set<String> {
+        let path = "database.connections.\(connection)"
+
+        return Set(["host", "port", "unix_socket"].compactMap { WorkspaceEnvPlan.setting($0, at: path, settings: settings) }.flatMap(\.keys))
     }
 
     // A server that needs a change of a key that the configuration fixes is no choice.

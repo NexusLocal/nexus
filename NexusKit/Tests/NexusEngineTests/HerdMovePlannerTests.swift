@@ -1,6 +1,7 @@
 import Foundation
 import NexusCore
 import NexusIPC
+import NexusLaravel
 import Testing
 @testable import NexusEngine
 
@@ -185,6 +186,83 @@ struct HerdMovePlannerTests {
         #expect(plan.isEmpty)
         #expect(HerdMoveText.nothingToMove(plan) == "Each site of Herd is in Nexus already.")
         #expect(HerdMoveText.nothingToMove(nil) == "Nexus found no sites of Herd, Valet or Local on this Mac.")
+    }
+
+    @Test func aMoveThatStoppedBeforeTheEnvStepGivesAPlanThatFinishesIt() throws {
+        let folders = try Folders()
+        defer { folders.remove() }
+        let herd = try folders.folder("Herd")
+        let shop = try folders.folder("Herd/shop")
+        let blog = try folders.folder("Herd/blog")
+        let projects = [
+            shop.plain: laravel(["DB_CONNECTION": "mysql", "DB_PORT": "13306", "DB_DATABASE": "shop", "CACHE_STORE": "redis", "REDIS_PORT": "6379"]),
+            blog.plain: laravel(["DB_CONNECTION": "mysql", "DB_PORT": "3306", "DB_DATABASE": "blog"]),
+        ]
+        let zshrc = folders.root.appending(path: ".zshrc").path(percentEncoded: false)
+        var known = facts(home: folders.root, projects: projects, shellFiles: [zshrc: "# Herd injected PHP binary.\nexport PATH=\"/Users/ann/Library/Application Support/Herd/bin/\":$PATH\n"])
+        known.nexusHosts = ["shop.test", "blog.test"]
+        known.nexusParked = [herd.plain]
+        known.nexusPorts = [3306, 6379]
+
+        let plan = HerdMovePlanner.plan(setup: HerdSetup(parkedFolders: [herd], defaultPHP: "8.5", phpIniLines: ["8.5": ["memory_limit=512M"]]), facts: known)
+        let finished = HerdMovePlanner.applying(HerdMoveRequest(), to: plan, facts: known)
+
+        #expect(plan.isFinish)
+        #expect(plan.ini.isEmpty)
+        #expect(plan.envFiles.map(\.host) == ["shop.test"])
+        #expect(plan.files.map(\.path) == [zshrc])
+        #expect(finished.envFiles.map(\.host) == ["shop.test"])
+    }
+
+    @Test func eachConnectionOfTheConfigurationGivesADatabaseAndTheTestDatabasesAreOffered() throws {
+        let folders = try Folders()
+        defer { folders.remove() }
+        let herd = try folders.folder("Herd")
+        let shop = try folders.folder("Herd/shop")
+        let root = DatabaseAccount(user: "root", password: "")
+        var project = laravel(["DB_CONNECTION": "mysql", "DB_DATABASE": "shop"])
+        project.connections = [
+            LocalDatabaseConnection(name: "mysql", driver: "mysql", port: 3306, socket: nil, database: "shop", account: root, isDefault: true),
+            LocalDatabaseConnection(name: "mariadb", driver: "mariadb", port: 3306, socket: nil, database: "shop", account: root),
+            LocalDatabaseConnection(name: "pgsql", driver: "pgsql", port: 3306, socket: nil, database: "shop", account: root),
+            LocalDatabaseConnection(name: "mysql_postal", driver: "mysql", port: 3306, socket: nil, database: "shop_postal", account: root),
+            LocalDatabaseConnection(name: "mysql_archive", driver: "mysql", port: 3306, socket: nil, database: "archive", account: root),
+        ]
+        var known = facts(home: folders.root, projects: [shop.plain: project], servers: [3306: HerdMoveFacts.Server(kind: "mysql", version: "8.4.7")])
+        known.serverDatabases = [3306: ["mysql", "other", "shop", "shop_postal", "shop_test_1", "shop_testing"]]
+
+        let plan = HerdMovePlanner.plan(setup: HerdSetup(parkedFolders: [herd], defaultPHP: "8.5"), facts: known)
+        let moved = HerdMovePlanner.applying(HerdMoveRequest(included: [plan.databases[3].id]), to: plan, facts: known)
+
+        #expect(plan.databases.map(\.name) == ["shop", "shop_postal", "shop_test_1", "shop_testing"])
+        #expect(plan.databases.map(\.isOffByDefault) == [false, false, true, true])
+        #expect(plan.databases.allSatisfy { $0.sites == ["shop.test"] })
+        #expect(moved.databases.map(\.name) == ["shop", "shop_postal", "shop_testing"])
+        #expect(HerdMoveText.summary(plan).contains { $0.hasPrefix("  shop_test_1 ·") && $0.hasSuffix("off: no connection uses it") })
+    }
+
+    @Test func onlyTheDefaultConnectionOfTheConfigurationCountsForAFinish() {
+        let root = DatabaseAccount(user: "root", password: "")
+        let pgsql = LocalDatabaseConnection(name: "pgsql", driver: "pgsql", port: nil, socket: nil, database: "shop", account: root)
+        var project = laravel(["DB_CONNECTION": "mysql", "DB_PORT": "3306", "DB_DATABASE": "shop"])
+        project.connections = [LocalDatabaseConnection(name: "mysql", driver: "mysql", port: 3306, socket: nil, database: "shop", account: root, isDefault: true), pgsql]
+        var fixedPort = project
+        fixedPort.connections = [LocalDatabaseConnection(name: "mysql", driver: "mysql", port: 13306, socket: nil, database: "shop", account: root, isDefault: true), pgsql]
+
+        #expect(!HerdMovePlanner.pointsOutsideNexus(project, nexusPorts: [3306]))
+        #expect(HerdMovePlanner.pointsOutsideNexus(fixedPort, nexusPorts: [3306]))
+    }
+
+    @Test func aSiteInNexusWhoseEnvUsesNexusOrAnotherComputerNeedsNoFinish() {
+        let nexus = ["DB_CONNECTION": "pgsql", "DB_DATABASE": "blog", "SESSION_DRIVER": "redis", "REDIS_PORT": "6379"]
+        let remote = ["DB_CONNECTION": "mysql", "DB_HOST": "db.example.com", "DB_PORT": "3307"]
+        let sqlite = ["DB_CONNECTION": "sqlite"]
+        let herdRedis = ["DB_CONNECTION": "sqlite", "QUEUE_CONNECTION": "redis", "REDIS_PORT": "16379"]
+
+        #expect(!HerdMovePlanner.pointsOutsideNexus(nexus, nexusPorts: [5432, 6379]))
+        #expect(!HerdMovePlanner.pointsOutsideNexus(remote, nexusPorts: [3306]))
+        #expect(!HerdMovePlanner.pointsOutsideNexus(sqlite, nexusPorts: []))
+        #expect(HerdMovePlanner.pointsOutsideNexus(herdRedis, nexusPorts: [6379]))
     }
 
     @Test func aLinkToAFolderThatIsGoneGetsANoteAndNoSite() throws {

@@ -3,6 +3,7 @@ import Foundation
 import NexusCore
 import NexusIPC
 import NexusLaravel
+import NexusRuntime
 import NexusSupervisor
 
 // The move from Herd or Valet (group 9, docs/group9-herd.md). nexusd reads the files of the app and
@@ -19,7 +20,8 @@ extension NexusEngine {
         var plans: [HerdMovePlan] = []
 
         if let found = Self.moveSetup(home: home) {
-            plans.append(HerdMovePlanner.plan(setup: found.setup, facts: await herdMoveFacts(setup: found.setup, source: found.source, home: home)))
+            let plan = HerdMovePlanner.plan(setup: found.setup, facts: await herdMoveFacts(setup: found.setup, source: found.source, home: home))
+            plans.append(await markingExistingDatabases(plan))
         }
 
         if let local = await localMovePlan(home: home) {
@@ -27,6 +29,32 @@ extension NexusEngine {
         }
 
         return plans.first { !$0.isEmpty } ?? plans.first
+    }
+
+    // The sheet shows "Nexus has it" for a database that a running server of Nexus has already
+    // (decision 2 of group 12). A stopped server is not started for this. The move then finds the
+    // database at the copy and keeps it. Replace puts a dump in the trash first, and only the SQL
+    // servers have that dump. So a MongoDB database is always kept.
+    func markingExistingDatabases(_ plan: HerdMovePlan) async -> HerdMovePlan {
+        var result = plan
+
+        for (index, database) in plan.databases.enumerated() where database.kind != "mongodb" {
+            var lines: [String] = []
+
+            for line in Set(database.lineChoices + [database.line].compactMap { $0 }) {
+                guard let id = ServiceID.of(package: database.kind, line: line) else {
+                    continue
+                }
+
+                if await runningDatabaseExists(database.name, on: id) == true {
+                    lines.append(line)
+                }
+            }
+
+            result.databases[index].existingLines = lines.isEmpty ? nil : lines.sorted()
+        }
+
+        return result
     }
 
     // Herd comes first when both apps have sites. Herd copies the sites of Valet at its first start.
@@ -63,8 +91,13 @@ extension NexusEngine {
             projects[HerdMovePlanner.folderPath(folder)] = Self.herdProject(at: folder, home: home)
         }
 
+        for (folder, connections) in await herdProjectConnections(projects, installed: installed) {
+            projects[folder]?.connections = connections
+        }
+
         let ports = Set(projects.values.flatMap(Self.localPorts))
         let servers = await onOwnThread { Self.listeningServers(ports) }
+        let serverDatabases = await herdServerDatabases(projects: Array(projects.values), servers: servers)
         var redisKeys: [Int: Int] = [:]
 
         for (port, server) in servers where ["redis", "valkey"].contains(server.kind) {
@@ -83,6 +116,11 @@ extension NexusEngine {
         }
 
         let state = await stateStore.current()
+        var nexusPorts: Set<Int> = []
+
+        for runtime in installed where Self.herdServerKinds.contains(runtime.name) {
+            nexusPorts.formUnion(((try? await self.ports(for: runtime)) ?? [:]).values)
+        }
 
         return HerdMoveFacts(
             source: source,
@@ -96,17 +134,122 @@ extension NexusEngine {
             projects: projects,
             shellFiles: shellFiles,
             nexusHosts: Set(resolvedSites(state).flatMap(\.site.hosts)),
-            nexusParked: Set(state.parked.map { HerdMovePlanner.folderPath($0.folder.standardizedFileURL) })
+            nexusParked: Set(state.parked.map { HerdMovePlanner.folderPath($0.folder.standardizedFileURL) }),
+            nexusPorts: nexusPorts,
+            serverDatabases: serverDatabases
         )
     }
 
-    // The ports of this Mac that the .env or wp-config.php of a project names.
+    // The configuration of each Laravel project gives all its database connections (decision 3 of
+    // group 12). The probe starts PHP, so its result stays until a file that it reads changes. At
+    // most four projects load at the same time. A project whose configuration does not load keeps
+    // the DB_ keys of its .env.
+    func herdProjectConnections(_ projects: [String: HerdMoveFacts.Project], installed: [InstalledRuntime]) async -> [String: [LocalDatabaseConnection]] {
+        let phpLines = installed.filter { $0.name == "php" }.map(\.line).sorted { VersionLine.isOlder($0, than: $1) }
+
+        guard let line = phpLines.last, let php = try? await phpCommand(installedPHP(line, in: installed)) else {
+            return [:]
+        }
+
+        let probe = ConfigurationProbe(php: URL(filePath: php.executable), environment: php.environment)
+        var result: [String: [LocalDatabaseConnection]] = [:]
+        var due: [(folder: String, files: String)] = []
+
+        for (folder, project) in projects where project.type == .laravel && project.env != nil {
+            let files = "\(line) \(Self.configurationDigest(of: folder, in: folder)) \(Self.digest(of: "composer.lock", in: folder) ?? "")"
+
+            guard let known = herdConnections[folder], known.files == files else {
+                due.append((folder, files))
+                continue
+            }
+
+            result[folder] = known.connections
+        }
+
+        let probed = await withTaskGroup(of: (folder: String, files: String, connections: [LocalDatabaseConnection]?).self) { group in
+            var next = 0
+            var collected: [(folder: String, files: String, connections: [LocalDatabaseConnection]?)] = []
+
+            while next < min(4, due.count) {
+                let entry = due[next]
+                group.addTask { (entry.folder, entry.files, await Self.connections(of: entry.folder, probe: probe)) }
+                next += 1
+            }
+
+            for await item in group {
+                collected.append(item)
+
+                if next < due.count {
+                    let entry = due[next]
+                    group.addTask { (entry.folder, entry.files, await Self.connections(of: entry.folder, probe: probe)) }
+                    next += 1
+                }
+            }
+
+            return collected
+        }
+
+        for item in probed {
+            herdConnections[item.folder] = (item.files, item.connections)
+            result[item.folder] = item.connections
+        }
+
+        return result.compactMapValues { $0 }
+    }
+
+    static func connections(of folder: String, probe: ConfigurationProbe) async -> [LocalDatabaseConnection]? {
+        guard let configuration = try? await probe.values(root: URL(filePath: folder, directoryHint: .isDirectory)) else {
+            return nil
+        }
+
+        return LocalDatabaseConnections.of(configuration)
+    }
+
+    // The databases on each SQL server that a project uses, for the databases with the same start
+    // as a database of the plan. The client of a server of Nexus reads them, so a fresh Nexus
+    // without a MySQL or PostgreSQL offers none.
+    func herdServerDatabases(projects: [HerdMoveFacts.Project], servers: [Int: HerdMoveFacts.Server]) async -> [Int: [String]] {
+        var accounts: [Int: (kind: String, account: DatabaseAccount)] = [:]
+
+        for project in projects {
+            for source in HerdMovePlanner.serverAccounts(of: project) where accounts[source.port] == nil {
+                if let server = servers[source.port], HerdMovePlanner.mysqlProtocol.contains(server.kind) == HerdMovePlanner.mysqlProtocol.contains(source.kind) {
+                    accounts[source.port] = (server.kind, source.account)
+                }
+            }
+        }
+
+        let runtimes = await databaseRuntimes()
+        var databases: [Int: [String]] = [:]
+
+        for (port, source) in accounts {
+            let postgreSQL = source.kind == "postgresql"
+
+            guard let tools = runtimes.first(where: { postgreSQL ? $0.kind == .postgresql : $0.kind.usesMySQLProtocol }) else {
+                continue
+            }
+
+            do {
+                let (client, work) = try preparedClient(tools, endpoint: DatabaseEndpoint(host: "127.0.0.1", port: port, account: source.account, connectTimeout: 3))
+                defer { try? FileManager.default.removeItem(at: work) }
+                let sql = postgreSQL ? "SELECT datname FROM pg_database WHERE NOT datistemplate" : "SHOW DATABASES"
+                databases[port] = try await client.rows(sql).compactMap(\.first)
+            } catch {
+                continue
+            }
+        }
+
+        return databases
+    }
+
+    // The ports of this Mac that the .env or wp-config.php of a project names, and the port of each
+    // database connection of its configuration.
     static func localPorts(of project: HerdMoveFacts.Project) -> [Int] {
-        var ports: [Int] = []
+        var ports = HerdMovePlanner.serverAccounts(of: project).map(\.port)
 
         if let env = project.env {
             if let kind = HerdMovePlanner.databaseKinds[env["DB_CONNECTION"] ?? ""] {
-                ports.append(env["DB_PORT"].flatMap(Int.init) ?? (kind == "postgresql" ? 5432 : kind == "mongodb" ? 27017 : 3306))
+                ports.append(env["DB_PORT"].flatMap(Int.init) ?? HerdMovePlanner.standardPort(of: kind))
             }
 
             ports.append(env["REDIS_PORT"].flatMap(Int.init) ?? 6379)
@@ -296,12 +439,13 @@ extension HerdMovePlanner {
 
             return HerdMovePlan.SiteItem(hosts: site.hosts, folder: site.folder, kind: site.kind, herdPHP: site.herdPHP, php: chosen ?? site.php, phpChoices: site.phpChoices, address: site.address, parkedIn: site.parkedIn, projectType: site.projectType, ownLines: skipsOwnLines ? [] : site.ownLines)
         }
-        result.databases = plan.databases.filter { !skipped.contains($0.id) }.map { database in
+        let included = Set(request.included ?? [])
+        result.databases = plan.databases.filter { !skipped.contains($0.id) && (!$0.isOffByDefault || included.contains($0.id)) }.map { database in
             guard let line = request.databaseLines[database.id], database.lineChoices.contains(line) else {
                 return database
             }
 
-            return HerdMovePlan.DatabaseItem(name: database.name, kind: database.kind, version: database.version, port: database.port, socket: database.socket, account: database.account, line: line, lineChoices: database.lineChoices, bytes: database.bytes, sites: database.sites)
+            return database.choosing(line)
         }
         // A parked folder brings each of its subfolders. So a folder with a site that is off is not
         // parked. Its other sites come one by one.
@@ -316,7 +460,7 @@ extension HerdMovePlanner {
         }
         result.redis = plan.redis.filter { !skipped.contains($0.id) }
         result.ini = plan.ini.filter { !skipped.contains($0.id) }
-        result.envFiles = plan.envFiles.filter { item in !skipped.contains(item.id) && result.sites.contains { $0.hosts.first == item.host } }
+        result.envFiles = plan.envFiles.filter { item in !skipped.contains(item.id) && (plan.inNexus.contains(item.host) || result.sites.contains { $0.hosts.first == item.host }) }
         result.files = plan.files.filter { !skipped.contains($0.id) }
         result.packages = packages(sites: result.sites, databases: result.databases, redis: result.redis, facts: facts)
 

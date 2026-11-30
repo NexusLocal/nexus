@@ -290,4 +290,114 @@ struct UseNexusPlanTests {
             EnvValueChange(key: "DB_PASSWORD", oldValue: "root", newValue: "secret"),
         ])
     }
+
+    private static let mysql80 = UseNexusPlan.Server(id: "mysql-8.0", name: "MySQL 8.0", kind: .mysql, version: "8.0.40", port: 13307, socket: "/nexus/run/mysql-8.0.sock", account: .standard)
+
+    private static let postalEnv = mampEnv + """
+        DB_HOST_POSTAL=127.0.0.1
+        DB_PORT_POSTAL=3306
+        DB_DATABASE_POSTAL=postal
+
+        """
+
+    private func postalSettings(port: String) -> [String: ConfigSetting] {
+        [
+            "database.connections.mysql_postal.driver": ConfigSetting(value: .text("mysql")),
+            "database.connections.mysql_postal.url": setting(.null, "DB_URL"),
+            "database.connections.mysql_postal.host": setting(.text("127.0.0.1"), "DB_HOST_POSTAL"),
+            "database.connections.mysql_postal.port": setting(.text(port), "DB_PORT_POSTAL"),
+            "database.connections.mysql_postal.database": setting(.text("postal"), "DB_DATABASE_POSTAL"),
+            "database.connections.mysql_postal.username": setting(.text("root"), "DB_USERNAME"),
+            "database.connections.mysql_postal.password": setting(.text("root"), "DB_PASSWORD"),
+        ]
+    }
+
+    private func postalPlan(port: String = "3306", servers: [UseNexusPlan.Server] = [mysql84]) -> UseNexusPlan {
+        plan(with(postalSettings(port: port)), env: Self.postalEnv, servers: servers, connections: ["mysql", "mysql_postal"])
+    }
+
+    @Test func aSecondConnectionOnAnotherPortGetsItsOwnPart() {
+        let plan = postalPlan()
+
+        #expect(plan.database?.connection == "mysql")
+        #expect(plan.otherDatabases.map(\.connection) == ["mysql_postal"])
+        #expect(plan.otherDatabases.first?.name == "postal")
+        #expect(plan.otherDatabases.first?.source == UseNexusPlan.Source(kind: .mysql, host: "127.0.0.1", port: 3306, socket: nil, account: .standard))
+        #expect(plan.otherDatabases.first?.choices.first?.changes == [
+            EnvValueChange(key: "DB_PORT_POSTAL", oldValue: "3306", newValue: "13306"),
+            EnvValueChange(key: "DB_PASSWORD", oldValue: "root", newValue: ""),
+        ])
+    }
+
+    @Test func aSecondConnectionOnANexusPortGetsNoPart() {
+        let plan = postalPlan(port: "13306")
+
+        #expect(plan.database?.connection == "mysql")
+        #expect(plan.otherDatabases.isEmpty)
+    }
+
+    @Test func theChangesUseTheChosenInstanceOfEachConnectionAndLeaveOutARepeatedKey() {
+        let plan = postalPlan(servers: [Self.mysql84, Self.mysql80])
+
+        let chosen = plan.changes(choosing: "mysql-8.4", others: ["mysql_postal": "mysql-8.0"])
+        let firstChoices = plan.changes(choosing: "mysql-8.4")
+
+        #expect(chosen.map(\.key) == ["APP_URL", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_PASSWORD", "DB_PORT_POSTAL", "REDIS_PORT"])
+        #expect(chosen.first { $0.key == "DB_PORT_POSTAL" }?.newValue == "13307")
+        #expect(firstChoices.map(\.key) == ["APP_URL", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_PASSWORD", "DB_PORT_POSTAL", "REDIS_PORT"])
+        #expect(firstChoices.first { $0.key == "DB_PORT_POSTAL" }?.newValue == "13306")
+        #expect(plan.changes(choosing: "mysql-8.4", others: ["mysql_postal": "mysql-9.1"]).map(\.key) == ["APP_URL", "DB_HOST", "DB_PORT", "DB_SOCKET", "DB_PASSWORD", "REDIS_PORT"])
+    }
+
+    @Test func aPlanWithOnlyAnotherConnectionIsNotEmpty() {
+        let settings = with(postalSettings(port: "3306")).merging([
+            "app.url": setting(.text("https://shop.test:8443"), "APP_URL"),
+            "database.connections.mysql.host": setting(.text("127.0.0.1"), "DB_HOST"),
+            "database.connections.mysql.port": setting(.text("13306"), "DB_PORT"),
+            "database.connections.mysql.password": setting(.text(""), "DB_PASSWORD"),
+            "database.connections.mysql.unix_socket": setting(.text(""), "DB_SOCKET"),
+            "database.connections.mysql_postal.password": setting(.text(""), "DB_PASSWORD"),
+            "database.redis.default.port": setting(.number(16379), "REDIS_PORT"),
+            "database.redis.cache.port": setting(.number(16379), "REDIS_PORT"),
+        ]) { _, new in new }
+
+        let plan = self.plan(settings, env: Self.postalEnv, connections: ["mysql", "mysql_postal"])
+
+        #expect(plan.appURL == nil)
+        #expect(plan.database == nil)
+        #expect(plan.redis.isEmpty)
+        #expect(plan.otherDatabases.map(\.connection) == ["mysql_postal"])
+        #expect(!plan.isEmpty)
+        #expect(plan.changes(choosing: nil).map(\.key) == ["DB_PORT_POSTAL"])
+    }
+
+    @Test func aStockConnectionWithTheKeysOfTheDefaultConnectionGetsNoPart() {
+        let mariadb = mampSettings()
+            .filter { $0.key.hasPrefix("database.connections.mysql.") }
+            .reduce(into: [String: ConfigSetting]()) { settings, entry in
+                settings[entry.key.replacing("connections.mysql.", with: "connections.mariadb.")] = entry.value
+            }
+            .merging(["database.connections.mariadb.driver": ConfigSetting(value: .text("mariadb"))]) { _, new in new }
+
+        let plan = self.plan(with(mariadb), connections: ["mysql", "mariadb"])
+
+        #expect(plan.database?.connection == "mysql")
+        #expect(plan.otherDatabases.isEmpty)
+    }
+
+    @Test func aConnectionWhoseOwnKeysHaveNoLineInTheEnvGetsNoPart() {
+        let settings = with([
+            "database.default": setting(.text("sqlite"), "DB_CONNECTION"),
+            "database.connections.sqlite.driver": ConfigSetting(value: .text("sqlite")),
+            "database.connections.sqlite.database": setting(.text("/work/shop/database/database.sqlite"), "DB_DATABASE"),
+            "database.connections.mysql.host": setting(.text("127.0.0.1"), "DB_HOST"),
+            "database.connections.mysql.port": setting(.text("3306"), "DB_PORT"),
+            "database.connections.mysql.unix_socket": setting(.text(""), "DB_SOCKET"),
+        ])
+
+        let plan = self.plan(settings, env: "APP_URL=http://localhost:8888\nDB_CONNECTION=sqlite\n", connections: ["sqlite", "mysql"])
+
+        #expect(plan.database == nil)
+        #expect(plan.otherDatabases.isEmpty)
+    }
 }

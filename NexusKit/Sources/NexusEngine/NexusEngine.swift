@@ -5,6 +5,7 @@ import NexusCore
 import NexusDNS
 import NexusDumps
 import NexusIPC
+import NexusLaravel
 import NexusMail
 import NexusRuntime
 import NexusSupervisor
@@ -92,7 +93,7 @@ public actor NexusEngine {
     private(set) var uninstalling = false
     private var webQueue = SerialQueue()
     private var watchers: [UUID: AsyncStream<NexusEvent>.Continuation] = [:]
-    private var publishedServices: ServiceList?
+    private(set) var publishedServices: ServiceList?
     private var publishedSites: SiteList?
     // The site list reads the parked folders and the runtimes on disk. So nexusd makes it again
     // only after a request that changes something, a change in a parked folder or a new watcher,
@@ -212,6 +213,11 @@ public actor NexusEngine {
     var knowsStoppedOwners = false
     var idleCheck: Task<Void, Never>?
     var idleCheckWait: Duration = .seconds(60)
+    // The ports of Nexus that a running Herd also listens on. The check each minute updates them.
+    var herdPorts: [Int] = []
+    // The database connections of each Laravel project of Herd, with the digest of the files that
+    // the probe reads. nil connections: the configuration did not load.
+    var herdConnections: [String: (files: String, connections: [LocalDatabaseConnection]?)] = [:]
     var heldServers: Set<GatedServer> = []
     let serverGate: any WorkspaceServerGate
     // The number of the hand-over of each server program that started through the gate, with its id
@@ -958,7 +964,8 @@ public actor NexusEngine {
             newInstanceAccount: state.newInstanceAccount,
             build: build,
             updateBuild: updateBuild,
-            installed: installed.map { "\($0.name) \($0.line) \($0.version)" }.sorted()
+            installed: installed.map { "\($0.name) \($0.line) \($0.version)" }.sorted(),
+            herdPorts: herdPorts
         )
     }
 
