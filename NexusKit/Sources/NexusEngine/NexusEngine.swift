@@ -135,6 +135,9 @@ public actor NexusEngine {
     // The worktree of the setup that runs now. Its commands can call wp and composer through the
     // links in bin/. nexusd must not refuse them (Phase 4, 3e).
     var runningSetupWorktree: String?
+    // A removal stops the setup of its worktree before git deletes it (issue #12).
+    var runningSetupStop: SetupStop?
+    var runningSetupTask: Task<Workspace, Never>?
     var setupIsOutdated = false
     // A stop can end a command of a setup halfway, for example a migration. The next setup then runs
     // that command again.
@@ -298,6 +301,9 @@ public actor NexusEngine {
     var wordPressWatcher: FolderWatcher?
     var watchedWordPressFolders: Set<String> = []
     var removingWorktrees: Set<String> = []
+    // The worktrees that a removal of Nexus removes now. The watch of git leaves them to that
+    // removal, because it deletes what git leaves after it stops (issue #12).
+    var removalsByNexus: Set<String> = []
     var checkingWorktrees: Set<String> = []
     var recheckWorktrees: Set<String> = []
     var worktreeRemovalCheck: @Sendable (String) async -> Bool = { await NexusEngine.gitRemoves($0) }

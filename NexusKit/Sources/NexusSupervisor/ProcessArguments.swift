@@ -8,6 +8,29 @@ public enum ProcessArguments {
         runningProcessNumbers().filter { self.name(of: $0) == name }.compactMap(arguments(of:))
     }
 
+    // A relative path in the arguments starts at the folder of the program. macOS gives no folder
+    // for a program of another user.
+    public static func withFolders(ofPrograms name: String) -> [(arguments: [String], folder: String?)] {
+        runningProcessNumbers().filter { self.name(of: $0) == name }.compactMap { pid in
+            arguments(of: pid).map { ($0, folder(of: pid)) }
+        }
+    }
+
+    private static func folder(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else {
+            return nil
+        }
+
+        let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+
+        return path.isEmpty ? nil : path
+    }
+
     private static func runningProcessNumbers() -> [pid_t] {
         let count = proc_listallpids(nil, 0)
 

@@ -65,7 +65,7 @@ extension NexusEngine {
 
                 // nexusd can stop or git can remove the worktree during the wait above. A running
                 // program is not known yet, so nothing would end this program.
-                guard !watchingStopped, FileManager.default.fileExists(atPath: folder) else {
+                guard !setupStops(in: workspace.worktree), FileManager.default.fileExists(atPath: folder) else {
                     workspace.warnings.append("Nexus did not run the command \(expanded), because the folder \(folder) is gone.")
                     return
                 }
@@ -91,9 +91,9 @@ extension NexusEngine {
     // The commands of a site that run before Nexus removes a workspace, for example php artisan
     // queue:clear (owner, 2026-11-09, Herd item 26). They run only in a Ready workspace. A command
     // that fails gives a warning, and the removal goes on. A worktree that git removes without Nexus
-    // runs none, because its folder is gone. The answer holds the warnings. A worktree that git
-    // refuses throws its refusal before the first command. Without a command git refuses itself.
-    func runRemovalCommands(of workspace: Workspace, key: String, git: URL, force: Bool) async throws -> [String] {
+    // runs none, because its folder is gone. The answer holds the warnings. The removal asks git
+    // first. So these commands run only in a worktree that git removes.
+    func runRemovalCommands(of workspace: Workspace, key: String) async -> [String] {
         let state = await stateStore.current()
         let sites = resolvedSites(state).map(\.site).filter { ProjectFolder.workspaceKey(of: $0) == key }
         let commands = Self.distinct(sites.flatMap { $0.removalCommands ?? [] })
@@ -115,10 +115,6 @@ extension NexusEngine {
 
         guard let folder = await fileFolders(of: workspace, key: key)?.worktree else {
             return []
-        }
-
-        if let refusal = await Self.removalRefusal(of: workspace, git: git, force: force) {
-            throw RuntimeError.unsupported(refusal)
         }
 
         // A command before the removal can need the database of a stopped workspace (owner,

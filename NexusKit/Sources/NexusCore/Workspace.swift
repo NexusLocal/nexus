@@ -358,6 +358,15 @@ public enum WorkspaceRemovalText {
         "git removed the worktree of \(name). Nexus removes the workspace and its databases later."
     }
 
+    // git can stop its delete and still remove its admin folder (issue #12). Its first line names
+    // the cause, for example "Directory not empty".
+    public static func gitStop(_ output: String, workspace name: String) -> String {
+        let line = output.split(separator: "\n").first { $0.hasPrefix("error: ") || $0.hasPrefix("fatal: ") }
+        let reason = line.map { " git said: \($0.drop { $0 != " " }.dropFirst())" } ?? ""
+
+        return "git stopped during the removal of the worktree of \(name). git does not list it any more.\(reason)"
+    }
+
     // A change can come after the check of Nexus. git then refuses with its own text, and that
     // text names --force. git runs with LANG=en_US.UTF-8, so its text is English.
     public static func refusal(ofGit output: String, workspace name: String) -> String? {

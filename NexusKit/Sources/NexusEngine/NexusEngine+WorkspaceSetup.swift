@@ -5,6 +5,21 @@ import NexusLaravel
 import NexusRuntime
 import NexusSupervisor
 import NexusWorkspaces
+import Synchronization
+
+// A removal asks a running setup to stop (issue #12). The clone of the setup runs outside the actor.
+// So the flag has a lock.
+final class SetupStop: Sendable {
+    private let stopped = Mutex(false)
+
+    var isStopped: Bool {
+        stopped.withLock { $0 }
+    }
+
+    func stop() {
+        stopped.withLock { $0 = true }
+    }
+}
 
 // The setup of a new workspace, one at a time, after git adds its worktree. A workspace that Nexus
 // cannot isolate keeps its domain, and it shows the reason (D48). A site that is no Laravel
@@ -35,8 +50,15 @@ extension NexusEngine {
             setupAgain = false
 
             while !watchingStopped, let next = await nextPreparingWorkspace() {
+                let stop = SetupStop()
+
                 runningSetupKey = next.key
                 runningSetupWorktree = next.workspace.worktree
+                runningSetupStop = stop
+
+                // git can remove the worktree without Nexus. Claude Code does this at the end of a
+                // session. The watch finds that removal. The setup then stops (issue #12).
+                watchWorktrees()
 
                 // A setup needs the servers of its workspace. So it starts a stopped workspace as a
                 // normal start. The workspace stops again after the idle time (owner, 2026-11-15).
@@ -48,23 +70,41 @@ extension NexusEngine {
 
                 // A sync can wait for a stop or a probe, and git can move or remove the worktree in
                 // that time. A clone for a record that is gone would stay for ever.
-                guard !watchingStopped, let workspace = await preparingRecord(like: next.workspace, key: next.key) else {
-                    runningSetupKey = nil
-                    runningSetupWorktree = nil
+                guard !watchingStopped, !stop.isStopped, let workspace = await preparingRecord(like: next.workspace, key: next.key) else {
+                    endSetupRun()
                     continue
                 }
 
                 activity?.write("workspace", "Nexus sets up the workspace \(workspace.name).")
 
-                let finished = await setUp(workspace, key: next.key, startProblem: startProblem)
-                runningSetupKey = nil
-                runningSetupWorktree = nil
+                // A removal cancels this task. So a wait or a probe of the setup ends at once.
+                let setup = Task { await self.setUp(workspace, key: next.key, startProblem: startProblem) }
+                runningSetupTask = setup
+                let finished = await setup.value
+                endSetupRun()
 
                 // A stop of nexusd also stops the database servers of a running setup. That failure
                 // says nothing about the workspace. So the workspace stays in Preparing for the next
                 // start. The line of the stop of nexusd tells why the setup has no end.
                 guard !watchingStopped else {
                     return
+                }
+
+                // The result of a stopped setup says nothing about the workspace. A removal that git
+                // refuses starts the setup again. A folder without its .git file gets no new setup.
+                // So its record names the repair, unless git removes the worktree now (issue #12).
+                if let stopped = Self.stopResult(of: stop, worktree: workspace.worktree) {
+                    setupIsOutdated = false
+                    activity?.write("workspace", Self.setupEndText(workspace.name, result: stopped))
+
+                    if stopped == .worktreeGone, FileManager.default.fileExists(atPath: workspace.worktree), await !worktreeRemovalCheck(workspace.worktree) {
+                        try? await updateRecord(of: workspace.name, key: next.key) { record in
+                            record.state = .notIsolated(Self.noGitFileText)
+                        }
+                        publishSites()
+                    }
+
+                    continue
                 }
 
                 let result = await store(finished, key: next.key)
@@ -89,21 +129,68 @@ extension NexusEngine {
     // A record without a site or without its folders waits, for example while its disk is not
     // connected. A folder that is not there says nothing about the application in it. A workspace
     // that changes its links waits for that change, because both use its database. The end of the
-    // change starts the setups again (Phase 4, 3e).
+    // change starts the setups again (Phase 4, 3e). A worktree that git removes now gets no setup. A
+    // worktree without its .git file gets none either (issue #12).
     private func nextPreparingWorkspace() async -> (key: String, workspace: Workspace)? {
         let state = await stateStore.current()
         let exists = { (path: String) in FileManager.default.fileExists(atPath: path) }
         let sites = resolvedSites(state).map(\.site).filter { exists(ProjectFolder.projectFolder(of: $0)) }
         let keys = Set(sites.map(ProjectFolder.workspaceKey(of:)))
-        let waits = { (key: String, workspace: Workspace) in self.linkChanges[Self.processOwner(key: key, workspace: workspace.name)] != nil }
+        let waits = { (key: String, workspace: Workspace) in
+            self.linkChanges[Self.processOwner(key: key, workspace: workspace.name)] != nil || self.isRemoved(workspace.worktree)
+        }
 
         for key in keys.sorted() {
-            if let workspace = state.worktrees[key]?.workspaces.first(where: { $0.state == .preparing && exists($0.worktree) && !waits(key, $0) }) {
+            if let workspace = state.worktrees[key]?.workspaces.first(where: { $0.state == .preparing && exists("\($0.worktree)/.git") && !waits(key, $0) }) {
                 return (key, workspace)
             }
         }
 
         return nil
+    }
+
+    func setupStops(in worktree: String) -> Bool {
+        watchingStopped || setupStopCheck(for: worktree)()
+    }
+
+    // A write of the setup during the delete of git makes git stop with "Directory not empty". git
+    // then removes its admin folder anyway. A half-deleted folder stays (issue #12). So the setup
+    // stops when a removal asks for it or when the .git file of the worktree is gone. The clone runs
+    // outside the actor. So it gets this check as a function.
+    func setupStopCheck(for worktree: String) -> @Sendable () -> Bool {
+        let stop = runningSetupWorktree == worktree ? runningSetupStop : nil
+
+        return { stop?.isStopped == true || !FileManager.default.fileExists(atPath: "\(worktree)/.git") }
+    }
+
+    // The removal asks the setup of the worktree to stop. It also ends the command of that setup.
+    func stopSetup(in worktree: String) {
+        if runningSetupWorktree == worktree {
+            runningSetupStop?.stop()
+            runningSetupTask?.cancel()
+        }
+
+        if runningCommand?.worktree == worktree {
+            runningCommand?.task.cancel()
+        }
+    }
+
+    private func endSetupRun() {
+        runningSetupKey = nil
+        runningSetupWorktree = nil
+        runningSetupStop = nil
+        runningSetupTask = nil
+        watchWorktrees()
+    }
+
+    static let noGitFileText = "The worktree has no .git file. So git does not know it. Run git worktree repair in the main checkout. Then click Retry."
+
+    private static func stopResult(of stop: SetupStop, worktree: String) -> SetupResult? {
+        guard !stop.isStopped else {
+            return .stoppedForRemoval
+        }
+
+        return FileManager.default.fileExists(atPath: "\(worktree)/.git") ? nil : .worktreeGone
     }
 
     // The record of the search can be older than the state. So the current record decides about
@@ -128,6 +215,8 @@ extension NexusEngine {
         case outdated
         case workspaceRemoved
         case notSaved
+        case stoppedForRemoval
+        case worktreeGone
     }
 
     static func setupEndText(_ name: String, result: SetupResult) -> String {
@@ -139,6 +228,8 @@ extension NexusEngine {
         case .stored(let state): "The setup of the workspace \(name) ended: \(state.title).\(state.reason.map { " \($0)" } ?? "")"
         case .workspaceRemoved: "The setup of the workspace \(name) ended. The workspace was removed during the setup."
         case .notSaved: "Nexus could not save the result of the setup of the workspace \(name). The workspace stays in \(preparing)."
+        case .stoppedForRemoval: "The setup of the workspace \(name) stopped for a removal of its worktree."
+        case .worktreeGone: "The setup of the workspace \(name) stopped, because its worktree is gone."
         }
     }
 
@@ -350,21 +441,29 @@ extension NexusEngine {
             workspace.mainConfigurationDigest = Self.configurationDigest(of: folders.application, in: folders.applicationRoot)
         }
 
+        var started: StartedClone?
+
         do {
             if let startProblem {
                 throw RuntimeError.unsupported(startProblem)
             }
 
-            let written = try await writeEnvAndCopyData(of: &workspace, key: key)
+            let written = try await writeEnvAndCopyData(of: &workspace, key: key) { workspace, copiedFiles in
+                started = await self.startClone(into: &workspace, key: key, installs: installs, leavingOut: copiedFiles)
+            }
 
             // A script of an install can use the database of the main site. The branch can need the
             // packages of that install to load its configuration, so a failed probe here says
             // nothing. The check after the install decides then. WordPress loads only in the last
             // check, because Bedrock has WordPress itself in its packages.
-            await cloneFiles(into: &workspace, key: key, installs: installs) { workspace in
+            await cloneFiles(into: &workspace, key: key, started: started, installs: installs) { workspace in
                 if let written, written.wordPress == nil {
                     try? await checkConfiguration(of: written, in: &workspace, key: key)
                 }
+            }
+
+            if let folder = await fileFolders(of: workspace, key: key)?.worktree {
+                workspace.configurationDigest = Self.digestAfterClone(workspace.configurationDigest, of: folder, in: workspace.worktree)
             }
 
             if let written {
@@ -393,6 +492,10 @@ extension NexusEngine {
                 workspace.state = .ready
             }
         } catch {
+            // The clone can still run when a later step fails. The setup ends after the clone. So a
+            // removal that waits for the setup does not meet a clone.
+            _ = await started?.warnings.value
+
             // A failure in a worktree that went away says nothing about the workspace.
             if FileManager.default.fileExists(atPath: workspace.worktree) {
                 workspace.state = Self.adding(ErrorText.plain(error), to: workspace.state)
@@ -420,12 +523,19 @@ extension NexusEngine {
 
     // The steps after this one can take minutes. A change in that time gives a new setup. So an edit
     // of the .env does not stay in a workspace that is Ready.
-    private func writeEnvAndCopyData(of workspace: inout Workspace, key: String) async throws -> WrittenEnv? {
+    // beforeServers gets the SQLite files that this step copies. It starts the clone of the files.
+    // That clone runs while the database servers start (issue #11).
+    private func writeEnvAndCopyData(of workspace: inout Workspace, key: String, beforeServers: (inout Workspace, [String]) async -> Void = { _, _ in }) async throws -> WrittenEnv? {
+        guard !setupStops(in: workspace.worktree) else {
+            throw CancellationError()
+        }
+
         guard var written = try await writeEnvFile(of: &workspace, key: key) else {
             return nil
         }
 
         workspace.configurationDigest = Self.configurationDigest(of: written.folder, in: workspace.worktree)
+        await beforeServers(&workspace, written.sqliteFiles.map(\.to))
         let emptying = workspace.databaseKind?.startsEmpty == true
         let dump = workspace.databaseKind == .dump ? workspaceDumpSource(key: key, wordPress: written.wordPress) : nil
         let owner = Self.processOwner(key: key, workspace: workspace.name)
@@ -444,6 +554,10 @@ extension NexusEngine {
         }
 
         for file in written.sqliteFiles {
+            guard !setupStops(in: workspace.worktree) else {
+                throw CancellationError()
+            }
+
             try await clone(file, in: written.folder, git: written.git, into: &workspace, empty: emptying)
         }
 
@@ -497,7 +611,7 @@ extension NexusEngine {
     // have a fixed name, or a key that the plan does not know (D48). A repository in the public
     // folder holds no application, so its worktree has no configuration to check.
     private func checkConfiguration(of written: WrittenEnv, in workspace: inout Workspace, key: String) async throws {
-        guard !watchingStopped, workspace.state == .preparing else {
+        guard !setupStops(in: workspace.worktree), workspace.state == .preparing else {
             return
         }
 
@@ -758,6 +872,10 @@ extension NexusEngine {
             .merging(mail) { database, _ in database }
         let reverb = workspace.ports["reverb"].map { port in Dictionary(uniqueKeysWithValues: plan.reverbPortKeys.map { ($0, String(port)) }) } ?? [:]
         let keys = isolating.merging(reverb) { isolating, _ in isolating }.merging(own) { _, own in own }
+
+        guard !setupStops(in: workspace.worktree) else {
+            throw CancellationError()
+        }
 
         try Data(EnvRewrite.apply(to: text, hosts: hosts, keys: keys).utf8).write(to: URL(filePath: target), options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: Self.permissions(of: source)], ofItemAtPath: target)

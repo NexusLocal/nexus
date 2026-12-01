@@ -157,6 +157,13 @@ extension NexusEngine {
                 activity?.write("workspace", line)
             }
 
+            // git removes its admin folder also when it stops its delete. A removal of Nexus deletes
+            // the rest itself. Nexus does not delete a folder that it did not ask git to remove. So
+            // it names that folder (issue #12).
+            for workspace in removed.values.joined() where !removalsByNexus.contains(workspace.worktree) && Self.isLeftOver(workspace.worktree) {
+                activity?.write("workspace", Self.leftOverText(workspace))
+            }
+
             let removedIndexes = Set(removed.values.joined().flatMap(\.redisIndexesOnInstances))
 
             // No record names these indexes now. A setup that runs must not choose them before they
@@ -195,6 +202,20 @@ extension NexusEngine {
             // setup that a stop of nexusd ended.
             startWorkspaceSetups()
         } while reconcileAgain
+    }
+
+    // A folder of a worktree without its admin folder in git. A worktree of a site that went away
+    // keeps its admin folder.
+    static func isLeftOver(_ worktree: String) -> Bool {
+        guard FileManager.default.fileExists(atPath: worktree) else {
+            return false
+        }
+
+        return ProjectFolder.adminFolder(ofWorktree: worktree).map { !FileManager.default.fileExists(atPath: $0) } ?? true
+    }
+
+    static func leftOverText(_ workspace: Workspace) -> String {
+        "git removed the worktree of the workspace \(workspace.name). The folder \(workspace.worktree) stays. Nexus does not delete it, because Nexus did not ask git for this removal. Remove the folder yourself."
     }
 
     static func recordLines(of change: WorktreeChange) -> [String] {

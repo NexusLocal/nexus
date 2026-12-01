@@ -161,7 +161,7 @@ extension NexusEngine {
                 // No start in a worktree that git removes now. That removal can start after the list
                 // of this run. The watch comes before the start, so no removal falls between them.
                 if let worktree = process.worktree {
-                    if removingWorktrees.contains(worktree) {
+                    if isRemoved(worktree) {
                         continue
                     }
 
@@ -271,13 +271,16 @@ extension NexusEngine {
     // git has no hook for a removal. It tells nothing until it deleted the files. A program that
     // writes in that time makes git stop with "Directory not empty". Vite does this each time,
     // because it reacts to the removal of its config file. So nexusd watches each worktree with a
-    // program in it. The first deleted file reports at once, at each depth of the worktree.
-    private func watchWorktrees() {
+    // program in it. The first deleted file reports at once, at each depth of the worktree. A setup
+    // writes too. So the worktree of the running setup also gets a watch (issue #12).
+    func watchWorktrees() {
         guard !watchingStopped else {
             return
         }
 
-        let worktrees = Set(runningProcesses.values.compactMap(\.worktree)).subtracting(removingWorktrees)
+        let worktrees = Set(runningProcesses.values.compactMap(\.worktree) + [runningSetupWorktree].compactMap(\.self))
+            .subtracting(removingWorktrees)
+            .subtracting(removalsByNexus)
 
         worktreeWatchers = worktreeWatchers.filter { worktrees.contains($0.key) }
         worktrees.forEach(watch)
@@ -300,18 +303,26 @@ extension NexusEngine {
     // a time. A change during that check gives one more. The first deletion of a removal must not
     // get lost, but a checkout of many files needs no check for each file. The sync comes after the
     // check, because the programs of that sync have a new watch that a next removal must reach.
+    // A removal of Nexus runs git itself. It ends this work before git starts.
     func worktreeChanged(_ worktree: String) async {
+        guard !removalsByNexus.contains(worktree) else {
+            return
+        }
+
         guard checkingWorktrees.insert(worktree).inserted else {
             recheckWorktrees.insert(worktree)
             return
         }
 
-        var removing = false
+        var removing = await worktreeRemovalCheck(worktree)
 
-        repeat {
+        // An install in a setup writes for minutes. The pause keeps the reads of the process list
+        // low during that time.
+        while !removing, recheckWorktrees.contains(worktree) {
+            try? await Task.sleep(for: Self.removalRecheckPause)
             recheckWorktrees.remove(worktree)
             removing = await worktreeRemovalCheck(worktree)
-        } while !removing && recheckWorktrees.contains(worktree)
+        }
 
         guard removing else {
             checkingWorktrees.remove(worktree)
@@ -319,12 +330,11 @@ extension NexusEngine {
         }
 
         removingWorktrees.insert(worktree)
-        worktreeWatchers[worktree] = nil
 
-        for (id, process) in runningProcesses where process.worktree == worktree {
-            await processSupervisor.end(id, cause: "git removes the worktree")
-            runningProcesses[id] = nil
-        }
+        // A removal of a worktree with the same name in another repository also counts above. That
+        // costs a program only a restart. A setup starts again from its first step. So only a
+        // certain removal stops the setup.
+        await endWork(in: worktree, cause: "git removes the worktree", stopsSetup: await Self.gitRemovesCertainly(worktree))
 
         while !watchingStopped, await worktreeRemovalCheck(worktree) {
             try? await Task.sleep(for: .milliseconds(200))
@@ -334,10 +344,88 @@ extension NexusEngine {
         checkingWorktrees.remove(worktree)
         recheckWorktrees.remove(worktree)
         await syncBackgroundProcesses().value
+
+        // A setup that stopped for a removal that git refused must run again.
+        startWorkspaceSetups()
     }
+
+    func isRemoved(_ worktree: String) -> Bool {
+        removingWorktrees.contains(worktree) || removalsByNexus.contains(worktree)
+    }
+
+    // The programs and the setup of a worktree that git deletes now (issue #12).
+    func endWork(in worktree: String, cause: String, stopsSetup: Bool = true) async {
+        worktreeWatchers[worktree] = nil
+
+        if stopsSetup {
+            stopSetup(in: worktree)
+        }
+
+        for (id, process) in runningProcesses where process.worktree == worktree {
+            await processSupervisor.end(id, cause: cause)
+            runningProcesses[id] = nil
+        }
+    }
+
+    static let removalRecheckPause: Duration = .milliseconds(200)
 
     static func gitRemoves(_ worktree: String) async -> Bool {
         ProcessArguments.ofPrograms(named: "git").contains { removes(worktree, arguments: $0) }
+    }
+
+    static func gitRemovesCertainly(_ worktree: String) async -> Bool {
+        ProcessArguments.withFolders(ofPrograms: "git").contains { removesCertainly(worktree, arguments: $0.arguments, folder: $0.folder) }
+    }
+
+    // git finds the worktree of a relative path in two ways. It takes a worktree of its own
+    // repository whose path ends with that text. Or it takes the path from its own folder. The
+    // folder of git and its -C options give both. The check of removes counts when that folder is
+    // not known.
+    static func removesCertainly(_ worktree: String, arguments: [String], folder: String?) -> Bool {
+        guard removes(worktree, arguments: arguments) else {
+            return false
+        }
+
+        guard let target = worktreeRemovalTarget(arguments), !target.hasPrefix("/"), let base = gitFolder(arguments, startingIn: folder) else {
+            return true
+        }
+
+        let path = RealPath.of(URL(filePath: worktree))
+
+        guard RealPath.of(URL(filePath: target, relativeTo: URL(filePath: base, directoryHint: .isDirectory)).standardized) != path else {
+            return true
+        }
+
+        guard let own = mainCheckout(holding: path), let other = mainCheckout(holding: RealPath.of(URL(filePath: base))) else {
+            return false
+        }
+
+        return own == other && path.lowercased().hasSuffix("/\(RealPath.trimmed(target).lowercased())")
+    }
+
+    private static func mainCheckout(holding path: String) -> String? {
+        ProjectFolder.worktree(holding: path)?.mainCheckout ?? ProjectFolder.repository(holding: path)
+    }
+
+    // The folder where git starts. Each -C changes it. A relative -C starts at the folder before it.
+    // --git-dir and --work-tree choose another repository. So the folder says nothing then.
+    private static func gitFolder(_ arguments: [String], startingIn folder: String?) -> String? {
+        var base = folder
+        var rest = arguments.dropFirst()
+
+        while let option = rest.first, option.hasPrefix("-") {
+            if ["--git-dir", "--work-tree"].contains(where: { option == $0 || option.hasPrefix("\($0)=") }) {
+                return nil
+            }
+
+            if option == "-C", let value = rest.dropFirst().first, !value.isEmpty {
+                base = value.hasPrefix("/") ? value : base.map { "\($0)/\(value)" }
+            }
+
+            rest = rest.dropFirst(gitOptionsWithValue.contains(option) ? 2 : 1)
+        }
+
+        return base
     }
 
     // A full path names one worktree. git also takes the end of a path. So the last part of that path

@@ -38,6 +38,8 @@ extension NexusEngine {
         let warnings = try await removeWorktree(of: workspace, in: target, force: force)
         let (records, staying) = await waitUntilGone([workspace], key: target.key)
 
+        endRemovalsByNexus(of: [workspace])
+
         guard staying.isEmpty, let last = records.first else {
             return (warnings + [WorkspaceRemovalText.removedLater(name)]).joined(separator: "\n")
         }
@@ -88,6 +90,7 @@ extension NexusEngine {
 
         let staying = await waitUntilGone(going, key: target.key).staying
 
+        endRemovalsByNexus(of: going)
         removed += going.map(\.name)
         warnings += staying.map(WorkspaceRemovalText.removedLater)
 
@@ -120,8 +123,8 @@ extension NexusEngine {
     }
 
     // The refusal of git before git runs (group 3, 3a). A command such as php artisan queue:clear
-    // must not run in a workspace that stays. So runRemovalCommands asks this first. git keeps a
-    // locked worktree also with one --force.
+    // must not run in a workspace that stays. A setup of such a workspace must not stop either. So
+    // the removal asks this first. git keeps a locked worktree also with one --force.
     static func removalRefusal(of workspace: Workspace, git: URL, force: Bool) async -> String? {
         if let reason = WorktreeList.lockReason(ofWorktree: workspace.worktree) {
             return WorkspaceRemovalText.locked(workspace.name, reason: reason)
@@ -150,21 +153,122 @@ extension NexusEngine {
     // removal. A known refusal of git writes no entry to errors.log. git worktree remove runs git
     // status in the worktree. Without noOptionalLocks that run can write the index, and a workspace
     // that git refuses then gets a new last activity.
+    //
+    // A write in the worktree while git deletes it makes git stop with "Directory not empty". git
+    // then still removes its admin folder. Nothing would remove the rest of the folder (issue #12).
+    // So the setup and the programs of the worktree stop before git starts. The check of git comes
+    // first, because a worktree that git refuses keeps its setup. A removal that fails later gives
+    // the workspace its programs and its setup back. The caller ends the mark of a removal that
+    // works when the record is gone.
     private func removeWorktree(of workspace: Workspace, in target: RemovalTarget, force: Bool) async throws -> [String] {
-        let warnings = try await runRemovalCommands(of: workspace, key: target.key, git: target.git, force: force)
+        if let refusal = await Self.removalRefusal(of: workspace, git: target.git, force: force) {
+            throw RuntimeError.unsupported(refusal)
+        }
+
+        removalsByNexus.insert(workspace.worktree)
+        var gitRemovedIt = false
+
+        defer {
+            if !gitRemovedIt {
+                endRemovalsByNexus(of: [workspace])
+            }
+        }
+
+        await endWork(in: workspace.worktree, cause: "Nexus removes the worktree")
+
+        guard await setupEnded(in: workspace.worktree) else {
+            throw RuntimeError.unsupported("The setup of the workspace \(workspace.name) did not stop in \(Int(Self.setupStopWait.timeInterval)) seconds. So the workspace stays. Try again.")
+        }
+
+        var warnings = await runRemovalCommands(of: workspace, key: target.key)
         let arguments = ["-C", target.repository, "worktree", "remove"] + (force ? ["--force"] : []) + [workspace.worktree]
 
         do {
             _ = try await CommandRunner.run(Command(executable: target.git, arguments: arguments, environment: GitTool.noOptionalLocks))
         } catch let failure as CommandError {
-            guard case .failed(_, _, let output) = failure, let refusal = WorkspaceRemovalText.refusal(ofGit: output, workspace: workspace.name) else {
+            guard case .failed(_, _, let output) = failure else {
                 throw RuntimeError.unsupported("git did not remove the worktree of \(workspace.name). So the workspace stays. \(failure)")
             }
 
-            throw RuntimeError.unsupported(refusal)
+            if let refusal = WorkspaceRemovalText.refusal(ofGit: output, workspace: workspace.name) {
+                throw RuntimeError.unsupported(refusal)
+            }
+
+            guard try await WorktreeList.read(repository: target.repository, git: target.git).contains(where: { $0.path == workspace.worktree }) == false else {
+                throw RuntimeError.unsupported("git did not remove the worktree of \(workspace.name). So the workspace stays. \(failure)")
+            }
+
+            warnings.append(await removeRest(of: workspace, in: target, gitOutput: output))
         }
 
+        gitRemovedIt = true
         return warnings
+    }
+
+    private func endRemovalsByNexus(of workspaces: [Workspace]) {
+        removalsByNexus.subtract(workspaces.map(\.worktree))
+        _ = syncBackgroundProcesses()
+        startWorkspaceSetups()
+    }
+
+    private static let setupStopWait: Duration = .seconds(60)
+
+    private func setupEnded(in worktree: String) async -> Bool {
+        let deadline = ContinuousClock.now + Self.setupStopWait
+
+        while runningSetupWorktree == worktree, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+
+        return runningSetupWorktree != worktree
+    }
+
+    // git stopped its delete but removed its admin folder. So the folder is no worktree any more. It
+    // holds only what git had to delete.
+    private func removeRest(of workspace: Workspace, in target: RemovalTarget, gitOutput: String) async -> String {
+        let folder = workspace.worktree
+        let stop = WorkspaceRemovalText.gitStop(gitOutput, workspace: workspace.name)
+
+        guard !RealPath.contains(folder, target.repository) else {
+            return "\(stop) Nexus keeps the folder \(folder), because it holds the repository."
+        }
+
+        do {
+            try await Task.detached { try Self.removeFolder(folder) }.value
+            return "\(stop) Nexus removed the rest of the folder."
+        } catch {
+            return "\(stop) Nexus cannot remove the rest of the folder \(folder): \(ErrorText.plain(error)) Remove it yourself."
+        }
+    }
+
+    // A folder without write permission keeps its files, for example the module cache of Go. So a
+    // second try gives the owner that permission on each folder.
+    static func removeFolder(_ folder: String) throws {
+        let manager = FileManager.default
+
+        guard (try? manager.removeItem(atPath: folder)) == nil, manager.fileExists(atPath: folder) else {
+            return
+        }
+
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let allowWrites = { (path: String) in
+            let permissions = (try? manager.attributesOfItem(atPath: path))?[.posixPermissions] as? Int ?? 0o700
+            try? manager.setAttributes([.posixPermissions: permissions | 0o700], ofItemAtPath: path)
+        }
+
+        allowWrites(folder)
+
+        let items = manager.enumerator(at: URL(filePath: folder, directoryHint: .isDirectory), includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true })
+
+        while let item = items?.nextObject() as? URL {
+            let values = try? item.resourceValues(forKeys: keys)
+
+            if values?.isDirectory == true, values?.isSymbolicLink != true {
+                allowWrites(item.path(percentEncoded: false))
+            }
+        }
+
+        try manager.removeItem(atPath: folder)
     }
 
     // A check that runs now gets one more run. That check can wait for the checks of other

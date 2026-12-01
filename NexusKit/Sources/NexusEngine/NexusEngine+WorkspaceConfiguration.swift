@@ -18,6 +18,24 @@ extension NexusEngine {
     // countsAutoload: a Ready workspace has vendor/autoload.php. A removal of vendor before a new
     // composer install must not start a setup of that workspace.
     static func configurationDigest(of folder: String, in root: String, countsAutoload: Bool = true) -> String {
+        configurationDigest(configurationLines(of: folder, in: root) + (countsAutoload ? missingAutoload(in: folder) : []))
+    }
+
+    // The setup writes the .env and its digest before the clone of vendor. A setup that got
+    // vendor/autoload.php from its clone checks the worktree with that file. So the arrival of the
+    // file is no change. A new setup would only check the same files again (issue #11). Another file
+    // that changed after the .env keeps the old digest. So that change still gives a new setup.
+    static func digestAfterClone(_ known: String?, of folder: String, in root: String) -> String? {
+        let lines = configurationLines(of: folder, in: root)
+
+        guard known == configurationDigest(lines + [missingAutoloadLine]) else {
+            return known
+        }
+
+        return configurationDigest(lines + missingAutoload(in: folder))
+    }
+
+    private static func configurationLines(of folder: String, in root: String) -> [String] {
         let configFiles = (FileManager.default.subpaths(atPath: "\(folder)/config") ?? []).filter { $0.hasSuffix(".php") }.sorted()
         // The other env files of a Node.js app count only when they are there. So the digest of a
         // Laravel application stays the same as before D67.
@@ -26,10 +44,14 @@ extension NexusEngine {
         let digests = files.map { file in "\(file) \(digest(of: file, in: folder) ?? "")" }
         let ignoreFiles = foldersWithIgnoreFiles(of: folder, in: root).map { "\($0)/.gitignore \(digest(of: ".gitignore", in: $0) ?? "")" }
 
-        let autoload = countsAutoload ? missingAutoload(in: folder) : []
-
-        return FileChecksum.sha256(of: Data((digests + ignoreFiles + autoload).joined(separator: "\n").utf8))
+        return digests + ignoreFiles
     }
+
+    private static func configurationDigest(_ lines: [String]) -> String {
+        FileChecksum.sha256(of: Data(lines.joined(separator: "\n").utf8))
+    }
+
+    private static let missingAutoloadLine = "vendor/autoload.php is missing"
 
     // A probe without vendor/autoload.php fails. The line counts only while the file is missing. So
     // the digest of a workspace with the file stays the same as before, and the arrival of the file
@@ -37,7 +59,7 @@ extension NexusEngine {
     private static func missingAutoload(in folder: String) -> [String] {
         let exists = { (path: String) in FileManager.default.fileExists(atPath: "\(folder)/\(path)") }
 
-        return exists("composer.json") && !exists("vendor/autoload.php") ? ["vendor/autoload.php is missing"] : []
+        return exists("composer.json") && !exists("vendor/autoload.php") ? [missingAutoloadLine] : []
     }
 
     // What WordPress reads for a workspace (Phase 4, 3e). wp-config.php can be in the folder of

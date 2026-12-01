@@ -690,10 +690,10 @@ extension NexusEngineTests {
         #expect(digest() != third)
     }
 
-    @Test func vendorAndNodeModulesComeFirstThenFoldersThenSingleFiles() {
-        let listed = ["storage/framework/views/a.php", "node_modules/", "public/build/", "storage/framework/cache/b", "backend/vendor/", ".env.testing", "vendor/"]
+    @Test func vendorComesFirstThenNodeModulesThenFoldersThenSingleFiles() {
+        let listed = ["storage/framework/views/a.php", "aws/node_modules/", "node_modules/", "public/build/", "public/vendor/", "storage/framework/cache/b", "backend/vendor/", ".env.testing", "vendor/"]
 
-        #expect(NexusEngine.cloneOrder(listed) == ["node_modules/", "backend/vendor/", "vendor/", "public/build/", "storage/framework/views/a.php", "storage/framework/cache/b", ".env.testing"])
+        #expect(NexusEngine.cloneOrder(listed) == ["vendor/", "aws/node_modules/", "node_modules/", "public/build/", "public/vendor/", "backend/vendor/", "storage/framework/views/a.php", "storage/framework/cache/b", ".env.testing"])
     }
 
     @Test func theConfigurationDigestChangesWhenAMissingAutoloadFileArrives() throws {
@@ -711,6 +711,36 @@ extension NexusEngineTests {
         #expect(NexusEngine.configurationDigest(of: folder, in: folder) != missing)
         #expect(NexusEngine.configurationDigest(of: folder, in: folder) == missingWithoutAutoload)
         #expect(NexusEngine.configurationDigest(of: folder, in: folder, countsAutoload: false) == missingWithoutAutoload)
+    }
+
+    @Test func vendorFromTheCloneOfTheSetupIsNoChangeButAnEditOfTheEnvIs() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.path(percentEncoded: false)
+        try writeFile("DB_DATABASE=shop_fix\n", to: ".env", in: root)
+        try writeFile("{}", to: "composer.json", in: root)
+        let beforeTheClone = NexusEngine.configurationDigest(of: folder, in: folder)
+
+        try writeFile("<?php", to: "vendor/autoload.php", in: root)
+        let afterTheClone = NexusEngine.digestAfterClone(beforeTheClone, of: folder, in: folder)
+
+        #expect(afterTheClone == NexusEngine.configurationDigest(of: folder, in: folder))
+        #expect(afterTheClone == NexusEngine.configurationDigest(of: folder, in: folder, countsAutoload: false))
+
+        try writeFile("DB_DATABASE=shop\n", to: ".env", in: root)
+
+        #expect(NexusEngine.digestAfterClone(beforeTheClone, of: folder, in: folder) == beforeTheClone)
+    }
+
+    @Test func aDigestWithoutAMissingAutoloadFileStaysAfterTheClone() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.path(percentEncoded: false)
+        try writeFile("DB_DATABASE=shop_fix\n", to: ".env", in: root)
+        let digest = NexusEngine.configurationDigest(of: folder, in: folder)
+
+        #expect(NexusEngine.digestAfterClone(digest, of: folder, in: folder) == digest)
+        #expect(NexusEngine.digestAfterClone(nil, of: folder, in: folder) == nil)
     }
 
     @Test func theConfigurationDigestOfASubfolderFollowsTheGitignoreOfTheWorktree() throws {
@@ -1691,6 +1721,121 @@ extension NexusEngineTests {
         #expect(await engine.handle(.removeWorkspace(host: "none.test", name: "fix", force: false)) == .failure(message: "Nexus has no site none.test."))
     }
 
+    @Test func aRemovalDuringTheSetupStopsTheSetupBeforeGitDeletesTheWorktree() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let logFile = root.appending(path: "activity.log")
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4", workspaceCommands: ["sleep 30", "touch after.txt"])]
+        let engine = try makeSiteEngine(root: root, state: state, activity: ActivityLog(file: logFile, source: "nexusd"))
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            await engine.reconcileWorkspaces()
+
+            while await engine.runningCommand == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            let start = ContinuousClock.now
+            let answer = await engine.handle(.removeWorkspace(host: "shop.test", name: "fix", force: false))
+            try await settle(engine)
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(answer == .done(message: "The workspace fix is removed."))
+            #expect(ContinuousClock.now - start < .seconds(20))
+            #expect(!FileManager.default.fileExists(atPath: worktree.path(percentEncoded: false)))
+            #expect(await workspaces(engine).isEmpty)
+            #expect(log.contains("The setup of the workspace fix stopped for a removal of its worktree."))
+            #expect(!log.contains("ended: Ready"))
+        }
+    }
+
+    @Test func aRemovalThatGitStopsHalfwayRemovesTheRestOfTheFolder() async throws {
+        let root = shortTemporaryRoot()
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+        let locked = worktree.appending(path: "cache", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path(percentEncoded: false))
+            try? FileManager.default.removeItem(at: root)
+        }
+        let shop = try await repository(in: root)
+        let engine = try await worktreeEngine(root: root, shop: shop)
+
+        try writeFile("cache/\n", to: ".git/info/exclude", in: shop)
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await settle(engine)
+        try writeFile("x", to: "file.txt", in: locked)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path(percentEncoded: false))
+
+        guard case .done(let message) = await engine.handle(.removeWorkspace(host: "shop.test", name: "fix", force: false)) else {
+            Issue.record("Nexus kept a workspace that git does not list any more")
+            return
+        }
+
+        #expect(message.hasPrefix("git stopped during the removal of the worktree of fix. git does not list it any more. git said: failed to delete"))
+        #expect(message.contains("Nexus removed the rest of the folder.\nThe workspace fix is removed."))
+        #expect(!FileManager.default.fileExists(atPath: worktree.path(percentEncoded: false)))
+        #expect(await workspaces(engine).isEmpty)
+    }
+
+    @Test func aFolderThatGitLeavesAfterARemovalWithoutNexusGetsALineAndStays() async throws {
+        let root = shortTemporaryRoot()
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+        let locked = worktree.appending(path: "cache", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path(percentEncoded: false))
+            try? FileManager.default.removeItem(at: root)
+        }
+        let shop = try await repository(in: root)
+        let logFile = root.appending(path: "activity.log")
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
+        let engine = try makeSiteEngine(root: root, state: state, activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try writeFile("cache/\n", to: ".git/info/exclude", in: shop)
+            try await settle(engine)
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+            try writeFile("x", to: "file.txt", in: locked)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path(percentEncoded: false))
+
+            try? await git("worktree", "remove", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(FileManager.default.fileExists(atPath: locked.appending(path: "file.txt").path(percentEncoded: false)))
+            #expect(await workspaces(engine).isEmpty)
+            #expect(log.contains("The folder \(RealPath.of(worktree)) stays. Nexus does not delete it"))
+        }
+    }
+
+    @Test func aSetupStopsWhenTheGitFileOfItsWorktreeIsGone() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let logFile = root.appending(path: "activity.log")
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4", workspaceCommands: ["rm .git", "touch after.txt"])]
+        let engine = try makeSiteEngine(root: root, state: state, activity: ActivityLog(file: logFile, source: "nexusd"))
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(!FileManager.default.fileExists(atPath: worktree.appending(path: "after.txt").path(percentEncoded: false)))
+            #expect(log.contains("The setup of the workspace fix stopped, because its worktree is gone."))
+            #expect(await workspaces(engine).map(\.state) == [.notIsolated(NexusEngine.noGitFileText)])
+        }
+    }
+
     @Test func aLockedWorktreeKeepsItsWorkspaceAndRunsNoCommandAlsoWithForce() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1816,7 +1961,7 @@ extension NexusEngineTests {
         _ = await engine.handle(.editSite(host: "shop.test", change: SiteChange(removalCommands: ["touch \(root.path(percentEncoded: false))/ran-{workspace}.txt"])))
         let key = ProjectFolder.workspaceKey(of: Site(host: "shop.test", folder: shop, php: "8.4"))
 
-        let warnings = try await engine.runRemovalCommands(of: Workspace(name: "fix", worktree: worktree, folder: worktree, state: .preparing), key: key, git: URL(filePath: "/usr/bin/git"), force: false)
+        let warnings = await engine.runRemovalCommands(of: Workspace(name: "fix", worktree: worktree, folder: worktree, state: .preparing), key: key)
 
         #expect(warnings == ["Nexus ran no commands before the removal, because the setup of the workspace did not end."])
     }
@@ -2144,6 +2289,52 @@ extension NexusEngineTests {
 
             #expect(await runningProcesses(engine).isEmpty)
         }
+    }
+
+    @Test func aRemovalThatGitRefusesAfterTheProgramsStoppedStartsThemAgain() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let started = root.appending(path: "started.txt")
+        let engine = try await engineWithProcesses(["echo started >> '\(started.path(percentEncoded: false))'; exec sleep 300"], root: root, shop: shop)
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+
+        try await whileRunning(engine) {
+            _ = await engine.handle(.editSite(host: "shop.test", change: SiteChange(removalCommands: ["touch new.txt"])))
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+
+            #expect(await eventually { text(of: started) == "started\n" })
+
+            let answer = await engine.handle(.removeWorkspace(host: "shop.test", name: "fix", force: false))
+
+            #expect(answer == .failure(message: WorkspaceRemovalText.changes("fix")))
+            #expect(await eventually { text(of: started) == "started\nstarted\n" })
+            #expect(await runningProcesses(engine).count == 1)
+        }
+    }
+
+    @Test func onlyARemovalInTheRepositoryOfTheWorktreeIsCertain() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let blog = root.appending(path: "blog", directoryHint: .isDirectory)
+        let worktree = shop.appending(path: ".claude/worktrees/fix", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: blog, withIntermediateDirectories: true)
+        try await git("init", "-q", "-b", "main", in: blog)
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        let path = RealPath.of(worktree)
+        let certain = { (folder: URL?, arguments: [String]) in
+            NexusEngine.removesCertainly(path, arguments: ["git"] + arguments, folder: folder.map(RealPath.of))
+        }
+
+        #expect(certain(shop, ["worktree", "remove", "fix"]))
+        #expect(certain(worktree, ["worktree", "remove", "."]))
+        #expect(certain(blog, ["-C", RealPath.of(shop), "worktree", "remove", "fix"]))
+        #expect(certain(nil, ["worktree", "remove", "fix"]))
+        #expect(!certain(blog, ["worktree", "remove", "fix"]))
+        #expect(!certain(shop, ["worktree", "remove", "."]))
+        #expect(!certain(blog, ["worktree", "remove", "--force", "../shop/.claude/worktrees/other"]))
     }
 
     @Test func twoWorkspacesRunTheSameCommandOnTwoPorts() async throws {

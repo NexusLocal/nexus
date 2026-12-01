@@ -439,7 +439,7 @@ extension NexusEngine {
             || runningCommand?.worktree == workspace.worktree
             || linkChanges[owner] != nil
             || dumpProgress[owner] != nil
-            || removingWorktrees.contains(workspace.worktree)
+            || isRemoved(workspace.worktree)
             || includingRemovalCheck && checkingWorktrees.contains(workspace.worktree)
     }
 
