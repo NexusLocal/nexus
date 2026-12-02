@@ -153,6 +153,8 @@ extension NexusEngine {
             let change = await reconcileWorktrees()
             let removed = change?.removed ?? [:]
 
+            forgetSiteChangeSetups(of: removed)
+
             for line in change.map(Self.recordLines) ?? [] {
                 activity?.write("workspace", line)
             }

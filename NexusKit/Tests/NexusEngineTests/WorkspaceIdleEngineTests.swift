@@ -61,6 +61,10 @@ extension NexusEngine {
     func useCheckingWorktrees(_ worktrees: Set<String>) {
         checkingWorktrees = worktrees
     }
+
+    func useActivityTime(_ date: Date, owner: String) {
+        activityTimes[owner] = date
+    }
 }
 
 extension NexusEngineTests {
@@ -72,11 +76,11 @@ extension NexusEngineTests {
         return sites.flatMap { $0.workspaces ?? [] }.first
     }
 
-    private func readyWorkspace(in root: URL, command: String = "exec sleep 300", runtimes: [(name: String, line: String)] = [], gate: any WorkspaceServerGate = NoServerGate()) async throws -> (shop: URL, engine: NexusEngine, worktree: URL) {
+    private func readyWorkspace(in root: URL, command: String = "exec sleep 300", runtimes: [(name: String, line: String)] = [], gate: any WorkspaceServerGate = NoServerGate(), activity: ActivityLog? = nil) async throws -> (shop: URL, engine: NexusEngine, worktree: URL) {
         let shop = try await repository(in: root)
         var state = EngineState()
         state.sites = [Site(host: "shop.test", folder: shop, php: "8.4", backgroundCommands: [command])]
-        let engine = try makeSiteEngine(root: root, state: state, runtimes: runtimes, serverGate: gate)
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: runtimes, activity: activity, serverGate: gate)
         let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
 
         try await settle(engine)
@@ -566,6 +570,70 @@ extension NexusEngineTests {
             #expect(record.state == .notIsolated(NexusEngine.updateText("mysql-8.4")))
             #expect(record.runState == .stopped)
             #expect(await runningProcesses(engine).isEmpty)
+        }
+    }
+
+    @Test func aStoppedWorkspaceStopsAgainAfterTheSetupOfAChangeOfItsSite() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logFile = root.appending(path: "activity.log")
+        let (shop, engine, _) = try await readyWorkspace(in: root, activity: ActivityLog(file: logFile, source: "nexusd"))
+        let key = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await engine.stopWorkspaces([(key, "fix")], after: .oneHour, cause: "no activity for 1 hour")
+            try await settle(engine)
+
+            try await engine.setUpWorkspacesAgain(keys: [key])
+            try await settle(engine)
+            let record = try await record(engine, of: shop)
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(record.state == .ready)
+            #expect(record.runState == .stopped)
+            #expect(record.stoppedAfter == .oneHour)
+            #expect(await runningProcesses(engine).isEmpty)
+            #expect(log.contains("Nexus starts the workspace fix: a setup."))
+            #expect(log.contains("Nexus stops fix: it ran only for its setup."))
+        }
+    }
+
+    @Test func aStoppedWorkspaceThatSomeoneUsesDuringItsSetupKeepsRunning() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await readyWorkspace(in: root)
+        let key = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await engine.stopWorkspaces([(key, "fix")], after: .oneHour, cause: "no activity for 1 hour")
+            try await settle(engine)
+
+            await engine.useActivityTime(.now.addingTimeInterval(60), owner: NexusEngine.processOwner(key: key, workspace: "fix"))
+            try await engine.setUpWorkspacesAgain(keys: [key])
+            try await settle(engine)
+
+            #expect(try await record(engine, of: shop).state == .ready)
+            #expect(try await !isStopped(engine, of: shop))
+            #expect(await eventually { await runningProcesses(engine).count == 1 })
+        }
+    }
+
+    @Test func aRetryOfAStoppedWorkspaceKeepsItRunningAfterTheSetup() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await readyWorkspace(in: root)
+        let key = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await engine.stopWorkspaces([(key, "fix")], after: .oneHour, cause: "no activity for 1 hour")
+            try await settle(engine)
+
+            _ = await engine.handle(.retryWorkspace(host: "shop.test", name: "fix", newCommands: nil))
+            try await settle(engine)
+
+            #expect(try await record(engine, of: shop).state == .ready)
+            #expect(try await !isStopped(engine, of: shop))
+            #expect(await eventually { await runningProcesses(engine).count == 1 })
         }
     }
 

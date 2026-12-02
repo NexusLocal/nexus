@@ -688,7 +688,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
     struct Remove: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Removes the workspace. By default Nexus keeps a dump.",
-            discussion: "Nexus first checks that git can remove the worktree. git refuses a locked worktree, a worktree with changes that are not committed and a worktree with submodules. --force removes a worktree with changes or submodules. A locked worktree always stays. Then Nexus runs the commands of nexus site edit --removal-command in the workspace and git worktree remove. By default Nexus then writes a dump of each database to the trash. The switch \"Write a dump of each database first\" in Settings > Workspaces turns the dumps off. Then Nexus removes the database server of the workspace."
+            discussion: "Nexus first checks that git can remove the worktree. git refuses a locked worktree, a worktree with changes that are not committed and a worktree with submodules. --force removes a worktree with changes or submodules. A locked worktree always stays. Then Nexus runs the commands of nexus site edit --removal-command in the workspace and git worktree remove. By default Nexus then writes a dump of each database to the trash. The switch \"Write a dump of each database first\" in Settings > Workspaces or nexus workspace settings --dumps off turns the dumps off. Then Nexus removes the database server of the workspace."
         )
 
         @Argument(help: "The name of the workspace. The default is the workspace of the current folder.") var name: String?
@@ -699,8 +699,29 @@ struct WorkspaceCommand: AsyncParsableCommand {
             let target = try await WorkspaceCommand.target(name: name, site: site)
             let host = target.site.hosts.first ?? ""
 
-            print("Nexus starts the removal of the workspace \(target.workspace.name). With the dumps on, a dump of a large database can take some minutes.")
+            print(Self.startText(of: target.workspace, writesDumps: try await Self.writesDumps()))
             try finish(try await send(.removeWorkspace(host: host, name: target.workspace.name, force: force)))
+        }
+
+        // nexusd writes a dump only with the dumps on and only for a database on a server of the
+        // workspace (issue #14). Such a database has the port of that server.
+        static func startText(of workspace: WorkspaceInfo, writesDumps: Bool) -> String {
+            let start = "Nexus starts the removal of the workspace \(workspace.name)."
+
+            guard writesDumps, workspace.databases?.contains(where: { $0.port != nil }) == true else {
+                return start
+            }
+
+            return "\(start) It writes a dump of each database first. A dump of a large database can take some minutes."
+        }
+
+        // An answer without the settings comes from an error. The removal then gives that error.
+        private static func writesDumps() async throws -> Bool {
+            guard case .workspaceSettings(let settings) = try await send(.workspaceSettings) else {
+                return false
+            }
+
+            return settings.dumpsBeforeRemoval
         }
     }
 

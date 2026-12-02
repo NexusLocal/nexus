@@ -434,7 +434,7 @@ extension NexusEngine {
     // file change in the worktree starts a short check for a removal by git. That check changes
     // nothing in the workspace. So only the idle check waits for it, and a stop on request does not
     // fail during it.
-    private func nexusWorks(in workspace: Workspace, owner: String, includingRemovalCheck: Bool = true) -> Bool {
+    func nexusWorks(in workspace: Workspace, owner: String, includingRemovalCheck: Bool = true) -> Bool {
         runningSetupWorktree == workspace.worktree
             || runningCommand?.worktree == workspace.worktree
             || linkChanges[owner] != nil

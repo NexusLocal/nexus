@@ -218,6 +218,10 @@ public actor NexusEngine {
     var workspaceStarts: [String: WorkspaceStart] = [:]
     var stoppedOwners: Set<String> = []
     var knowsStoppedOwners = false
+    // The workspaces that wait for a setup after a change of their site. setupStarts holds each
+    // stopped one of these that the setup queue started (issue #13). Both are in memory only.
+    var siteChangeSetups: Set<String> = []
+    var setupStarts: [String: SetupStart] = [:]
     var idleCheck: Task<Void, Never>?
     var idleCheckWait: Duration = .seconds(60)
     // The ports of Nexus that a running Herd also listens on. The check each minute updates them.

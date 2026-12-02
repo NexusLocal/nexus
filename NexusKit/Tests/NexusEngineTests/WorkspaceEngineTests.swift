@@ -696,6 +696,62 @@ extension NexusEngineTests {
         #expect(NexusEngine.cloneOrder(listed) == ["vendor/", "aws/node_modules/", "node_modules/", "public/build/", "public/vendor/", "backend/vendor/", "storage/framework/views/a.php", "storage/framework/cache/b", ".env.testing"])
     }
 
+    @Test func aNewWorkspaceGetsItsSetupBeforeTheRunningAndThenTheStoppedWorkspacesOfASiteChange() {
+        let workspace = { (name: String, runState: WorkspaceRunState) in
+            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", runState: runState)
+        }
+        let stopped = workspace("stopped", .stopped)
+        let laterStopped = workspace("later-stopped", .stopped)
+        let running = workspace("running", .running)
+        let new = workspace("new", .running)
+        let retried = workspace("retried", .stopped)
+        let siteChange = Set(["stopped", "later-stopped", "running"].map { NexusEngine.processOwner(key: "/a", workspace: $0) })
+        let first = { (preparing: [(key: String, workspace: Workspace)]) in
+            NexusEngine.firstSetup(of: preparing, siteChangeSetups: siteChange)?.workspace.name
+        }
+
+        #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: running), (key: "/z", workspace: new)]) == "new")
+        #expect(first([(key: "/a", workspace: stopped), (key: "/z", workspace: retried), (key: "/z", workspace: new)]) == "retried")
+        #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: running)]) == "running")
+        #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: laterStopped)]) == "stopped")
+        #expect(first([]) == nil)
+    }
+
+    @Test func aWorkspaceThatWaitsForItsFirstSetupKeepsItsPlaceAfterASiteChange() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
+        let key = RealPath.of(shop)
+        state.worktrees[key] = SiteWorktrees(workspaces: [
+            Workspace(name: "ready", worktree: "/w/ready", folder: "/w/ready", state: .ready),
+            Workspace(name: "new", worktree: "/w/new", folder: "/w/new"),
+        ])
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        try await engine.setUpWorkspacesAgain(keys: [key])
+
+        #expect(await engine.siteChangeSetups == [NexusEngine.processOwner(key: key, workspace: "ready")])
+    }
+
+    @Test func aRemovedWorkspaceTakesItsSiteChangeMarkAlong() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let ready = Workspace(name: "ready", worktree: "/w/ready", folder: "/w/ready", state: .ready)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
+        let key = RealPath.of(shop)
+        state.worktrees[key] = SiteWorktrees(workspaces: [ready])
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        try await engine.setUpWorkspacesAgain(keys: [key])
+        await engine.forgetSiteChangeSetups(of: [key: [ready]])
+
+        #expect(await engine.siteChangeSetups.isEmpty)
+    }
+
     @Test func theConfigurationDigestChangesWhenAMissingAutoloadFileArrives() throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
