@@ -1,5 +1,5 @@
 {
-  "originHash" : "4f2e2dd824f3b247790f7699331f272144ca32df7dca0e4c9bff247dfe8d88ba",
+  "originHash" : "f6c52c854ec56f1fe8daeaa7cb02d6a07117de1db4907043ad70fd8680438388",
   "pins" : [
     {
       "identity" : "sentry-cocoa",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-asn1",
       "state" : {
-        "revision" : "917b472dbe53ba699cbb0495f9a95a084bc6364d",
-        "version" : "1.7.4"
+        "revision" : "97fd57437fc94cfa6b62f2b8f84c50f433534e17",
+        "version" : "1.7.5"
       }
     },
     {
