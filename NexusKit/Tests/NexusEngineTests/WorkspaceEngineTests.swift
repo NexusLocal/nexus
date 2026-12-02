@@ -696,60 +696,93 @@ extension NexusEngineTests {
         #expect(NexusEngine.cloneOrder(listed) == ["vendor/", "aws/node_modules/", "node_modules/", "public/build/", "public/vendor/", "backend/vendor/", "storage/framework/views/a.php", "storage/framework/cache/b", ".env.testing"])
     }
 
-    @Test func aNewWorkspaceGetsItsSetupBeforeTheRunningAndThenTheStoppedWorkspacesOfASiteChange() {
-        let workspace = { (name: String, runState: WorkspaceRunState) in
-            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", runState: runState)
+    @Test func aSetupThatSomeoneWaitsForComesBeforeTheRunningAndThenTheStoppedWorkspaces() {
+        let workspace = { (name: String, runState: WorkspaceRunState, awaitsSetup: Bool) in
+            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", runState: runState, awaitsSetup: awaitsSetup)
         }
-        let stopped = workspace("stopped", .stopped)
-        let laterStopped = workspace("later-stopped", .stopped)
-        let running = workspace("running", .running)
-        let new = workspace("new", .running)
-        let retried = workspace("retried", .stopped)
-        let siteChange = Set(["stopped", "later-stopped", "running"].map { NexusEngine.processOwner(key: "/a", workspace: $0) })
+        let stopped = workspace("stopped", .stopped, false)
+        let laterStopped = workspace("later-stopped", .stopped, false)
+        let running = workspace("running", .running, false)
+        let new = workspace("new", .running, true)
+        let retried = workspace("retried", .stopped, true)
         let first = { (preparing: [(key: String, workspace: Workspace)]) in
-            NexusEngine.firstSetup(of: preparing, siteChangeSetups: siteChange)?.workspace.name
+            NexusEngine.firstSetup(of: preparing)?.workspace.name
         }
 
         #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: running), (key: "/z", workspace: new)]) == "new")
         #expect(first([(key: "/a", workspace: stopped), (key: "/z", workspace: retried), (key: "/z", workspace: new)]) == "retried")
-        #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: running)]) == "running")
+        #expect(first([(key: "/a", workspace: stopped), (key: "/z", workspace: running)]) == "running")
         #expect(first([(key: "/a", workspace: stopped), (key: "/a", workspace: laterStopped)]) == "stopped")
         #expect(first([]) == nil)
     }
 
-    @Test func aWorkspaceThatWaitsForItsFirstSetupKeepsItsPlaceAfterASiteChange() async throws {
+    @Test func aNewWorkspaceWaitsForItsSetupUntilTheSetupEnds() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let shop = try await repository(in: root)
         var state = EngineState()
         state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
-        let key = RealPath.of(shop)
-        state.worktrees[key] = SiteWorktrees(workspaces: [
-            Workspace(name: "ready", worktree: "/w/ready", folder: "/w/ready", state: .ready),
-            Workspace(name: "new", worktree: "/w/new", folder: "/w/new"),
-        ])
         let engine = try makeSiteEngine(root: root, state: state)
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
 
-        try await engine.setUpWorkspacesAgain(keys: [key])
+        try await whileRunning(engine) {
+            try await settle(engine)
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            await engine.useUpdateBuild("204")
+            await engine.reconcileWorkspaces()
 
-        #expect(await engine.siteChangeSetups == [NexusEngine.processOwner(key: key, workspace: "ready")])
+            #expect(try await record(engine, of: shop).awaitsSetup)
+            #expect(try await record(engine, of: shop).state == .preparing)
+
+            await engine.useUpdateBuild(nil)
+            await engine.startWorkspaceSetups()
+            try await settle(engine)
+
+            #expect(try await record(engine, of: shop).state == .ready)
+            #expect(try await !record(engine, of: shop).awaitsSetup)
+        }
     }
 
-    @Test func aRemovedWorkspaceTakesItsSiteChangeMarkAlong() async throws {
-        let root = shortTemporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let shop = try await repository(in: root)
-        let ready = Workspace(name: "ready", worktree: "/w/ready", folder: "/w/ready", state: .ready)
-        var state = EngineState()
-        state.sites = [Site(host: "shop.test", folder: shop, php: "8.4")]
-        let key = RealPath.of(shop)
-        state.worktrees[key] = SiteWorktrees(workspaces: [ready])
-        let engine = try makeSiteEngine(root: root, state: state)
+    @Test func aRecordFromBeforeTheMarksWaitsForNoSetupAndTheMarksSurviveASave() throws {
+        let old = Data(#"{"name":"fix","worktree":"/w/fix","folder":"/w/fix"}"#.utf8)
+        let start = WorkspaceSetupStart(date: Date(timeIntervalSince1970: 1_800_000_000), stoppedAfter: .oneHour)
+        let marked = Workspace(name: "fix", worktree: "/w/fix", folder: "/w/fix", awaitsSetup: true, setupStart: start)
+        let decoded = try JSONDecoder().decode(Workspace.self, from: old)
 
-        try await engine.setUpWorkspacesAgain(keys: [key])
-        await engine.forgetSiteChangeSetups(of: [key: [ready]])
+        #expect(!decoded.awaitsSetup)
+        #expect(decoded.setupStart == nil)
+        #expect(try JSONDecoder().decode(Workspace.self, from: try JSONEncoder().encode(marked)) == marked)
+    }
 
-        #expect(await engine.siteChangeSetups.isEmpty)
+    @Test func onlyAWorkspaceWhoseFilesNexusCannotReadAtAllGivesNoDigestForTheCheck() throws {
+        let folder = shortTemporaryRoot()
+        let path = folder.path(percentEncoded: false)
+        let config = "\(path)/config"
+        let files = ["\(path)/.env", "\(path)/artisan", "\(path)/.gitignore", "\(config)/app.php"]
+        let permissions = { (mode: Int, paths: [String]) in
+            try paths.forEach { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: $0) }
+        }
+        defer {
+            try? permissions(0o755, [config])
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(atPath: config, withIntermediateDirectories: true)
+        try files.forEach { try "<?php".write(toFile: $0, atomically: true, encoding: .utf8) }
+        let readable = NexusEngine.readableConfigurationDigest(of: path, in: path)
+
+        try permissions(0o000, ["\(path)/artisan"])
+        let withoutArtisan = NexusEngine.readableConfigurationDigest(of: path, in: path)
+        let storedWithoutArtisan = NexusEngine.configurationDigest(of: path, in: path)
+        try permissions(0o000, files.filter { !$0.hasPrefix(config) } + [config])
+        let withoutAnything = NexusEngine.readableConfigurationDigest(of: path, in: path)
+        try permissions(0o755, [config])
+        try permissions(0o644, files)
+
+        #expect(readable == NexusEngine.configurationDigest(of: path, in: path))
+        #expect(withoutArtisan == storedWithoutArtisan)
+        #expect(withoutArtisan != readable)
+        #expect(withoutAnything == nil)
+        #expect(NexusEngine.readableConfigurationDigest(of: path, in: path) == readable)
     }
 
     @Test func theConfigurationDigestChangesWhenAMissingAutoloadFileArrives() throws {

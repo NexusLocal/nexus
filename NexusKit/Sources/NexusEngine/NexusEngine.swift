@@ -218,10 +218,8 @@ public actor NexusEngine {
     var workspaceStarts: [String: WorkspaceStart] = [:]
     var stoppedOwners: Set<String> = []
     var knowsStoppedOwners = false
-    // The workspaces that wait for a setup after a change of their site. setupStarts holds each
-    // stopped one of these that the setup queue started (issue #13). Both are in memory only.
-    var siteChangeSetups: Set<String> = []
-    var setupStarts: [String: SetupStart] = [:]
+    // The worktrees whose configuration nexusd could not read at the last check (issue #13).
+    var unreadableConfigurations: Set<String> = []
     var idleCheck: Task<Void, Never>?
     var idleCheckWait: Duration = .seconds(60)
     // The ports of Nexus that a running Herd also listens on. The check each minute updates them.
@@ -366,6 +364,8 @@ public actor NexusEngine {
     var updateCheck: UpdateCheck?
     var updateWatch: Task<Void, Never>?
     var updateBuild: String?
+    // The end of the hold of the setups when a new build is gone again (issue #13).
+    var updateWaitEnd: Task<Void, Never>?
     var stoppingForUpdate = false
     private var publishedTasks: TaskList?
     private var tasksTicker: Task<Void, Never>?

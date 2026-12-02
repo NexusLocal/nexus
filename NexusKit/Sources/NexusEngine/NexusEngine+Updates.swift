@@ -59,8 +59,11 @@ extension NexusEngine {
         let onDisk = NexusVersion.identityOnDisk(ofAppAt: check.app).flatMap { $0 == check.running ? nil : $0 }
 
         if updateBuild != onDisk {
+            let endsWait = updateBuild != nil && onDisk == nil
             updateBuild = onDisk
             servicesChanged()
+            updateWaitEnd?.cancel()
+            updateWaitEnd = endsWait ? resumeSetupsAfterUpdateWait() : nil
         }
 
         guard let onDisk, !isBusy else {
@@ -78,6 +81,21 @@ extension NexusEngine {
         // canceled ends each wait of the stop at once.
         Task.detached {
             await check.restart(onDisk)
+        }
+    }
+
+    // A new build holds the setups and the check of the configurations until the restart (issue #13).
+    // In the middle of an update the build can be gone for a moment. So only a build that stays gone
+    // for a minute ends the hold. Each change of the build cancels this wait. The check then finds
+    // each change of that time.
+    private func resumeSetupsAfterUpdateWait() -> Task<Void, Never> {
+        Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(60))) != nil, let self, await self.updateBuild == nil, await !self.stoppingForUpdate else {
+                return
+            }
+
+            await self.checkConfigurations()
+            await self.startWorkspaceSetups()
         }
     }
 }

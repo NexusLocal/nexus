@@ -35,16 +35,70 @@ extension NexusEngine {
         return configurationDigest(lines + missingAutoload(in: folder))
     }
 
+    // The check of a change uses this digest. It is nil when nexusd can read none of the files and
+    // folders that are there. Such a digest says nothing about a change. Without this, one lost read
+    // access gave each workspace a new setup at once (issue #13). A single file that nexusd cannot
+    // read gives an empty value, as before. So a change of the other files still counts.
+    static func readableConfigurationDigest(of folder: String, in root: String, countsAutoload: Bool = true) -> String? {
+        let read = configurationRead(of: folder, in: root)
+
+        guard read.isReadable else {
+            return nil
+        }
+
+        return configurationDigest(read.lines + (countsAutoload ? missingAutoload(in: folder) : []))
+    }
+
     private static func configurationLines(of folder: String, in root: String) -> [String] {
-        let configFiles = (FileManager.default.subpaths(atPath: "\(folder)/config") ?? []).filter { $0.hasSuffix(".php") }.sorted()
+        configurationRead(of: folder, in: root).lines
+    }
+
+    // A file that is not there gives an empty digest, as before. isReadable is false when nexusd can
+    // read no file and no folder that is there.
+    private static func configurationRead(of folder: String, in root: String) -> (lines: [String], isReadable: Bool) {
+        let fileManager = FileManager.default
+        let configFolder = "\(folder)/config"
+        var read = 0
+        var refused = 0
+
+        // Only a file that nexusd reads counts as read. A folder that it lists does not.
+        func readDigest(of file: String, in folder: String) -> String {
+            guard let digest = digest(of: file, in: folder) else {
+                refused += isThere("\(folder)/\(file)") ? 1 : 0
+                return ""
+            }
+
+            read += 1
+            return digest
+        }
+
+        // subpaths(atPath:) gives an empty list for a folder that it cannot read.
+        let listedConfig = (try? fileManager.contentsOfDirectory(atPath: configFolder)).flatMap { _ in fileManager.subpaths(atPath: configFolder) }
+        let wordPress = wordPressFiles(in: folder)
+        refused += listedConfig == nil && isThere(configFolder) ? 1 : 0
+        refused += wordPress == nil ? 1 : 0
+
+        let configFiles = (listedConfig ?? []).filter { $0.hasSuffix(".php") }.sorted()
         // The other env files of a Node.js app count only when they are there. So the digest of a
         // Laravel application stays the same as before D67.
-        let nodeEnvFiles = NodeEnvFile.names.filter { $0 != ".env" && FileManager.default.fileExists(atPath: "\(folder)/\($0)") }
-        let files = [".env", "artisan", "bootstrap/app.php", "bootstrap/cache/config.php"] + configFiles.map { "config/\($0)" } + nodeEnvFiles + wordPressFiles(in: folder)
-        let digests = files.map { file in "\(file) \(digest(of: file, in: folder) ?? "")" }
-        let ignoreFiles = foldersWithIgnoreFiles(of: folder, in: root).map { "\($0)/.gitignore \(digest(of: ".gitignore", in: $0) ?? "")" }
+        let nodeEnvFiles = NodeEnvFile.names.filter { $0 != ".env" && fileManager.fileExists(atPath: "\(folder)/\($0)") }
+        let files = [".env", "artisan", "bootstrap/app.php", "bootstrap/cache/config.php"] + configFiles.map { "config/\($0)" } + nodeEnvFiles + (wordPress ?? [])
+        let digests = files.map { file in "\(file) \(readDigest(of: file, in: folder))" }
+        let ignoreFiles = foldersWithIgnoreFiles(of: folder, in: root).map { "\($0)/.gitignore \(readDigest(of: ".gitignore", in: $0))" }
 
-        return digests + ignoreFiles
+        return (digests + ignoreFiles, read > 0 || refused == 0)
+    }
+
+    // fileExists(atPath:) is also false when macOS refuses the path. Only "no such file" means that
+    // the path is not there (issue #13).
+    private static func isThere(_ path: String) -> Bool {
+        var status = stat()
+
+        guard stat(path, &status) != 0 else {
+            return true
+        }
+
+        return errno != ENOENT && errno != ENOTDIR
     }
 
     private static func configurationDigest(_ lines: [String]) -> String {
@@ -64,9 +118,14 @@ extension NexusEngine {
 
     // What WordPress reads for a workspace (Phase 4, 3e). wp-config.php can be in the folder of
     // WordPress one level down. These files count only when they are there, as the env files of a
-    // Node.js app. .env.local of Bedrock is in the list of a Node.js app already.
-    private static func wordPressFiles(in folder: String) -> [String] {
-        let children = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+    // Node.js app. .env.local of Bedrock is in the list of a Node.js app already. nil when nexusd
+    // cannot list the folder.
+    private static func wordPressFiles(in folder: String) -> [String]? {
+        guard let listed = try? FileManager.default.contentsOfDirectory(atPath: folder) else {
+            return isThere(folder) ? nil : []
+        }
+
+        let children = listed.filter { !$0.hasPrefix(".") }.sorted()
         let names = ["wp-config.php", WordPressWorkspaceConfig.includeFile, "wp-content/object-cache.php"]
         let candidates = names + ["web/app/object-cache.php"] + children.flatMap { child in names.map { "\(child)/\($0)" } }
 
@@ -107,9 +166,10 @@ extension NexusEngine {
     // not empty". A setup needs its services, and after "Stop all services" only the user starts
     // them. The start of the services ends with this check, so the change does not get lost. A setup
     // of another workspace can take minutes, and the programs of a changed workspace must not wait
-    // for it. So the sync comes here.
+    // for it. So the sync comes here. While a new build of the app waits for the restart of nexusd,
+    // the check marks nothing. The new nexusd checks each workspace after its start (issue #13).
     private func startSetupsForChangedConfigurations(in paths: [String]? = nil) async {
-        guard !watchingStopped else {
+        guard !watchingStopped, updateBuild == nil else {
             return
         }
 
@@ -128,12 +188,21 @@ extension NexusEngine {
                     continue
                 }
 
-                let hasChanged = Self.configurationChanged(of: folders.worktree, in: workspace.worktree, known: workspace.configurationDigest, paths: paths, countsAutoload: isNotIsolated)
-                    || (isNotIsolated
-                        && FileManager.default.fileExists(atPath: folders.application)
-                        && Self.configurationChanged(of: folders.application, in: folders.applicationRoot, known: workspace.mainConfigurationDigest, paths: paths))
+                let worktreeCheck = Self.configurationCheck(of: folders.worktree, in: workspace.worktree, known: workspace.configurationDigest, paths: paths, countsAutoload: isNotIsolated)
+                let checksMain = worktreeCheck.allowsMainCheck && isNotIsolated && FileManager.default.fileExists(atPath: folders.application)
+                let mainCheck = checksMain ? Self.configurationCheck(of: folders.application, in: folders.applicationRoot, known: workspace.mainConfigurationDigest, paths: paths) : .notChecked
+                let checks = [worktreeCheck, mainCheck]
 
-                if hasChanged, await !worktreeRemovalCheck(workspace.worktree) {
+                guard !checks.contains(.unreadable) else {
+                    noteUnreadableConfiguration(of: workspace)
+                    continue
+                }
+
+                if checks.contains(where: \.readFiles) {
+                    unreadableConfigurations.remove(workspace.worktree)
+                }
+
+                if checks.contains(.changed), await !worktreeRemovalCheck(workspace.worktree) {
                     changed.append((key, workspace))
                 }
             }
@@ -166,16 +235,50 @@ extension NexusEngine {
         _ = syncBackgroundProcesses()
     }
 
-    private static func configurationChanged(of folder: String, in root: String, known: String?, paths: [String]?, countsAutoload: Bool = true) -> Bool {
+    // One line for each workspace whose files nexusd cannot read, until a check can read them again.
+    private func noteUnreadableConfiguration(of workspace: Workspace) {
+        guard unreadableConfigurations.insert(workspace.worktree).inserted else {
+            return
+        }
+
+        activity?.write("workspace", Self.unreadableConfigurationText(workspace.name))
+    }
+
+    static func unreadableConfigurationText(_ name: String) -> String {
+        "Nexus cannot read the files of the configuration of the workspace \(name) now. So it does not set up the workspace again. The next change checks it again."
+    }
+
+    // notChecked: the check read no file, because the record has no digest or the change was in
+    // another folder. unreadable says nothing about a change (issue #13).
+    enum ConfigurationCheck: Equatable {
+        case notChecked
+        case unchanged
+        case changed
+        case unreadable
+
+        var allowsMainCheck: Bool {
+            self == .notChecked || self == .unchanged
+        }
+
+        var readFiles: Bool {
+            self == .unchanged || self == .changed
+        }
+    }
+
+    private static func configurationCheck(of folder: String, in root: String, known: String?, paths: [String]?, countsAutoload: Bool = true) -> ConfigurationCheck {
         guard let known else {
-            return false
+            return .notChecked
         }
 
         if let paths, !paths.contains(where: { holdsConfiguration($0, of: folder, in: root) }) {
-            return false
+            return .notChecked
         }
 
-        return configurationDigest(of: folder, in: root, countsAutoload: countsAutoload) != known
+        guard let current = readableConfigurationDigest(of: folder, in: root, countsAutoload: countsAutoload) else {
+            return .unreadable
+        }
+
+        return current == known ? .unchanged : .changed
     }
 
     // FSEvents names the folder of a change. The logs of a worker also report here each second.

@@ -65,6 +65,10 @@ extension NexusEngine {
     func useActivityTime(_ date: Date, owner: String) {
         activityTimes[owner] = date
     }
+
+    func useUpdateBuild(_ build: String?) {
+        updateBuild = build
+    }
 }
 
 extension NexusEngineTests {
@@ -634,6 +638,79 @@ extension NexusEngineTests {
             #expect(try await record(engine, of: shop).state == .ready)
             #expect(try await !isStopped(engine, of: shop))
             #expect(await eventually { await runningProcesses(engine).count == 1 })
+        }
+    }
+
+    @Test func aStoppedWorkspaceStopsAgainAfterASetupThatNobodyWaitsFor() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await readyWorkspace(in: root)
+        let key = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await engine.stopWorkspaces([(key, "fix")], after: .oneHour, cause: "no activity for 1 hour")
+            try await settle(engine)
+
+            try await engine.updateRecord(of: "fix", key: key) { $0.state = .preparing }
+            await engine.startWorkspaceSetups()
+            try await settle(engine)
+            let record = try await record(engine, of: shop)
+
+            #expect(record.state == .ready)
+            #expect(record.runState == .stopped)
+            #expect(record.stoppedAfter == .oneHour)
+            #expect(record.setupStart == nil)
+            #expect(await runningProcesses(engine).isEmpty)
+        }
+    }
+
+    @Test func aWorkspaceThatTheSetupStartedBeforeARestartOfNexusdStopsAfterItsSetup() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await readyWorkspace(in: root)
+        let key = RealPath.of(shop)
+        var saved = EngineState()
+
+        try await whileRunning(engine) {
+            try await engine.updateRecord(of: "fix", key: key) { record in
+                record.state = .preparing
+                record.setupStart = WorkspaceSetupStart(date: .now, stoppedAfter: .oneHour)
+            }
+            saved = await engine.stateStore.current()
+        }
+
+        let next = try makeSiteEngine(root: root, state: saved)
+
+        try await whileRunning(next) {
+            try await settle(next)
+            let record = try await record(next, of: shop)
+
+            #expect(record.state == .ready)
+            #expect(record.runState == .stopped)
+            #expect(record.stoppedAfter == .oneHour)
+            #expect(record.setupStart == nil)
+            #expect(await runningProcesses(next).isEmpty)
+        }
+    }
+
+    @Test func noSetupStartsWhileANewBuildOfTheAppWaitsForTheRestartOfNexusd() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await readyWorkspace(in: root)
+
+        try await whileRunning(engine) {
+            await engine.useUpdateBuild("204")
+            let answer = await engine.handle(.retryWorkspace(host: "shop.test", name: "fix", newCommands: nil))
+            try await settle(engine)
+
+            #expect(answer == .done(message: "Nexus sets up the workspace fix again. Its setup starts after the restart of Nexus for its update."))
+            #expect(try await record(engine, of: shop).state == .preparing)
+
+            await engine.useUpdateBuild(nil)
+            await engine.startWorkspaceSetups()
+            try await settle(engine)
+
+            #expect(try await record(engine, of: shop).state == .ready)
         }
     }
 

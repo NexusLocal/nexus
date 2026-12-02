@@ -21,27 +21,21 @@ final class SetupStop: Sendable {
     }
 }
 
-// The start of a stopped workspace for its setup. stoppedAfter is the reason of its last stop. The
-// stop after the setup keeps that reason (issue #13).
-struct SetupStart: Sendable {
-    let date: Date
-    let stoppedAfter: WorkspaceIdleTime?
-}
-
-// The order of the setups (issue #13). The cases go from first to last. A new workspace, a retry and
-// a change in one workspace come before the setups of a change of a site.
+// The order of the setups (issue #13). The cases go from first to last. Someone waits for the setup
+// of a new workspace and of a retry. Nobody waits for the other setups, for example after a change
+// of a site, of a configuration or of the dev domain.
 enum SetupPriority: CaseIterable {
-    case ownChange
-    case siteChangeRunning
-    case siteChangeStopped
+    case awaited
+    case running
+    case stopped
 
-    init(of workspace: Workspace, afterSiteChange: Bool) {
-        guard afterSiteChange else {
-            self = .ownChange
+    init(of workspace: Workspace) {
+        guard !workspace.awaitsSetup else {
+            self = .awaited
             return
         }
 
-        self = workspace.runState == .stopped ? .siteChangeStopped : .siteChangeRunning
+        self = workspace.runState == .stopped ? .stopped : .running
     }
 }
 
@@ -98,7 +92,7 @@ extension NexusEngine {
                     endSetupRun()
 
                     if !watchingStopped {
-                        await endSiteChangeSetup(key: next.key, name: next.workspace.name)
+                        await endSetupMarks(key: next.key, name: next.workspace.name)
                     }
 
                     continue
@@ -133,7 +127,7 @@ extension NexusEngine {
                         publishSites()
                     }
 
-                    await endSiteChangeSetup(key: next.key, name: workspace.name)
+                    await endSetupMarks(key: next.key, name: workspace.name)
                     continue
                 }
 
@@ -149,7 +143,7 @@ extension NexusEngine {
 
                 // A change during the setup must stop this workspace before its programs start.
                 await checkConfigurations()
-                await endSiteChangeSetup(key: next.key, name: workspace.name)
+                await endSetupMarks(key: next.key, name: workspace.name)
                 await syncBackgroundProcesses().value
             }
 
@@ -161,8 +155,13 @@ extension NexusEngine {
     // connected. A folder that is not there says nothing about the application in it. A workspace
     // that changes its links waits for that change, because both use its database. The end of the
     // change starts the setups again (Phase 4, 3e). A worktree that git removes now gets no setup. A
-    // worktree without its .git file gets none either (issue #12).
+    // worktree without its .git file gets none either (issue #12). While a new build of the app waits
+    // for the restart of nexusd, no new setup starts. The new nexusd does it (issue #13).
     private func nextPreparingWorkspace() async -> (key: String, workspace: Workspace)? {
+        guard updateBuild == nil else {
+            return nil
+        }
+
         let state = await stateStore.current()
         let exists = { (path: String) in FileManager.default.fileExists(atPath: path) }
         let sites = resolvedSites(state).map(\.site).filter { exists(ProjectFolder.projectFolder(of: $0)) }
@@ -170,74 +169,50 @@ extension NexusEngine {
         let waits = { (key: String, workspace: Workspace) in
             self.linkChanges[Self.processOwner(key: key, workspace: workspace.name)] != nil || self.isRemoved(workspace.worktree)
         }
-        let allPreparing = state.worktrees.flatMap { key, list in
-            list.workspaces.filter { $0.state == .preparing }.map { Self.processOwner(key: key, workspace: $0.name) }
-        }
         let preparing = keys.sorted().flatMap { key in
             (state.worktrees[key]?.workspaces ?? [])
                 .filter { $0.state == .preparing && exists("\($0.worktree)/.git") && !waits(key, $0) }
                 .map { (key: key, workspace: $0) }
         }
 
-        // Only a workspace in Preparing waits for the setup of a site change.
-        siteChangeSetups.formIntersection(allPreparing)
-        setupStarts = setupStarts.filter { siteChangeSetups.contains($0.key) }
-
-        return Self.firstSetup(of: preparing, siteChangeSetups: siteChangeSetups)
+        return Self.firstSetup(of: preparing)
     }
 
-    // A new workspace with the name of a removed one must not get the marks of that one.
-    func forgetSiteChangeSetups(of removed: [String: [Workspace]]) {
-        for (key, workspaces) in removed {
-            for workspace in workspaces {
-                let owner = Self.processOwner(key: key, workspace: workspace.name)
-
-                siteChangeSetups.remove(owner)
-                setupStarts[owner] = nil
-            }
-        }
-    }
-
-    // A change of a site gives each of its workspaces a new setup. A new workspace must not wait for
-    // all of these (issue #13). So the order goes over all sites: first each other setup, then the
-    // running workspaces of a site change, then the stopped ones. Inside each group the order of the
-    // sites and of their records stays.
-    static func firstSetup(of preparing: [(key: String, workspace: Workspace)], siteChangeSetups: Set<String>) -> (key: String, workspace: Workspace)? {
-        let priority = { (key: String, workspace: Workspace) in
-            SetupPriority(of: workspace, afterSiteChange: siteChangeSetups.contains(processOwner(key: key, workspace: workspace.name)))
-        }
-
-        return SetupPriority.allCases.lazy.compactMap { wanted in
-            preparing.first { priority($0.key, $0.workspace) == wanted }
+    // Many workspaces can wait for a setup at the same time, for example after a change of a site.
+    // A new workspace must not wait for all of these (issue #13). So the order goes over all sites:
+    // first the setups that someone waits for, then the running workspaces, then the stopped ones.
+    // Inside each group the order of the sites and of their records stays.
+    static func firstSetup(of preparing: [(key: String, workspace: Workspace)]) -> (key: String, workspace: Workspace)? {
+        SetupPriority.allCases.lazy.compactMap { wanted in
+            preparing.first { SetupPriority(of: $0.workspace) == wanted }
         }.first
     }
 
-    // A stopped workspace that Nexus started only for the setup of a site change stops again before
-    // its programs start (issue #13). A page, a command or a request during the setup keeps it running
-    // for the idle time. So does an open public link, as at the idle check. A workspace in Preparing
-    // keeps its servers for its next setup. A WordPress workspace keeps them for the change of its
-    // links. The check for a removal by git does not count here, because the clone of the setup
-    // starts that check.
-    private func endSiteChangeSetup(key: String, name: String) async {
+    // The end of a setup clears the marks of its record (issue #13). A workspace in Preparing keeps
+    // them for its next setup. A stopped workspace that Nexus started for a setup that nobody waits
+    // for stops again before its programs start. A page, a command or a request during the setup keeps
+    // it running for the idle time. So does an open public link, as at the idle check. A WordPress
+    // workspace keeps its servers for the change of its links. The check for a removal by git does not
+    // count here, because the clone of the setup starts that check.
+    private func endSetupMarks(key: String, name: String) async {
         let owner = Self.processOwner(key: key, workspace: name)
+        let state = await stateStore.current()
 
-        guard siteChangeSetups.contains(owner) || setupStarts[owner] != nil else {
+        guard let record = state.worktrees[key]?.workspaces.first(where: { $0.name == name }), record.state != .preparing, record.awaitsSetup || record.setupStart != nil else {
             return
         }
 
-        let state = await stateStore.current()
+        try? await updateRecord(of: name, key: key) { record in
+            if record.state != .preparing {
+                record.awaitsSetup = false
+                record.setupStart = nil
+            }
+        }
+
         let allSites = resolvedSites(state).map(\.site)
         let sites = allSites.filter { ProjectFolder.workspaceKey(of: $0) == key }
-        let tracked = trackedWorkspaces(key: key, sites: sites, state: state).first { $0.workspace.name == name }
 
-        guard tracked?.workspace.state != .preparing else {
-            return
-        }
-
-        siteChangeSetups.remove(owner)
-        let start = setupStarts.removeValue(forKey: owner)
-
-        guard let tracked, let start else {
+        guard let start = record.setupStart, let tracked = trackedWorkspaces(key: key, sites: sites, state: state).first(where: { $0.workspace.name == name }) else {
             return
         }
 
@@ -296,25 +271,31 @@ extension NexusEngine {
     }
 
     // The record of the search can be older than the state. So the current record decides about
-    // the start. Returns the reason why the servers do not run. Only the setup of a site change marks
-    // its start. A new workspace and a retry keep the idle time after their setup.
+    // the start. Returns the reason why the servers do not run. The record keeps the start for a
+    // setup that nobody waits for before the servers start. So a stop of nexusd during the setup does
+    // not lose it (issue #13). A new workspace and a retry keep the idle time after their setup.
     private func startForSetup(_ workspace: Workspace, key: String) async -> String? {
         guard let current = await preparingRecord(like: workspace, key: key) else {
             return nil
         }
 
         let owner = Self.processOwner(key: key, workspace: current.name)
-        let startsOnlyForSetup = siteChangeSetups.contains(owner) && current.runState == .stopped && workspaceStarts[owner] == nil
-        let start = SetupStart(date: .now, stoppedAfter: current.stoppedAfter)
+        let marksStart = !current.awaitsSetup && current.setupStart == nil && current.runState == .stopped
 
-        if !siteChangeSetups.contains(owner) {
-            setupStarts[owner] = nil
+        if marksStart {
+            let start = WorkspaceSetupStart(date: .now, stoppedAfter: current.stoppedAfter)
+            try? await updateRecord(of: current.name, key: key) { $0.setupStart = start }
         }
 
-        let problem = await startIfStopped(current, key: key, cause: "a setup")?.begun.value
+        // Another start can come during the write of the mark, for example a click on Start. That
+        // workspace runs for someone, so it keeps no mark. No wait comes between this check and the
+        // start.
+        let latest = await preparingRecord(like: current, key: key) ?? current
+        let startsHere = latest.runState == .stopped && workspaceStarts[owner] == nil
+        let problem = await startIfStopped(latest, key: key, cause: "a setup")?.begun.value
 
-        if startsOnlyForSetup, problem == nil {
-            setupStarts[owner] = start
+        if marksStart, !startsHere || problem != nil {
+            try? await updateRecord(of: current.name, key: key) { $0.setupStart = nil }
         }
 
         return problem
@@ -399,27 +380,14 @@ extension NexusEngine {
     func setUpWorkspacesAgain(keys: Set<String>, settles: Bool = false) async throws {
         setupIsOutdated = setupIsOutdated || runningSetupKey.map(keys.contains) == true
 
-        let marked = try await stateStore.update { state in
-            var marked: [String] = []
-
+        try await stateStore.update { state in
             for key in keys {
                 for index in state.worktrees[key]?.workspaces.indices ?? 0..<0 {
-                    guard let workspace = state.worktrees[key]?.workspaces[index] else {
-                        continue
-                    }
-
-                    if workspace.state != .preparing {
-                        marked.append(Self.processOwner(key: key, workspace: workspace.name))
-                    }
-
                     state.worktrees[key]?.workspaces[index].state = .preparing
                 }
             }
-
-            return marked
         }
 
-        siteChangeSetups.formUnion(marked)
         applySitesSoon()
 
         guard settles, siteEditSettle > .zero else {
@@ -495,12 +463,12 @@ extension NexusEngine {
         // list, each worktree that it has already would get a workspace. The check of the worktrees
         // gives a moved worktree its workspace back. A new record here would make that check drop the
         // databases of the moved workspace. The check runs after each request.
-        return try await stateStore.update { state in
+        let (answer, isNew) = try await stateStore.update { state -> (String, Bool) in
             var record = state.worktrees[key] ?? SiteWorktrees(listed: Set(listed.filter { !$0.adding }.map(\.path)))
             let folderName = (worktree as NSString).lastPathComponent
 
             if let known = record.workspaces.first(where: { $0.worktree == worktree }) {
-                return databases == nil ? "The workspace \(known.name) exists already." : "The workspace \(known.name) exists already. It keeps its databases."
+                return (databases == nil ? "The workspace \(known.name) exists already." : "The workspace \(known.name) exists already. It keeps its databases.", false)
             }
 
             let isMoved = { (workspace: Workspace) in
@@ -508,17 +476,24 @@ extension NexusEngine {
             }
 
             if !record.listed.contains(worktree), let moved = record.workspaces.first(where: isMoved) {
-                return "The workspace \(moved.name) moves to \(worktree)."
+                return ("The workspace \(moved.name) moves to \(worktree).", false)
             }
 
             let name = Workspace.name(forFolder: folderName, taken: Set(record.workspaces.map(\.name)))
 
-            record.workspaces.append(Workspace(name: name, worktree: worktree, folder: worktree + repository.subfolder, databaseKind: databases))
+            record.workspaces.append(Workspace(name: name, worktree: worktree, folder: worktree + repository.subfolder, databaseKind: databases, awaitsSetup: true))
             record.listed.insert(worktree)
             state.worktrees[key] = record
 
-            return "Nexus makes the workspace \(name)."
+            return ("Nexus makes the workspace \(name).", true)
         }
+
+        return Self.afterUpdateWait(answer, waits: isNew && updateBuild != nil)
+    }
+
+    // While a new build of the app waits for the restart of nexusd, no setup starts (issue #13).
+    static func afterUpdateWait(_ answer: String, waits: Bool) -> String {
+        waits ? "\(answer) Its setup starts after the restart of Nexus for its update." : answer
     }
 
     // The way out of Not isolated, after the user fixes the cause or after a temporary failure.
@@ -538,10 +513,14 @@ extension NexusEngine {
             throw RuntimeError.unsupported("\(host) has no workspace \(name).")
         }
 
+        // Someone waits for a retry. So it comes before the other setups, and the workspace keeps
+        // running after it (issue #13).
         try await stateStore.update { state in
             if let index = state.worktrees[key]?.workspaces.firstIndex(where: { $0.name == name }) {
                 state.worktrees[key]?.workspaces[index].state = .preparing
                 state.worktrees[key]?.workspaces[index].configurationDigest = nil
+                state.worktrees[key]?.workspaces[index].awaitsSetup = true
+                state.worktrees[key]?.workspaces[index].setupStart = nil
 
                 if newCommands {
                     state.worktrees[key]?.workspaces[index].commandsEnded = false
@@ -549,15 +528,11 @@ extension NexusEngine {
             }
         }
 
-        // Someone waits for a retry. So it comes before the setups of a site change, and the workspace
-        // keeps running after it (issue #13).
-        let owner = Self.processOwner(key: key, workspace: name)
-        siteChangeSetups.remove(owner)
-        setupStarts[owner] = nil
-
         applySitesSoon()
         startWorkspaceSetups()
-        return newCommands ? "Nexus sets up the workspace \(name) again and runs each command that did not run there yet." : "Nexus sets up the workspace \(name) again."
+
+        let answer = newCommands ? "Nexus sets up the workspace \(name) again and runs each command that did not run there yet." : "Nexus sets up the workspace \(name) again."
+        return Self.afterUpdateWait(answer, waits: updateBuild != nil)
     }
 
     // startProblem is the reason why a start of the stopped workspace did not start its servers, for

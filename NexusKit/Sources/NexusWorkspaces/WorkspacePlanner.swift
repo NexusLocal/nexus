@@ -67,7 +67,7 @@ public enum WorkspacePlanner {
             }
 
             let workspaceName = Workspace.name(forFolder: name, taken: Set(kept.map(\.name) + gone.map(\.name)))
-            kept.append(Workspace(name: workspaceName, worktree: worktree.path, folder: worktree.path + subfolder, branch: worktree.branch, locked: worktree.locked))
+            kept.append(Workspace(name: workspaceName, worktree: worktree.path, folder: worktree.path + subfolder, branch: worktree.branch, locked: worktree.locked, awaitsSetup: true))
         }
 
         return SiteWorktrees(listed: known.listed.intersection(paths).union(finished.map(\.path)).subtracting(waiting), workspaces: kept)

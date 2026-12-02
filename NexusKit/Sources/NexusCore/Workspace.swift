@@ -467,6 +467,18 @@ public struct WorkspaceLinks: Codable, Sendable, Hashable {
     }
 }
 
+// The start of a stopped workspace for a setup that nobody waits for (issue #13). stoppedAfter is the
+// reason of its last stop. The stop after the setup keeps that reason.
+public struct WorkspaceSetupStart: Codable, Sendable, Hashable {
+    public let date: Date
+    public let stoppedAfter: WorkspaceIdleTime?
+
+    public init(date: Date, stoppedAfter: WorkspaceIdleTime?) {
+        self.date = date
+        self.stoppedAfter = stoppedAfter
+    }
+}
+
 // One Redis index on one instance.
 public struct WorkspaceRedisIndex: Sendable, Hashable {
     public let instance: String
@@ -524,6 +536,11 @@ public struct Workspace: Codable, Sendable, Hashable, Identifiable {
     public var runState: WorkspaceRunState
     public var keepAwake: Bool
     public var stoppedAfter: WorkspaceIdleTime?
+    // Someone waits for the setup of a new workspace or of a retry. So it comes before the other
+    // setups (issue #13). setupStart holds the start of a stopped workspace for a setup that nobody
+    // waits for. The workspace stops again after that setup. Both stay after a restart of nexusd.
+    public var awaitsSetup: Bool
+    public var setupStart: WorkspaceSetupStart?
 
     public var id: String { name }
 
@@ -558,7 +575,9 @@ public struct Workspace: Codable, Sendable, Hashable, Identifiable {
         emptiedServers: [String] = [],
         runState: WorkspaceRunState = .running,
         keepAwake: Bool = false,
-        stoppedAfter: WorkspaceIdleTime? = nil
+        stoppedAfter: WorkspaceIdleTime? = nil,
+        awaitsSetup: Bool = false,
+        setupStart: WorkspaceSetupStart? = nil
     ) {
         self.name = name
         self.worktree = worktree
@@ -585,10 +604,12 @@ public struct Workspace: Codable, Sendable, Hashable, Identifiable {
         self.runState = runState
         self.keepAwake = keepAwake
         self.stoppedAfter = stoppedAfter
+        self.awaitsSetup = awaitsSetup
+        self.setupStart = setupStart
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, worktree, folder, branch, locked, state, redisIndexes, redisInstances, ports, servers, databases, installedLockFiles, warnings, finishedCommands, commandsEnded, backgroundPreset, database, configurationDigest, mainConfigurationDigest, links, databaseKind, emptiedServers, runState, keepAwake, stoppedAfter
+        case name, worktree, folder, branch, locked, state, redisIndexes, redisInstances, ports, servers, databases, installedLockFiles, warnings, finishedCommands, commandsEnded, backgroundPreset, database, configurationDigest, mainConfigurationDigest, links, databaseKind, emptiedServers, runState, keepAwake, stoppedAfter, awaitsSetup, setupStart
     }
 
     // A record of part 8b has no state. A record from before part 8f has Redis indexes without their
@@ -597,7 +618,8 @@ public struct Workspace: Codable, Sendable, Hashable, Identifiable {
     // record without a preset comes from before part 8i. That workspace starts no process until its
     // next setup, because the scheduler of an old workspace must not start without a request. A
     // record from before the idle stop runs. A record keeps only running or stopped, and an unknown
-    // run state or idle time of a later version gives running or nil.
+    // run state or idle time of a later version gives running or nil. Nobody waits for the setup of
+    // a record from before 1.3.3.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
@@ -628,6 +650,8 @@ public struct Workspace: Codable, Sendable, Hashable, Identifiable {
         runState = storedRunState == .stopped ? .stopped : .running
         keepAwake = try container.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? false
         stoppedAfter = try? container.decodeIfPresent(WorkspaceIdleTime.self, forKey: .stoppedAfter)
+        awaitsSetup = try container.decodeIfPresent(Bool.self, forKey: .awaitsSetup) ?? false
+        setupStart = try? container.decodeIfPresent(WorkspaceSetupStart.self, forKey: .setupStart)
     }
 
     public func databaseRemovals(site: String, writesDump: Bool) -> [DatabaseRemoval] {

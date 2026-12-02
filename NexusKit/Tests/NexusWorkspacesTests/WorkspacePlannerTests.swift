@@ -17,6 +17,11 @@ struct WorkspacePlannerTests {
         Workspace(name: name, worktree: worktree, folder: worktree, branch: branch)
     }
 
+    // Someone waits for the first setup of a new workspace (issue #13).
+    private func newWorkspace(_ name: String, at worktree: String, folder: String? = nil, branch: String? = nil) -> Workspace {
+        Workspace(name: name, worktree: worktree, folder: folder ?? worktree, branch: branch, awaitsSetup: true)
+    }
+
     @Test func aNewSiteKeepsItsWorktreesWithoutAWorkspace() {
         let result = update(nil, [Worktree(path: "/w/old")])
 
@@ -26,14 +31,14 @@ struct WorkspacePlannerTests {
     @Test func aNewWorktreeGetsAWorkspace() {
         let result = update(SiteWorktrees(listed: ["/w/old"]), [Worktree(path: "/w/old"), Worktree(path: "/w/TICKET-123", branch: "fix")])
 
-        #expect(result.workspaces == [workspace("ticket-123", at: "/w/TICKET-123", branch: "fix")])
+        #expect(result.workspaces == [newWorkspace("ticket-123", at: "/w/TICKET-123", branch: "fix")])
         #expect(result.listed == ["/w/old", "/w/TICKET-123"])
     }
 
     @Test func aSiteInASubfolderGetsThatSubfolderInTheWorktree() {
         let result = update(SiteWorktrees(), [Worktree(path: "/w/new")], subfolder: "/backend")
 
-        #expect(result.workspaces == [Workspace(name: "new", worktree: "/w/new", folder: "/w/new/backend")])
+        #expect(result.workspaces == [newWorkspace("new", at: "/w/new", folder: "/w/new/backend")])
     }
 
     @Test func withTheSettingOffANewWorktreeGetsNoWorkspaceAlsoNotLater() {
@@ -51,7 +56,7 @@ struct WorkspacePlannerTests {
         let found = WorkspacePlanner.update(waiting, listed: [worktree], automatic: true, subfolder: "/backend", excluded: []) { _ in true }
 
         #expect(waiting == SiteWorktrees())
-        #expect(found.workspaces == [Workspace(name: "old-branch", worktree: "/w/old-branch", folder: "/w/old-branch/backend")])
+        #expect(found.workspaces == [newWorkspace("old-branch", at: "/w/old-branch", folder: "/w/old-branch/backend")])
     }
 
     @Test func aWorktreeOfANewSiteWithoutTheFolderStaysAnOldWorktree() {
@@ -71,7 +76,7 @@ struct WorkspacePlannerTests {
         let finished = update(adding, [Worktree(path: "/w/new")])
 
         #expect(adding == SiteWorktrees())
-        #expect(finished.workspaces == [workspace("new", at: "/w/new")])
+        #expect(finished.workspaces == [newWorkspace("new", at: "/w/new")])
     }
 
     @Test func aWorkspaceStaysWhileGitListsItsWorktree() {
