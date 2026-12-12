@@ -94,7 +94,7 @@ public enum NexusTools {
             title: "Last errors",
             summary: "The newest errors of a site: the Laravel log, PHP errors and failed requests.",
             level: .read,
-            description: "The newest errors of a site, newest first: the Laravel log (error and worse, with the stack trace), the PHP errors of the site and the requests that failed with status 500 or higher. Call this first when a page or a command fails.",
+            description: "The newest errors of a site, newest first: the Laravel log (error and worse, with the stack trace), the PHP errors of the site and the requests that failed with status 500 or higher. A Laravel error has class and at for its first exception (and exceptionMessage when that exception has another message than the log line), previous for each earlier exception of its chain (the cause is often there), context for the context of the log record, and request, command or job for what ran. Call this first when a page or a command fails.",
             properties: [
                 "site": site,
                 "limit": ["type": "integer", "minimum": 1, "maximum": 20, "description": "The number of errors. The default is 5."],

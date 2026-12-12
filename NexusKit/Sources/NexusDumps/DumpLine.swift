@@ -230,6 +230,7 @@ private struct WireDump: Decodable {
     let pattern: String?
     let detail: String?
     let ref: String?
+    let route: String?
     let truncated: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -245,6 +246,7 @@ private struct WireDump: Decodable {
         case pattern
         case detail
         case ref
+        case route
         case truncated
     }
 
@@ -265,10 +267,11 @@ private struct WireDump: Decodable {
         pattern = try container.decodeIfPresent(String.self, forKey: .pattern)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         ref = try container.decodeTextIfPresent(forKey: .ref)
+        route = try container.decodeIfPresent(String.self, forKey: .route)
         truncated = try container.decode(Bool.self, forKey: .truncated)
     }
 
     func caughtDump(requestID: String) -> CaughtDump {
-        CaughtDump(requestID: requestID, seq: seq, time: time, kind: kind, file: file, line: line, label: label, text: text, treeJSON: tree, milliseconds: ms, pattern: pattern, detail: detail, ref: ref, truncated: truncated)
+        CaughtDump(requestID: requestID, seq: seq, time: time, kind: kind, file: file, line: line, label: label, text: text, treeJSON: tree, milliseconds: ms, pattern: pattern, detail: detail, ref: ref, route: route, truncated: truncated)
     }
 }

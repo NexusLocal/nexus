@@ -98,6 +98,35 @@ namespace Illuminate\Events {
     }
 }
 
+namespace Illuminate\Routing {
+    final class Route
+    {
+        public function __construct(private readonly ?string $name, private readonly string $uri)
+        {
+        }
+
+        public function getName(): ?string
+        {
+            return $this->name;
+        }
+
+        public function uri(): string
+        {
+            return $this->uri;
+        }
+    }
+
+    final class Router
+    {
+        public ?Route $current = null;
+
+        public function current(): ?Route
+        {
+            return $this->current;
+        }
+    }
+}
+
 namespace Illuminate\Config {
     final class Repository
     {

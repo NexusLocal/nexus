@@ -166,7 +166,7 @@ public struct NexusToolbox: MCPHandler {
         case "status": try await status()
         case "list_packages": try await packages()
         case "php_extensions": try await phpExtensions(arguments)
-        case "last_errors": try await lastErrors(arguments)
+        case "last_errors": try await lastErrors(arguments, agent: agent)
         case "read_dumps": try await readDumps(arguments, agent: agent)
         case "read_link_requests": try await readLinkRequests(arguments, agent: agent)
         case "read_log": try await readLog(arguments)
@@ -271,19 +271,20 @@ public struct NexusToolbox: MCPHandler {
         return ComposerExtensions.modules(inPHPOutput: output.standardOutput)
     }
 
-    private func lastErrors(_ arguments: CallArguments) async throws -> MCPToolResult {
+    private func lastErrors(_ arguments: CallArguments, agent: String) async throws -> MCPToolResult {
         let target = try await target(arguments.string("site"))
         let site = target.site
         let project = URL(filePath: target.projectFolder, directoryHint: .isDirectory)
         let limit = min(max(arguments.int("limit") ?? 5, 1), 20)
-        let timeZone = EnvFile.values(of: project.appending(path: ".env"))["APP_TIMEZONE"].flatMap(TimeZone.init(identifier:)) ?? TimeZone(identifier: "UTC")!
+        let isLaravel = site.kind == .php && site.projectType == .laravel
+        let timeZone = LaravelTimeZone.of(project: project)
         let wordPressLogs = [URL(filePath: target.folder, directoryHint: .isDirectory).appending(path: "wp-content/debug.log"), project.appending(path: "wp-content/debug.log"), project.appending(path: "web/app/debug.log")]
         let hosts = target.workspace.map { $0.hosts ?? [] } ?? site.hosts
         let accessLogs = hosts.map(paths.siteLog).filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
         let appLog = (target.workspace?.app ?? (target.workspace == nil ? site.app : nil)).map { URL(filePath: $0.log) }
 
         let sources = ErrorReader.Sources(
-            laravelLogs: site.kind == .php && site.projectType == .laravel ? project.appending(path: "storage/logs", directoryHint: .isDirectory) : nil,
+            laravelLogs: isLaravel ? project.appending(path: "storage/logs", directoryHint: .isDirectory) : nil,
             wordPressLog: site.isWordPress ? wordPressLogs.first { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } : nil,
             phpLog: site.kind == .php ? AppLogFiles.phpErrorLog(line: site.php, paths: paths) : nil,
             siteFolder: target.projectFolder,
@@ -293,9 +294,77 @@ public struct NexusToolbox: MCPHandler {
             timeZone: timeZone
         )
 
-        let errors = ErrorReader.errors(in: sources, limit: limit)
-        let note = errors.isEmpty ? "Nexus finds no errors of \(target.host) in its logs. read_log gives the full logs." : nil
-        return try .value(ErrorsResult(site: target.host, errors: errors, note: note))
+        let laravel = ErrorReader.laravelErrors(in: sources, limit: limit)
+        let caught = laravel.isEmpty ? (lines: [], catchesLogs: nil) : await caughtErrorLines(host: target.host, near: laravel.compactMap(\.date), agent: agent)
+        let errors = ErrorReader.errors(in: sources, laravel: laravel, caught: caught.lines, limit: limit)
+        return try .value(ErrorsResult(site: target.host, errors: errors, note: Self.errorsNote(errors, host: target.host, catchesLogs: caught.catchesLogs)))
+    }
+
+    static let logSwitchNote = "The log file of Laravel does not name the route, the command or the job of an error. Nexus adds them when it catches the log lines. Turn that on with: nexus dumps settings --catch-logs on"
+
+    // Without the switch for log lines, an error of Laravel has no route, command or job. The note
+    // names the switch (issue #20).
+    static func errorsNote(_ errors: [SiteError], host: String, catchesLogs: Bool?) -> String? {
+        guard !errors.isEmpty else {
+            return "Nexus finds no errors of \(host) in its logs. read_log gives the full logs."
+        }
+
+        return catchesLogs == false && errors.contains { $0.source == "laravel" } ? logSwitchNote : nil
+    }
+
+    static let errorRequests = 60
+    static let errorLabels: Set<String> = ["error", "critical", "alert", "emergency"]
+
+    // A request can hold the caught line of an error when the time of the error is between its
+    // start and its end, with the margin of ErrorReader.withCaught. A request without a duration
+    // has no known end.
+    static func canHold(_ request: DumpedRequest, errorAt date: Date) -> Bool {
+        guard request.started.timeIntervalSince(date) <= ErrorReader.caughtSeconds else {
+            return false
+        }
+
+        guard let duration = request.duration else {
+            return true
+        }
+
+        return date.timeIntervalSince(request.started.addingTimeInterval(duration)) <= ErrorReader.caughtSeconds
+    }
+
+    // The error lines that the hooks of the dump viewer caught for this site or workspace, from
+    // the requests that ran at the times of the errors. An error can be much older than the newest
+    // requests. Only a request with log lines counts, and nexusd sends only its log lines.
+    // last_errors must also work without them. So a failure gives no lines.
+    private func caughtErrorLines(host: String, near dates: [Date], agent: String) async -> (lines: [CaughtLogLine], catchesLogs: Bool?) {
+        do {
+            let response = try await send(.fromAgent(agent: agent, request: .dumpPlace(host: host)))
+
+            guard case .dumpPlace(let place, _) = response else {
+                return ([], nil)
+            }
+
+            let list = try await caughtDumpList(place: place, agent: agent)
+
+            guard list.loaded, list.settings.catchLogs else {
+                return ([], list.settings.catchLogs)
+            }
+
+            let requests = Array(list.requests.filter { request in request.logCount > 0 && dates.contains { Self.canHold(request, errorAt: $0) } }.prefix(Self.errorRequests))
+            var lines: [CaughtLogLine] = []
+
+            for start in stride(from: 0, to: requests.count, by: Self.dumpReadsAtOnce) {
+                let group = Array(requests[start..<min(start + Self.dumpReadsAtOnce, requests.count)])
+
+                for (request, entries) in zip(group, try await caughtEntries(of: group, kinds: [.log], agent: agent)) {
+                    lines += entries.filter { $0.kind == .log && Self.errorLabels.contains($0.label ?? "") }.map { entry in
+                        CaughtLogLine(date: entry.time, text: entry.text, kind: request.kind, method: request.method, url: request.url, target: request.target, route: entry.route)
+                    }
+                }
+            }
+
+            return (lines, true)
+        } catch {
+            return ([], nil)
+        }
     }
 
     private func readLog(_ arguments: CallArguments) async throws -> MCPToolResult {
@@ -521,12 +590,13 @@ public struct NexusToolbox: MCPHandler {
     }
 
     // read_dumps shows each kind. So it reads all entries of each request, the reads at the same
-    // time. The answer has the order of the requests.
-    private func caughtEntries(of requests: [DumpedRequest], agent: String) async throws -> [[CaughtDump]] {
+    // time. last_errors gives kinds and reads only those. The answer has the order of the requests.
+    private func caughtEntries(of requests: [DumpedRequest], kinds: Set<CaughtDump.Kind>? = nil, agent: String) async throws -> [[CaughtDump]] {
         try await withThrowingTaskGroup(of: (Int, [CaughtDump]).self) { reads in
             for (index, request) in requests.enumerated() {
                 reads.addTask {
-                    let response = try await send(.fromAgent(agent: agent, request: .requestDumps(request: request.id, afterNumber: 0)))
+                    let read: NexusRequest = kinds.map { .requestEntries(request: request.id, afterNumber: 0, kinds: $0) } ?? .requestDumps(request: request.id, afterNumber: 0)
+                    let response = try await send(.fromAgent(agent: agent, request: read))
 
                     guard case .caughtDumps(let entries) = response else {
                         throw failure(response)

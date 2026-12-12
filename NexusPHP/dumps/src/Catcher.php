@@ -135,6 +135,7 @@ final class Catcher
             'ms' => $entry['ms'] ?? null,
             'detail' => $entry['detail'] ?? null,
             'ref' => $entry['ref'] ?? null,
+            'route' => $entry['route'] ?? null,
             'truncated' => $truncated,
         ]);
     }

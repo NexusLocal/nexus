@@ -164,6 +164,49 @@ final class Laravel
         return $config->get($key);
     }
 
+    // The route of the web request: its name, or else its URI. A command has none. A request
+    // without a matched route has none either.
+    public static function route(): ?string
+    {
+        if (isCli()) {
+            return null;
+        }
+
+        try {
+            $router = self::service('router');
+
+            if ($router === null) {
+                return null;
+            }
+
+            if (!\method_exists($router, 'current')) {
+                return null;
+            }
+
+            $route = $router->current();
+
+            if (!\is_object($route)) {
+                return null;
+            }
+
+            foreach (['getName', 'uri'] as $method) {
+                $value = \method_exists($route, $method) ? $route->{$method}() : null;
+
+                if (!\is_string($value)) {
+                    continue;
+                }
+
+                if ($value !== '') {
+                    return $value;
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return null;
+    }
+
     // Container::getInstance() makes a new container when there is none. So Nexus reads the
     // instance that the application made. It keeps the instance after the first time.
     private static function app(): ?object

@@ -60,6 +60,7 @@ final class LaravelEvents
                 'text' => self::message($event->message ?? ''),
                 'tree' => $context === [] ? null : $catcher->tree($context),
                 'detail' => self::channel($trace),
+                'route' => Laravel::route(),
             ];
         });
     }

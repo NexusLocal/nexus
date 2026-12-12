@@ -99,12 +99,67 @@ struct Errors: AsyncParsableCommand {
                 return [ReadTool.text(result["note"]) ?? "No errors."]
             }
 
-            return errors.flatMap { error in
-                let heading = [ReadTool.text(error["time"]), ReadTool.text(error["source"]), ReadTool.text(error["level"])].compactMap { $0 }.joined(separator: "  ")
-                let trace = ReadTool.list(error["trace"]).compactMap(ReadTool.text).map { "    \($0)" }
-                return [heading, "  \(ReadTool.text(error["message"]) ?? "")"] + trace + [""]
-            }
+            return errors.flatMap { Self.lines(of: $0) + [""] } + (ReadTool.text(result["note"]).map { [$0] } ?? [])
         }
+    }
+
+    // One error: the message with the frames of its first exception, each earlier exception of
+    // its chain, what ran and the context of the log record (issue #20). The first exception
+    // shows its class and its place with the message. It gets a line of its own when it has
+    // another message than the log line.
+    static func lines(of error: JSONValue) -> [String] {
+        let heading = [ReadTool.text(error["time"]), ReadTool.text(error["source"]), ReadTool.text(error["level"])].compactMap { $0 }.joined(separator: "  ")
+        let frames = { (value: JSONValue?) in ReadTool.list(value).compactMap(ReadTool.text).map { "    \($0)" } }
+        let message = ReadTool.text(error["message"]) ?? ""
+        let place = ReadTool.text(error["at"]).map { " at \($0)" } ?? ""
+        var lines = [heading]
+
+        if let exceptionClass = ReadTool.text(error["class"]) {
+            let own = ReadTool.text(error["exceptionMessage"]) ?? message
+
+            if !own.hasPrefix(message) {
+                lines.append("  \(message)")
+            }
+
+            lines.append("  \(exceptionClass) \(own)\(place)")
+        } else {
+            lines.append("  \(message)")
+        }
+
+        lines += frames(error["trace"])
+
+        for previous in ReadTool.list(error["previous"]) {
+            let place = ReadTool.text(previous["at"]).map { " at \($0)" } ?? ""
+            lines.append("  Previous: \(ReadTool.text(previous["class"]) ?? "") \(ReadTool.text(previous["message"]) ?? "")\(place)")
+            lines += frames(previous["trace"])
+        }
+
+        if ReadTool.text(error["source"]) != "request", let request = error["request"], let method = ReadTool.text(request["method"]) {
+            let target = ReadTool.text(request["url"]) ?? ReadTool.text(request["path"]) ?? ""
+            let status = request["status"]?.int.map { ", status \($0)" } ?? ""
+            let route = ReadTool.text(request["route"]).map { ", route \($0)" } ?? ""
+            lines.append("  Request: \(method) \(target)\(status)\(route)")
+        }
+
+        if let command = ReadTool.text(error["command"]) {
+            lines.append("  Command: \(command)")
+        }
+
+        if let job = ReadTool.text(error["job"]) {
+            lines.append("  Job: \(job)")
+        }
+
+        if let context = error["context"], let text = Self.oneLine(context) {
+            lines.append("  Context: \(text)")
+        }
+
+        return lines
+    }
+
+    private static func oneLine(_ value: JSONValue) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 

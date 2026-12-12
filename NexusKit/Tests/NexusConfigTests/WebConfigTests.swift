@@ -119,14 +119,32 @@ struct WebConfigTests {
     }
 
     @Test func aProxySiteGoesToItsAddressAndKeepsFoldersWithADot() throws {
-        let config = try NginxConfig.render(sites: [site(.proxy(address: "http://127.0.0.1:3000"))], settings: nginxSettings())
+        let config = try NginxConfig.render(sites: [site(.proxy(address: "http://192.168.1.20:3000"))], settings: nginxSettings())
 
-        #expect(config.contains("proxy_pass http://127.0.0.1:3000;"))
+        #expect(config.contains("proxy_pass http://192.168.1.20:3000;"))
         #expect(config.contains("proxy_set_header Upgrade $http_upgrade;"))
         #expect(config.contains("proxy_set_header Host $http_host;"))
         #expect(!config.contains("location ~ /\\."))
         #expect(!config.contains("fastcgi_pass"))
         #expect(!config.contains("error_page 502"))
+        #expect(!config.contains("upstream nexus_proxy_"))
+    }
+
+    @Test(arguments: ["http://127.0.0.1:3000", "http://localhost:3000"])
+    func aProxySiteOnThisMacAlsoTriesTheIPv6Address(address: String) throws {
+        let config = try NginxConfig.render(sites: [site(.proxy(address: address))], settings: nginxSettings())
+
+        #expect(config.contains("    upstream nexus_proxy_0 {\n        server 127.0.0.1:3000;\n        server [::1]:3000 backup;\n    }"))
+        #expect(config.contains("proxy_pass http://nexus_proxy_0;"))
+        #expect(!config.contains("proxy_pass \(address);"))
+    }
+
+    @Test(arguments: ["http://[::1]:3000", "https://127.0.0.1:3000"])
+    func anotherAddressOfAProxySiteStaysAsItIs(address: String) throws {
+        let config = try NginxConfig.render(sites: [site(.proxy(address: address))], settings: nginxSettings())
+
+        #expect(config.contains("proxy_pass \(address);"))
+        #expect(!config.contains("upstream nexus_proxy_"))
     }
 
     @Test func aNodeAppGoesToItsUpstreamWithTheOtherAddressAsBackup() throws {

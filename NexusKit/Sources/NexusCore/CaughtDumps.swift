@@ -52,6 +52,8 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
     public let pattern: String?
     public let detail: String?
     public let ref: String?
+    // The route of the web request of a Laravel log line: its name, or else its URI (issue #20).
+    public let route: String?
     public let truncated: Bool
     // The place of the dump in the order of all dumps of the store, as DumpCursor counts it. The
     // order of the numbers is the order in which the dumps arrived. PHP can send a lower seq after
@@ -78,11 +80,12 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         case pattern
         case detail
         case ref
+        case route
         case truncated
         case number
     }
 
-    public init(requestID: String, seq: Int, time: Date, kind: Kind = .dump, file: String? = nil, line: Int? = nil, label: String? = nil, text: String, treeJSON: String? = nil, milliseconds: Double? = nil, pattern: String? = nil, detail: String? = nil, ref: String? = nil, truncated: Bool = false, number: Int = 0) {
+    public init(requestID: String, seq: Int, time: Date, kind: Kind = .dump, file: String? = nil, line: Int? = nil, label: String? = nil, text: String, treeJSON: String? = nil, milliseconds: Double? = nil, pattern: String? = nil, detail: String? = nil, ref: String? = nil, route: String? = nil, truncated: Bool = false, number: Int = 0) {
         self.requestID = requestID
         self.seq = seq
         self.time = time
@@ -96,6 +99,7 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         self.pattern = pattern
         self.detail = detail
         self.ref = ref
+        self.route = route
         self.truncated = truncated
         self.number = number
     }
@@ -117,6 +121,7 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         pattern = try container.decodeIfPresent(String.self, forKey: .pattern)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         ref = try container.decodeTextIfPresent(forKey: .ref)
+        route = try container.decodeIfPresent(String.self, forKey: .route)
         truncated = try container.decode(Bool.self, forKey: .truncated)
         number = try container.decodeIfPresent(Int.self, forKey: .number) ?? 0
     }
@@ -137,6 +142,7 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         try container.encodeIfPresent(pattern, forKey: .pattern)
         try container.encodeIfPresent(detail, forKey: .detail)
         try container.encodeIfPresent(ref, forKey: .ref)
+        try container.encodeIfPresent(route, forKey: .route)
         try container.encode(truncated, forKey: .truncated)
 
         if number > 0 {

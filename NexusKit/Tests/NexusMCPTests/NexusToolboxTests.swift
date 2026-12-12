@@ -12,9 +12,10 @@ private actor FakeNexus: NexusConnecting {
     let entries: [CaughtDump]
     let link: ShareInfo
     let details: [String: ShareRequestDetail]
+    let siteFolder: String
     var requests: [NexusRequest] = []
 
-    init(running: Bool = true, change: ProgramChange? = nil, changeAfterSites: Bool = false, caught: [DumpedRequest] = [], entries: [CaughtDump] = [], link: ShareInfo = NexusToolboxTests.openLink, details: [String: ShareRequestDetail] = [:]) {
+    init(running: Bool = true, change: ProgramChange? = nil, changeAfterSites: Bool = false, caught: [DumpedRequest] = [], entries: [CaughtDump] = [], link: ShareInfo = NexusToolboxTests.openLink, details: [String: ShareRequestDetail] = [:], siteFolder: String = "/w/shop/public") {
         self.running = running
         self.change = change
         self.changeAfterSites = changeAfterSites
@@ -22,6 +23,7 @@ private actor FakeNexus: NexusConnecting {
         self.entries = entries
         self.link = link
         self.details = details
+        self.siteFolder = siteFolder
     }
 
     func send(_ request: NexusRequest) async throws -> NexusResponse {
@@ -38,7 +40,7 @@ private actor FakeNexus: NexusConnecting {
         switch request.inner {
         case .sites:
             let workspace = WorkspaceInfo(name: "fix", worktree: "/w/shop-fix", folder: "/w/shop-fix", hosts: ["shop-fix.test"], url: "https://shop-fix.test", state: .ready, runState: .stopped, share: NexusToolboxTests.endedLink)
-            return .sites([SiteInfo(hosts: ["shop.test"], folder: "/w/shop/public", documentRoot: "/w/shop/public", php: "8.4", server: .nginx, parked: false, url: "https://shop.test", workspaces: [workspace], projectType: .laravel, share: link)])
+            return .sites([SiteInfo(hosts: ["shop.test"], folder: siteFolder, documentRoot: siteFolder, php: "8.4", server: .nginx, parked: false, url: "https://shop.test", workspaces: [workspace], projectType: .laravel, share: link)])
         case .tool:
             return .failure(message: "No PHP in this test.")
         case .databaseConnections:
@@ -53,6 +55,8 @@ private actor FakeNexus: NexusConnecting {
             return .dumpList(DumpList(requests: caught.filter { place.includes($0.place) }, settings: DumpSettings(catchDumps: true, catchLogs: true), receiving: true))
         case .requestDumps(let id, _):
             return .caughtDumps(entries.filter { $0.requestID == id })
+        case .requestEntries(let id, _, let kinds):
+            return .caughtDumps(entries.filter { $0.requestID == id && kinds.contains($0.kind) })
         case .shareRequest(let id):
             return details[id].map(NexusResponse.shareRequest) ?? .failure(message: LinkRequestText.detailGone)
         default:
@@ -192,8 +196,8 @@ struct NexusToolboxTests {
 
     private static let started = Date(timeIntervalSince1970: 1_762_850_000)
 
-    private static func caught(_ id: String, site: String = "shop.test", queries: Int = 0, dumps: Int = 1) -> DumpedRequest {
-        DumpedRequest(id: id, kind: .http, method: "GET", target: "/\(id)", url: "https://\(site)/\(id)", host: site, site: site, started: started, status: 200, dumpCount: dumps, queryCount: queries, queryMilliseconds: Double(queries))
+    private static func caught(_ id: String, site: String = "shop.test", queries: Int = 0, dumps: Int = 1, logs: Int = 0, secondsLater: TimeInterval = 0, duration: TimeInterval? = nil) -> DumpedRequest {
+        DumpedRequest(id: id, kind: .http, method: "GET", target: "/\(id)", url: "https://\(site)/\(id)", host: site, site: site, started: started.addingTimeInterval(secondsLater), status: 200, duration: duration, dumpCount: dumps, queryCount: queries, queryMilliseconds: Double(queries), logCount: logs)
     }
 
     private static func products(of request: String) -> [CaughtDump] {
@@ -264,6 +268,99 @@ struct NexusToolboxTests {
         #expect(result.text.hasPrefix("The text leaves out the oldest request, because it is too long. Give a lower limit or a request."))
         #expect(result.text.hasSuffix("[The text of this request stops here, because it is too long.]"))
         #expect(!result.text.contains("request old"))
+    }
+
+    private static func projectWithAnError(time: String, config: String? = nil) throws -> URL {
+        let project = FileManager.default.temporaryDirectory.appending(path: "nexus-last-errors-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let logs = project.appending(path: "storage/logs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try "[\(time)] local.ERROR: Checkout failed {\"order\":7}\n".write(to: logs.appending(path: "laravel.log"), atomically: true, encoding: .utf8)
+
+        if let config {
+            try FileManager.default.createDirectory(at: project.appending(path: "config", directoryHint: .isDirectory), withIntermediateDirectories: true)
+            try config.write(to: project.appending(path: "config/app.php"), atomically: true, encoding: .utf8)
+        }
+
+        return project
+    }
+
+    @Test func lastErrorsReadsTheTimeZoneOfTheAppAlsoFromItsConfigFile() async throws {
+        let project = try Self.projectWithAnError(time: "2025-11-11 09:33:20", config: "<?php\n\nreturn [\n    'timezone' => 'Europe/Amsterdam',\n];\n")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let entry = CaughtDump(requestID: "pay", seq: 1, time: Self.started.addingTimeInterval(0.3), kind: .log, label: "error", text: "Checkout failed", route: "checkout.store")
+        let nexus = FakeNexus(caught: [Self.caught("pay", logs: 1)], entries: [entry], siteFolder: RealPath.of(project))
+
+        let result = await toolbox(nexus, level: .read, folder: RealPath.of(project)).call("last_errors", arguments: [:], agent: nil)
+
+        #expect(result.structured?["errors"]?.array?.first?["request"]?["route"] == "checkout.store")
+    }
+
+    @Test func lastErrorsFindsTheRequestOfAnErrorThatIsOlderThanManyOtherRequests() async throws {
+        let project = try Self.projectWithAnError(time: "2025-11-11 08:33:20")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let newer = (1...80).map { number in Self.caught("new\(number)", logs: 1, secondsLater: 60 + Double(number), duration: 0.2) }
+        let older = (1...5).map { number in Self.caught("old\(number)", logs: 1, secondsLater: -60 - Double(number), duration: 0.2) }
+        let entry = CaughtDump(requestID: "pay", seq: 1, time: Self.started.addingTimeInterval(0.3), kind: .log, label: "error", text: "Checkout failed", route: "checkout.store")
+        let nexus = FakeNexus(caught: newer + [Self.caught("pay", logs: 1, duration: 0.5)] + older, entries: [entry], siteFolder: RealPath.of(project))
+
+        let result = await toolbox(nexus, level: .read, folder: RealPath.of(project)).call("last_errors", arguments: [:], agent: nil)
+        let reads = await nexus.requests.compactMap { request -> String? in
+            guard case .requestEntries(let id, _, _) = request.inner else {
+                return nil
+            }
+
+            return id
+        }
+
+        #expect(result.structured?["errors"]?.array?.first?["request"]?["route"] == "checkout.store")
+        #expect(reads == ["pay"])
+    }
+
+    @Test(arguments: [(-3.0, nil as TimeInterval?, true), (2.0, nil, true), (2.5, nil, false), (-10.0, 7.5, false), (-10.0, 8.5, true)])
+    func aRequestCanHoldTheLineOfAnErrorBetweenItsStartAndItsEnd(secondsLater: TimeInterval, duration: TimeInterval?, holds: Bool) {
+        let request = Self.caught("r", logs: 1, secondsLater: secondsLater, duration: duration)
+
+        #expect(NexusToolbox.canHold(request, errorAt: Self.started) == holds)
+    }
+
+    @Test func lastErrorsReadsOnlyTheLogLinesOfTheRequestsThatHaveThemAndAddsTheRoute() async throws {
+        let project = try Self.projectWithAnError(time: "2025-11-11 08:33:20")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let ids = (1...10).map { number in "r\(number)" }
+        let entries = [
+            CaughtDump(requestID: "r10", seq: 1, time: Self.started, kind: .query, text: "select 1", milliseconds: 1),
+            CaughtDump(requestID: "r10", seq: 2, time: Self.started.addingTimeInterval(0.3), kind: .log, label: "error", text: "Checkout failed", route: "checkout.store"),
+            CaughtDump(requestID: "r1", seq: 1, time: Self.started.addingTimeInterval(0.2), kind: .log, label: "info", text: "Checkout failed"),
+            CaughtDump(requestID: "quiet", seq: 1, time: Self.started.addingTimeInterval(0.1), kind: .log, label: "error", text: "Checkout failed"),
+        ]
+        let nexus = FakeNexus(caught: [Self.caught("quiet")] + ids.map { id in Self.caught(id, logs: 1) }, entries: entries, siteFolder: RealPath.of(project))
+
+        let result = await toolbox(nexus, level: .read, folder: RealPath.of(project)).call("last_errors", arguments: [:], agent: "claude-code")
+        let error = try #require(result.structured?["errors"]?.array?.first)
+        let reads = await nexus.requests.compactMap { request -> String? in
+            guard case .requestEntries(let id, let afterNumber, let kinds) = request.inner else {
+                return nil
+            }
+
+            return afterNumber == 0 && kinds == [.log] ? id : nil
+        }
+
+        #expect(!result.isError)
+        #expect(error["message"] == "Checkout failed")
+        #expect(error["context"]?["order"]?.int == 7)
+        #expect(error["request"]?["route"] == "checkout.store")
+        #expect(error["request"]?["path"] == "/r10")
+        #expect(error["request"]?["url"] == "https://shop.test/r10")
+        #expect(result.structured?["note"] == nil)
+        #expect(Set(reads) == Set(ids))
+        #expect(reads.count == ids.count)
+        #expect(await !nexus.requests.contains { request in
+            if case .requestDumps = request.inner {
+                return true
+            }
+
+            return false
+        })
     }
 
     private static let listedLink = ShareInfo(host: "shop.test", site: "shop.test", url: "https://calm-river-tree-lamp.trycloudflare.com", state: .open, options: ShareOptions(duration: .oneHour, password: false, hidesErrors: true, viteMode: .live, keepsRequests: true, address: .random), started: started, requestCount: 2, log: "/tmp/cloudflared-shop.test.log")

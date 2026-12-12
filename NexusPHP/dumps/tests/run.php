@@ -1484,6 +1484,18 @@ function laravelLogs(WebServer $server): void
     same(['seq' => 2, 'kind' => 'log', 'file' => $actions, 'line' => lineOf($actions, "->warning('Low stock.')"), 'label' => 'warning', 'text' => 'Low stock.', 'detail' => 'single', 'truncated' => false], $logs[1], 'A log line of another channel without a context has no tree');
 }
 
+function laravelLogRoute(WebServer $server): void
+{
+    [, $daemon] = scenario(['logs' => true], stub: $server->stub);
+    $server->get('/index.php?action=logs&route=orders.show', ['Accept' => 'text/html'], $daemon);
+    $server->get('/index.php?action=logs&route=', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    $routes = array_map(static fn (array $log): ?string => $log['route'] ?? null, entriesOf($daemon, 'log'));
+
+    same(['orders.show', 'orders.show', 'orders/{order}', 'orders/{order}'], $routes, 'A log line has the name of its route, or else the URI of the route');
+}
+
 function laravelLogThatLogs(WebServer $server): void
 {
     [, $daemon] = scenario(['logs' => true], stub: $server->stub);
@@ -2053,6 +2065,7 @@ $webTests = [
         'the queries of a Laravel request' => laravelQueries(...),
         'the first 500 queries' => laravelQueryLimit(...),
         'the log lines of a Laravel request' => laravelLogs(...),
+        'the route of a Laravel log line' => laravelLogRoute(...),
         'a log line that logs while Nexus reads it' => laravelLogThatLogs(...),
         'a fatal error of Laravel is one log line' => laravelFatalError(...),
         'the queued and the sync jobs of a Laravel request' => laravelJobRows(...),

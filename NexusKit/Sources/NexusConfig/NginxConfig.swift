@@ -165,11 +165,26 @@ public enum NginxConfig {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    // The port of a proxy site on this Mac with http: a port alone, 127.0.0.1 or localhost. Its
+    // server can listen on [::1] only, for example a server on "localhost". So nginx also tries that
+    // address (issue #20). Another address stays as the user gave it.
+    static func loopbackPort(ofProxy address: String) -> Int? {
+        guard let parts = URLComponents(string: address), parts.scheme == "http", ["127.0.0.1", "localhost"].contains(parts.host ?? "") else {
+            return nil
+        }
+
+        return parts.port
+    }
+
     // A Node.js app can listen on 127.0.0.1 or on [::1] only, so nginx tries the other address when
     // the first one refuses. The Vite server listens on [::1], so that address comes first for it.
     // Next.js gets the origin of its own address for the origins of the site, and only for these.
     // So an origin of another website stays blocked. Only the dev paths of Next.js use this map.
     private static func appUpstream(for site: WebSite, index: Int, settings: NginxSettings) -> [String] {
+        if case .proxy(let address) = site.backend, let port = loopbackPort(ofProxy: address) {
+            return ["upstream nexus_proxy_\(index) {", "    server 127.0.0.1:\(port);", "    server [::1]:\(port) backup;", "}", ""]
+        }
+
         guard case .app(let port, let framework) = site.backend else {
             return []
         }
@@ -373,7 +388,8 @@ public enum NginxConfig {
 
             lines += waitLocation(on: [502, 504], name: "nexus_app_waits", page: ErrorPages.appWaits)
         case .proxy(let address):
-            lines += proxyLocation(to: address, forwardedPort: ShareRewrite.forwardedPort(for: site, index: index))
+            let target = loopbackPort(ofProxy: address) == nil ? address : "http://nexus_proxy_\(index)"
+            lines += proxyLocation(to: target, forwardedPort: ShareRewrite.forwardedPort(for: site, index: index))
         }
 
         lines.append("}")

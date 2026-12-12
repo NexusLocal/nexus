@@ -20,7 +20,7 @@ struct ErrorReaderTests {
 
         #expect(errors.count == 2)
         #expect(errors[0].level == "ERROR")
-        #expect(errors[0].message.hasPrefix("SQLSTATE[42S02]: Base table or view not found"))
+        #expect(errors[0].message == "SQLSTATE[42S02]: Base table or view not found")
         #expect(errors[0].trace == ["#0 /w/shop/app/Http/Controllers/HomeController.php(12): query()", "#1 {main}"])
         #expect(errors[0].time == "2026-11-10 10:01:00")
         #expect(errors[1].level == "CRITICAL")

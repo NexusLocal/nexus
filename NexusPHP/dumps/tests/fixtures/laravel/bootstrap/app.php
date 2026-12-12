@@ -7,10 +7,18 @@ use Illuminate\Database\Connection;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Foundation\Application;
 use Illuminate\Log\LogManager;
+use Illuminate\Routing\Route;
+use Illuminate\Routing\Router;
 
 $app = new Application(dirname(__DIR__));
 $events = new Dispatcher();
+$router = new Router();
 
+if (isset($_GET['route'])) {
+    $router->current = new Route($_GET['route'] === '' ? null : $_GET['route'], 'orders/{order}');
+}
+
+$app->instance('router', $router);
 $app->instance('events', $events);
 $app->instance('log', new LogManager($events));
 $app->instance('db', ['mysql' => new Connection('mysql', $events), 'legacy' => new Connection('legacy', $events)]);
