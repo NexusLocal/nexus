@@ -78,7 +78,7 @@ let package = Package(
         .testTarget(name: "NexusDNSTests", dependencies: ["NexusDNS", "NexusTestSupport"]),
         .testTarget(name: "NexusMailTests", dependencies: ["NexusMail", "NexusTestSupport"]),
         .testTarget(name: "NexusDumpsTests", dependencies: ["NexusDumps", "NexusCore", "NexusTestSupport"]),
-        .testTarget(name: "NexusMongoDBTests", dependencies: ["NexusMongoDB", "NexusCore"]),
+        .testTarget(name: "NexusMongoDBTests", dependencies: ["NexusMongoDB", "NexusCore", "NexusTestSupport"]),
         .testTarget(name: "NexusConfigTests", dependencies: ["NexusConfig", "NexusTestSupport"]),
         .testTarget(name: "NexusLaravelTests", dependencies: ["NexusLaravel", "NexusCore"]),
         .testTarget(name: "NexusWorkspacesTests", dependencies: ["NexusWorkspaces", "NexusCore", "NexusSupervisor"]),

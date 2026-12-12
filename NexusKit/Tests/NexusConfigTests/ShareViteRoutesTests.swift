@@ -237,7 +237,7 @@ struct ShareViteRoutesTests {
         while true {
             let port = Int.random(in: 50_001...60_000)
 
-            if canBind(port, family: AF_INET), canBind(port, family: AF_INET6) {
+            if TestPorts.claim(port), canBind(port, family: AF_INET), canBind(port, family: AF_INET6) {
                 return port
             }
         }

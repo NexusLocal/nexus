@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import NexusCore
+import NexusTestSupport
 import Testing
 @testable import NexusMongoDB
 
@@ -116,11 +117,10 @@ struct MongoDBServerTests {
     }
 
     @Test func aPortWithoutAServerGivesAnError() async throws {
-        let fake = try FakeServer(answers: [])
-        fake.stop()
+        let port = TestPorts.free()
 
-        await #expect(throws: MongoDBError.connection("No server listens on port \(fake.port).")) {
-            try await MongoDBConnection.connect(port: fake.port, timeout: 1)
+        await #expect(throws: MongoDBError.connection("No server listens on port \(port).")) {
+            try await MongoDBConnection.connect(port: port, timeout: 1)
         }
     }
 }

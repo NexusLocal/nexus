@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import NexusTestSupport
 import Testing
 @testable import NexusSupervisor
 
@@ -194,6 +195,11 @@ struct PortInspectorTests {
     private func listenOnIPv6Loopback() -> (descriptor: Int32, port: Int)? {
         for _ in 0..<50 {
             let port = Int.random(in: 50_001...60_000)
+
+            guard TestPorts.claim(port) else {
+                continue
+            }
+
             let descriptor = socket(AF_INET6, SOCK_STREAM, 0)
             var address = sockaddr_in6()
             address.sin6_family = sa_family_t(AF_INET6)
