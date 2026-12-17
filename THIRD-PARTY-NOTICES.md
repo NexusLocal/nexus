@@ -13,7 +13,7 @@ and Redis. These programs are not part of the app. So this file does not name th
 | [Sparkle](#sparkle) | 2.10.1 | MIT | The updates of the app |
 | [Swift Argument Parser](#swift-argument-parser) | 1.8.2 | Apache 2.0 | The arguments of the nexus command |
 | [SwiftASN1](#swiftasn1) | 1.7.6 | Apache 2.0 | The certificates of nexusd |
-| [Swift Certificates](#swift-certificates) | 1.22.0 | Apache 2.0 | The certificates of nexusd |
+| [Swift Certificates](#swift-certificates) | 1.23.0 | Apache 2.0 | The certificates of nexusd |
 | [Swift Crypto](#swift-crypto) | 5.2.0 | Apache 2.0 | The certificates of nexusd |
 | [Symfony VarDumper](#symfony-vardumper) | 7.4.22 | MIT | The dumps of your PHP sites |
 
@@ -345,7 +345,7 @@ This product contains derivations of various scripts from Swift OpenAPI Generato
 
 ## Swift Certificates
 
-Version 1.22.0, https://github.com/apple/swift-certificates
+Version 1.23.0, https://github.com/apple/swift-certificates
 
 nexusd makes the root certificate and the certificates of the sites with it. License: Apache
 License 2.0. The text of the license is in the section [Apache License 2.0](#apache-license-20). Its
