@@ -19,9 +19,15 @@ struct CommandRunnerTests {
         #expect(output.standardError == "warning\n")
     }
 
-    @Test func aFailedCommandGivesItsErrorOutput() async {
-        await #expect(throws: CommandError.failed(program: "sh", status: 3, output: "no access")) {
-            try await CommandRunner.run(shell("echo ignored; echo 'no access' >&2; exit 3"))
+    @Test func aFailedCommandGivesItsErrorOutputAndThenItsOutput() async {
+        await #expect(throws: CommandError.failed(program: "sh", status: 3, output: "no access\n\nthe cause")) {
+            try await CommandRunner.run(shell("echo 'the cause'; echo 'no access' >&2; exit 3"))
+        }
+    }
+
+    @Test func aFailedCommandWithOnlyOneOutputGivesThatOutput() async {
+        await #expect(throws: CommandError.failed(program: "sh", status: 3, output: "the cause")) {
+            try await CommandRunner.run(shell("echo 'the cause'; exit 3"))
         }
     }
 

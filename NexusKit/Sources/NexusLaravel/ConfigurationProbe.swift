@@ -184,7 +184,7 @@ public struct ConfigurationProbe: Sendable {
 
     private func result(of output: CommandOutput) throws -> ProbePass {
         guard let separator = output.standardOutput.range(of: ProbeScript.separator, options: .backwards) else {
-            let reason = output.standardError.isEmpty ? output.standardOutput : output.standardError
+            let reason = output.both
             throw ProbeError.notLoaded(reason.isEmpty ? "PHP stopped before it gave a result." : String(reason.suffix(2000)))
         }
 

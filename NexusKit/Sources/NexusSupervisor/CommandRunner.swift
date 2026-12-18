@@ -30,6 +30,12 @@ public struct CommandOutput: Sendable, Equatable {
     public var trimmed: String {
         standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    // A failure can tell its cause in either output. Composer writes its progress to the error
+    // output, and a script that it runs, such as php artisan, writes its error to the output.
+    public var both: String {
+        [standardError, standardOutput].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
 }
 
 public enum CommandError: Error, Equatable, CustomStringConvertible {
@@ -78,8 +84,7 @@ public enum CommandRunner {
         let result = CommandOutput(standardOutput: output.text(), standardError: errors.text())
 
         guard !end.failed else {
-            let reason = result.standardError.isEmpty ? result.standardOutput : result.standardError
-            throw failure(command.name, status: end.status, output: reason)
+            throw failure(command.name, status: end.status, output: result.both)
         }
 
         return result

@@ -37,6 +37,32 @@ struct ErrorDetailsTests {
         #expect(ErrorDetails.summary(of: output) == "The command \"'npm' 'run' 'build'\" failed.")
     }
 
+    @Test func composerGivesTheErrorOfItsScriptAndNotItsProgress() {
+        let progress = """
+            Installing dependencies from lock file (including require-dev)
+            Verifying lock file contents can be installed on current platform.
+            Generating optimized autoload files
+            > @php artisan package:discover
+            Script @php artisan package:discover handling the post-autoload-dump event returned with error code 1
+            """
+        let artisan = "\nIn SendingAddressesController.php line 22:\n\n  Interface \"OpenAPI\\Server\\Api\\SendingAddressesApiInterface\" not found  \n\n"
+
+        #expect(ErrorDetails.summary(of: "\(progress)\n\(artisan)") == "Interface \"OpenAPI\\Server\\Api\\SendingAddressesApiInterface\" not found.")
+        #expect(ErrorDetails.summary(of: "\(progress)\nA cause in no known form") == "Script @php artisan package:discover handling the post-autoload-dump event returned with error code 1.")
+    }
+
+    @Test func composerGivesALockFileThatDoesNotFitThisPHP() {
+        let output = """
+            Installing dependencies from lock file (including require-dev)
+            Verifying lock file contents can be installed on current platform.
+            Your lock file does not contain a compatible set of packages. Please run composer update.
+
+              Problem 1
+            """
+
+        #expect(ErrorDetails.summary(of: output) == "Your lock file does not contain a compatible set of packages. Please run composer update.")
+    }
+
     @Test func aToolOfNodeJSGivesItsErrorLineAndNotItsFrame() {
         #expect(ErrorDetails.summary(of: "│\n■  Target directory \"shop\" is not empty\n└  Operation cancelled") == "■  Target directory \"shop\" is not empty.")
     }

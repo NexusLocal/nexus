@@ -130,6 +130,15 @@ struct ConfigurationProbeTests {
         }
     }
 
+    @Test func aPHPThatStopsWithBothOutputsGivesBoth() async throws {
+        let application = try application(php: "echo 'PHP Deprecated: an old call' >&2\nprintf 'Site is down'")
+        defer { try? FileManager.default.removeItem(at: application.root) }
+
+        await #expect(throws: ProbeError.notLoaded("PHP Deprecated: an old call\n\nSite is down")) {
+            try await ConfigurationProbe(php: application.php, environment: [:]).run(root: application.root)
+        }
+    }
+
     @Test func aPHPThatExitsWithAnErrorStatusGivesItsErrorOutput() async throws {
         let application = try application(php: "echo 'The environment file is invalid!' >&2\nexit 1")
         defer { try? FileManager.default.removeItem(at: application.root) }

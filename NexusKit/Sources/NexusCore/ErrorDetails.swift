@@ -113,6 +113,8 @@ public enum ErrorDetails {
     // - the line after "In Connection.php line 825:" of a Symfony or Laravel console;
     // - "Error:" of WP-CLI, "ERROR" of the clients of MySQL and MariaDB, and the errors of git,
     //   Composer and npm;
+    // - the line of Composer that names the script that failed, because the lines before it are
+    //   its progress;
     // - else the first line that is no trace, no warning and no notice.
     public static func summary(of output: String) -> String {
         let lines = output
@@ -140,11 +142,15 @@ public enum ErrorDetails {
             return sentence(error)
         }
 
+        if let script = lines.first(where: { $0.wholeMatch(of: composerScript) != nil }) {
+            return sentence(script)
+        }
+
         return lines.first { line in !line.hasPrefix("#") && !line.hasPrefix("Stack trace") && !noiseStarts.contains { line.hasPrefix($0) } }.map(sentence) ?? ""
     }
 
     private static let phpErrors = ["Fatal error:", "Parse error:"]
-    private static let errorStarts = ["ERROR ", "error: ", "fatal: ", "npm error ", "npm ERR! ", "Your requirements could not be resolved"]
+    private static let errorStarts = ["ERROR ", "error: ", "fatal: ", "npm error ", "npm ERR! ", "Your requirements could not be resolved", "Your lock file does not contain a compatible set of packages"]
     private static let noiseStarts = ["...", "PHP Warning:", "Warning:", "PHP Deprecated:", "Deprecated:", "PHP Notice:", "Notice:", "mysql: [Warning]"]
 
     // "PHP Fatal error:  Uncaught Name\Of\Exception: The message. in /path/Config.php:106"
@@ -191,6 +197,7 @@ public enum ErrorDetails {
 
     nonisolated(unsafe) private static let referencePattern = /\s*\(details ([0-9A-F]{6})\)/
     nonisolated(unsafe) private static let consolePlace = /In .+ line \d+:/
+    nonisolated(unsafe) private static let composerScript = /Script .+ returned with error code \d+/
     // Laravel shows an uncaught exception with the class on one line and the message on the next.
     nonisolated(unsafe) private static let collisionException = /(?:[A-Za-z0-9_]+\\)+[A-Za-z0-9_]+(?:Exception|Error)/
 }
