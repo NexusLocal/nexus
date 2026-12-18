@@ -198,6 +198,13 @@ extension NexusEngine {
             await removeFilesOfGoneHosts()
             _ = startDatabaseRemovals()
 
+            // A removal gave Redis indexes back. The first check of a newer nexusd can have more
+            // indexes than the version before it.
+            if !removed.isEmpty || !checkedWorkspacesWithoutRedisIndex {
+                checkedWorkspacesWithoutRedisIndex = true
+                await setUpWorkspacesWithoutRedisIndexAgain()
+            }
+
             // A workspace can wait for its setup without a change here: a record of part 8b, or a
             // setup that a stop of nexusd ended.
             startWorkspaceSetups()

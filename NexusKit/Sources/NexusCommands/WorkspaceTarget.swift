@@ -24,9 +24,13 @@ struct WorkspaceDetails: Encodable {
     let runState: String
     let stopWhenIdle: Bool
     let lastActivity: Date?
+    // The Redis indexes that the workspaces of all sites hold, and the number that Nexus has for
+    // them (issue #23). A workspace without a free index is not isolated.
+    let redisIndexesInUse: Int
+    let redisIndexCount = WorkspaceRedisIndexes.count
 
     private enum CodingKeys: String, CodingKey {
-        case name, site, state, problem, url, hosts, worktree, folder, branch, databases, redisIndexes, ports, warnings, runState, stopWhenIdle, lastActivity
+        case name, site, state, problem, url, hosts, worktree, folder, branch, databases, redisIndexes, ports, warnings, runState, stopWhenIdle, lastActivity, redisIndexesInUse, redisIndexCount
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -48,11 +52,15 @@ struct WorkspaceDetails: Encodable {
         try container.encode(runState, forKey: .runState)
         try container.encode(stopWhenIdle, forKey: .stopWhenIdle)
         try container.encode(lastActivity?.formatted(.iso8601), forKey: .lastActivity)
+        try container.encode(redisIndexesInUse, forKey: .redisIndexesInUse)
+        try container.encode(redisIndexCount, forKey: .redisIndexCount)
     }
 
-    init(_ target: WorkspaceTarget) {
+    // sites holds each site of Nexus. Two sites of one project name the same workspaces.
+    init(_ target: WorkspaceTarget, sites: [SiteInfo] = []) {
         let workspace = target.workspace
 
+        redisIndexesInUse = Set(sites.flatMap { $0.workspaces ?? [] }.flatMap { ($0.redisIndexes ?? [:]).values }).count
         name = workspace.name
         site = target.site.hosts.first ?? ""
         problem = workspace.isolationProblem ?? workspace.problem

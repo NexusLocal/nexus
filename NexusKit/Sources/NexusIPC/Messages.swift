@@ -478,22 +478,23 @@ public struct WorkspaceInfo: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var hasDumpProblem: Bool {
-        guard let isolationProblem else {
-            return false
-        }
-
-        return isolationProblem.hasPrefix(WorkspaceDumpText.failed) || isolationProblem.hasPrefix(WorkspaceDumpText.gone)
+        isolationProblem.map(Self.isDumpProblem) ?? false
     }
 
     public var isolationMessage: String? {
-        guard let isolationProblem else {
-            return nil
-        }
+        isolationProblem.map { Self.isolationMessage(name: name, problem: $0) }
+    }
 
-        let reason = isolationProblem.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func isDumpProblem(_ problem: String) -> Bool {
+        problem.hasPrefix(WorkspaceDumpText.failed) || problem.hasPrefix(WorkspaceDumpText.gone)
+    }
+
+    // nexusd makes the same text for a command that runs in the workspace (issue #23).
+    public static func isolationMessage(name: String, problem: String) -> String {
+        let reason = problem.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // A dump that did not load is no problem of the isolation. Its reason says what happened.
-        if hasDumpProblem {
+        if isDumpProblem(problem) {
             return "\(name): \(reason)"
         }
 
@@ -553,7 +554,8 @@ public struct ToolCommand: Codable, Sendable, Equatable {
     // nexusd.
     public var xdebugFolder: String?
     // The reason why a stopped workspace did not start for this command (owner, 2026-11-15). The
-    // nexus command prints it, and then the program runs.
+    // nexus command prints it on the error output, and then the program runs. It also holds the
+    // reason why the workspace is not isolated (issue #23). So an older nexus command prints that too.
     public var startProblem: String?
     // The arguments of a database client name a server that is not of Nexus. A link then runs the
     // next program on the PATH, and this command only when there is none (decision 24 of group 12).

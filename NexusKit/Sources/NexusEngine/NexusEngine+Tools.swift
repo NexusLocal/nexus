@@ -58,10 +58,28 @@ extension NexusEngine {
         }
 
         if activity {
-            command.startProblem = await toolActivity(in: place)
+            let startProblem = await toolActivity(in: place)
+            let problems = [startProblem, await isolationNotice(in: place)].compactMap(\.self)
+
+            command.startProblem = problems.isEmpty ? nil : problems.joined(separator: "\n")
         }
 
         return command
+    }
+
+    // A command in a workspace that is not isolated runs with the files that the worktree has, for
+    // example without a .env. An agent reads the output of its commands and not the Site screen. So
+    // the command names the reason (issue #23). The command still runs, because the user needs it
+    // to fix a cause such as a cached configuration.
+    func isolationNotice(in place: ToolPlace) async -> String? {
+        guard let found = place.workspace,
+              found.workspace.worktree != runningSetupWorktree,
+              let current = await record(found.workspace.name, key: found.key),
+              let reason = current.state.reason else {
+            return nil
+        }
+
+        return WorkspaceInfo.isolationMessage(name: current.name, problem: reason)
     }
 
     func toolCommand(_ tool: ProjectTool, folder path: String, argumentFolder: String? = nil, inSetup: Bool = false, debug: Bool = false) async throws -> ToolCommand {

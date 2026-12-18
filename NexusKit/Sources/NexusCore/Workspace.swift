@@ -490,6 +490,37 @@ public struct WorkspaceRedisIndex: Sendable, Hashable {
     }
 }
 
+// The Redis indexes of the workspaces (D47). The main sites use the indexes below first. One
+// database of Redis 8 costs about 12 KB of memory. So 1024 databases cost about 9 MB more than 256
+// (issue #23). Do not make databaseCount lower. Redis does not start with a data file that holds
+// a higher index.
+public enum WorkspaceRedisIndexes {
+    public static let databaseCount = 1024
+    public static let first = 16
+
+    public static var count: Int {
+        databaseCount - first
+    }
+
+    // The state of a workspace keeps this sentence. A later setup finds the workspace with it.
+    public static let noneFree = "Redis has no free index for this workspace."
+
+    private static let advice = "Remove workspaces that you do not use. nexus workspace list --old shows the old workspaces."
+
+    public static func useText(used: Int) -> String {
+        "\(used) of \(count) Redis indexes in use"
+    }
+
+    public static func noneFreeText(used: Int) -> String {
+        "\(noneFree) \(used) of the \(count) indexes for workspaces are in use. \(advice)"
+    }
+
+    // The refusal of a new worktree. git makes nothing then.
+    public static func tooFewText(host: String, needed: Int, free: Int) -> String {
+        "A workspace of \(host) needs \(Count.text(needed, "Redis index", plural: "Redis indexes")), and \(free) of the \(count) indexes for workspaces \(free == 1 ? "is" : "are") free. So Nexus makes no worktree. \(advice)"
+    }
+}
+
 // One git worktree of a site (D40). worktree is the root of the worktree. folder is the project
 // folder of the site in that worktree. For a site in a subfolder of the repository, these differ.
 // redisIndexes has the index of each env key (D47), and redisInstances the instances that hold

@@ -330,6 +330,8 @@ public actor NexusEngine {
     var shareBuildTimeLimit: Duration = .seconds(600)
     // The Redis indexes that nexusd empties now.
     var emptyingRedisIndexes: Set<WorkspaceRedisIndex> = []
+    // The first check of the worktrees looked for workspaces that got no Redis index (issue #23).
+    var checkedWorkspacesWithoutRedisIndex = false
     // The downloads and database copies that run now, and the last task list of the watchers.
     private(set) var runningTasks: [String: RunningTask] = [:]
     // What a new site that failed left behind, by the id of its task (3i). "Move to trash" removes

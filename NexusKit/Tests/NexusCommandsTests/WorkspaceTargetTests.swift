@@ -200,6 +200,18 @@ struct WorkspaceTargetTests {
         #expect(WorkspaceDetails.activityText(nil, now: now) == "no activity")
     }
 
+    @Test func theJSONCountsEachRedisIndexOfAllSitesOneTime() throws {
+        let fix = WorkspaceInfo(name: "fix", worktree: "/w/fix", folder: "/w/fix", state: .ready, redisIndexes: ["REDIS_DB": 16, "REDIS_CACHE_DB": 17])
+        let draft = WorkspaceInfo(name: "draft", worktree: "/w/draft", folder: "/w/draft", state: .ready, redisIndexes: ["REDIS_DB": 18])
+        let shop = site("shop.test", folder: "/w/shop", workspaces: [fix])
+        let sites = [shop, site("admin.shop.test", folder: "/w/shop/admin", workspaces: [fix]), site("blog.test", folder: "/w/blog", workspaces: [draft])]
+        let details = try #require(try JSONSerialization.jsonObject(with: Data(WorkspaceDetails(WorkspaceTarget(site: shop, workspace: fix), sites: sites).json.utf8)) as? [String: Any])
+
+        #expect(details["redisIndexesInUse"] as? Int == 3)
+        #expect(details["redisIndexCount"] as? Int == 1008)
+        #expect(WorkspaceRedisIndexes.useText(used: 3) == "3 of 1008 Redis indexes in use")
+    }
+
     @Test func theJSONGivesTheURLTheDatabasesAndThePorts() throws {
         let info = WorkspaceInfo(
             name: "fix",

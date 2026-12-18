@@ -1768,6 +1768,59 @@ extension NexusEngineTests {
         #expect(await engine.handle(.createWorktree(folder: shop.path(percentEncoded: false), branch: "bad..name")) == .failure(message: "bad..name is not a valid name for a git branch."))
     }
 
+    @Test func aBranchGetsNoWorktreeWhenRedisHasTooFewFreeIndexes() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let engine = try await worktreeEngine(root: root, shop: shop, automatic: false)
+        let known = Workspace(name: "known", worktree: "/nexus-missing/known", folder: "/nexus-missing/known", state: .ready, redisIndexes: ["REDIS_DB": 16, "REDIS_CACHE_DB": 17])
+        let indexes = Dictionary(uniqueKeysWithValues: (18..<(WorkspaceRedisIndexes.databaseCount - 1)).map { ("KEY_\($0)", $0) })
+        let other = Workspace(name: "other", worktree: "/nexus-missing/other", folder: "/nexus-missing/other", state: .ready, redisIndexes: indexes)
+
+        try await engine.stateStore.update { state in
+            state.worktrees[RealPath.of(shop)] = SiteWorktrees(workspaces: [known])
+            state.worktrees["/nexus-missing"] = SiteWorktrees(workspaces: [other])
+        }
+
+        let answer = await engine.handle(.createWorktree(folder: shop.path(percentEncoded: false), branch: "feature/login"))
+
+        #expect(answer == .failure(message: "A workspace of shop.test needs 2 Redis indexes, and 1 of the 1008 indexes for workspaces is free. So Nexus makes no worktree. Remove workspaces that you do not use. nexus workspace list --old shows the old workspaces."))
+        #expect(!FileManager.default.fileExists(atPath: shop.appending(path: ".claude/worktrees/feature-login").path(percentEncoded: false)))
+    }
+
+    @Test func aWorkspaceWithoutARedisIndexIsFoundByTheFirstSentenceOfItsReason() {
+        let folder = { (name: String) in "/w/\(name)" }
+        let waiting = Workspace(name: "waiting", worktree: folder("waiting"), folder: folder("waiting"), state: .notIsolated("Redis has no free index for this workspace. Remove a workspace, and then retry."))
+        let cached = Workspace(name: "cached", worktree: folder("cached"), folder: folder("cached"), state: .notIsolated("The worktree has bootstrap/cache/config.php."))
+        let ready = Workspace(name: "ready", worktree: folder("ready"), folder: folder("ready"), state: .ready, redisIndexes: ["A": 16, "B": 17, "C": 18])
+        var state = EngineState()
+        state.worktrees["/w/shop"] = SiteWorktrees(workspaces: [waiting, cached, ready])
+
+        #expect(NexusEngine.workspacesWithoutRedisIndex(in: state).map(\.name) == ["waiting"])
+        #expect(NexusEngine.neededRedisIndexes(key: "/w/shop", in: state) == 3)
+        #expect(NexusEngine.neededRedisIndexes(key: "/w/blog", in: state) == nil)
+        #expect(NexusEngine.workspaceIndexes(in: [0, 15, 16, 1023, 1024]) == [16, 1023])
+    }
+
+    @Test func aCommandInAWorkspaceThatIsNotIsolatedNamesTheReason() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let engine = try await worktreeEngine(root: root, shop: shop, runtimes: [(name: "php", line: "8.4")])
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+        let reason = WorkspaceRedisIndexes.noneFreeText(used: 1008)
+
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await settle(engine)
+
+        #expect(try await toolCommand(engine, .php, in: worktree).startProblem == nil)
+
+        try await engine.stateStore.update { $0.worktrees[RealPath.of(shop)]?.workspaces[0].state = .notIsolated(reason) }
+
+        #expect(try await toolCommand(engine, .php, in: worktree).startProblem == "fix is not isolated: \(reason) Nexus starts no background process for it.")
+        #expect(try await toolCommand(engine, .php, in: shop).startProblem == nil)
+    }
+
     @Test func removalCommandsRunBeforeTheRemovalAndAFailureIsAWarning() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -4269,9 +4322,45 @@ extension NexusEngineTests {
 
             let workspace = try await record(engine, of: shop)
 
-            #expect(workspace.state == .notIsolated("Redis has no free index for this workspace. Remove a workspace, and then retry."))
+            #expect(workspace.state == .notIsolated("Redis has no free index for this workspace. 1008 of the 1008 indexes for workspaces are in use. Remove workspaces that you do not use. nexus workspace list --old shows the old workspaces."))
             #expect(workspace.redisIndexes.isEmpty)
             #expect(!FileManager.default.fileExists(atPath: worktree.appending(path: ".env").path(percentEncoded: false)))
+
+            // Another workspace goes away. Its indexes are free again.
+            try await engine.stateStore.update { $0.worktrees["/nexus-missing"] = nil }
+            await engine.setUpWorkspacesWithoutRedisIndexAgain()
+            await engine.startWorkspaceSetups()
+            try await settle(engine)
+
+            let again = try await record(engine, of: shop)
+
+            #expect(again.state == .ready)
+            #expect(again.redisIndexes == ["REDIS_CACHE_DB": 16, "REDIS_DB": 17])
+            #expect(FileManager.default.fileExists(atPath: worktree.appending(path: ".env").path(percentEncoded: false)))
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
+    func aRealWorkspaceWithoutARedisIndexGetsANewSetupAtTheStartOfNexusd() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, worktree) = try await redisApplication(in: root, port: freePort())
+        let path = RealPath.of(root) + "/fix"
+        let reason = "Redis has no free index for this workspace. Remove a workspace, and then retry."
+
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await engine.stateStore.update { state in
+            state.worktrees[RealPath.of(shop)] = SiteWorktrees(listed: [RealPath.of(shop), path], workspaces: [Workspace(name: "fix", worktree: path, folder: path, branch: "fix", state: .notIsolated(reason), configurationDigest: "after-the-setup-of-1.4.2")])
+        }
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+
+            let workspace = try await record(engine, of: shop)
+
+            #expect(workspace.state == .ready)
+            #expect(workspace.redisIndexes == ["REDIS_CACHE_DB": 16, "REDIS_DB": 17])
+            #expect(FileManager.default.fileExists(atPath: worktree.appending(path: ".env").path(percentEncoded: false)))
         }
     }
 
@@ -4418,7 +4507,7 @@ extension NexusEngineTests {
             let log = try String(contentsOf: await engine.paths.log("redis-8.2"), encoding: .utf8)
 
             #expect(try await redis(engine, index: 0, "GET", "price") == "main")
-            #expect(log.contains("Nexus could not empty the Redis indexes [256]."))
+            #expect(log.contains("Nexus could not empty the Redis indexes [1024]."))
         }
     }
 

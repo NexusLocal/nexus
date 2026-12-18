@@ -630,7 +630,8 @@ struct WorkspaceCommand: AsyncParsableCommand {
         @Flag(help: "Prints JSON for a script.") var json = false
 
         func run() async throws {
-            let details = WorkspaceDetails(try await WorkspaceCommand.target(name: name, site: site))
+            let sites = try await WorkspaceCommand.sites()
+            let details = WorkspaceDetails(try WorkspaceTarget.find(name: name, site: site, folder: WorkspaceCommand.currentFolder, in: sites), sites: sites)
 
             if json {
                 print(try details.json)
@@ -648,6 +649,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
             details.problem.map { print("Problem    \(withLogHint($0))") }
             details.databases.forEach { print("Database   \($0.name) on \($0.instance), port \($0.port.map(String.init) ?? "unknown")") }
             details.redisIndexes.sorted { $0.key < $1.key }.forEach { print("Redis      \($0.key)=\($0.value)") }
+            print("Indexes    \(WorkspaceRedisIndexes.useText(used: details.redisIndexesInUse))")
             details.ports.sorted { $0.key < $1.key }.forEach { print("Port       \($0.key)=\($0.value)") }
             details.warnings.forEach { print("Warning    \($0)") }
         }

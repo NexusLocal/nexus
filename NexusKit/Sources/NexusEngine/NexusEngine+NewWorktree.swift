@@ -25,6 +25,7 @@ extension NexusEngine {
         }
 
         try checkDatabaseChoice(databases, of: site, state: state)
+        try await checkFreeRedisIndexes(for: site, state: state)
 
         guard let git = await GitTool.executable() else {
             throw RuntimeError.unsupported(GitTool.missing)

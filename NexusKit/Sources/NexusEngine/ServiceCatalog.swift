@@ -16,9 +16,8 @@ public struct PortRequirement: Sendable, Equatable {
 // its own port and data folder (D34).
 public struct ServiceCatalog: Sendable {
     public static let redisStandardPort = 6379
-    // A workspace uses the indexes from 16 up, below this number (D47). Do not make it lower. Redis
-    // does not start with a data file that holds a higher index.
-    public static let redisDatabaseCount = 256
+    // A workspace uses the indexes from 16 up, below this number (D47).
+    public static let redisDatabaseCount = WorkspaceRedisIndexes.databaseCount
     public static let nginxID = ServiceID.nginx
     public static let apacheID = ServiceID.apache
     public static let httpPortKey = "http"

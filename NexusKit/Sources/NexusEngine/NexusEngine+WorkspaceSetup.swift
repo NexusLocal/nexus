@@ -43,7 +43,6 @@ enum SetupPriority: CaseIterable {
 // cannot isolate keeps its domain, and it shows the reason (D48). A site that is no Laravel
 // application gets no .env (D54).
 extension NexusEngine {
-    private static let firstRedisIndex = 16
     static let firstWorkspacePort = NexusVariant.current.firstWorkspacePort
     static let firstSharePort = NexusVariant.current.firstSharePort
     static let databasePortName = "database"
@@ -1182,10 +1181,10 @@ extension NexusEngine {
 
         taken.formUnion(emptyingRedisIndexes.map(\.index))
 
-        let indexes = Self.numbers(for: plan.redisKeys, keeping: kept, from: Self.firstRedisIndex) { !taken.contains($0) }
+        let indexes = Self.numbers(for: plan.redisKeys, keeping: kept, from: WorkspaceRedisIndexes.first) { !taken.contains($0) }
 
-        guard indexes.values.allSatisfy({ $0 < ServiceCatalog.redisDatabaseCount }) else {
-            throw RuntimeError.unsupported("Redis has no free index for this workspace. Remove a workspace, and then retry.")
+        guard indexes.values.allSatisfy({ $0 < WorkspaceRedisIndexes.databaseCount }) else {
+            throw RuntimeError.unsupported(WorkspaceRedisIndexes.noneFreeText(used: Self.workspaceIndexes(in: taken).count))
         }
 
         return (indexes, instances.map(\.id).sorted())

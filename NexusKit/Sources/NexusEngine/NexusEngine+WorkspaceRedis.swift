@@ -116,6 +116,83 @@ extension NexusEngine {
         }
     }
 
+    static func workspaceIndexes(in indexes: Set<Int>) -> Set<Int> {
+        indexes.filter { (WorkspaceRedisIndexes.first..<WorkspaceRedisIndexes.databaseCount).contains($0) }
+    }
+
+    // The indexes that are not free, without a question to Redis: the indexes of each record and
+    // of each main site, and the indexes that nexusd empties now. An index with keys that no record
+    // names is rare. So this count is enough before a setup.
+    func heldRedisIndexes(in state: EngineState) async -> Set<Int> {
+        let records = Set(state.worktrees.values.flatMap(\.workspaces).flatMap(\.redisIndexes.values))
+
+        return Self.workspaceIndexes(in: records.union(await redisIndexesOfMainSites()).union(emptyingRedisIndexes.map(\.index)))
+    }
+
+    // The number of indexes that a workspace of this project needs. The workspaces of the project
+    // show it. Without them only a probe of the configuration knows it, and a probe takes too long
+    // for a check before a setup. nil then.
+    static func neededRedisIndexes(key: String, in state: EngineState) -> Int? {
+        (state.worktrees[key]?.workspaces ?? []).map(\.redisIndexes.count).filter { $0 > 0 }.max()
+    }
+
+    // A workspace without a free index is not isolated, and it has no .env. An agent in it does not
+    // see the cause (issue #23). So Nexus refuses a new worktree before git makes it.
+    func checkFreeRedisIndexes(for site: Site, state: EngineState) async throws {
+        guard let needed = Self.neededRedisIndexes(key: ProjectFolder.workspaceKey(of: site), in: state) else {
+            return
+        }
+
+        let free = WorkspaceRedisIndexes.count - (await heldRedisIndexes(in: state)).count
+
+        guard free >= needed else {
+            throw RuntimeError.unsupported(WorkspaceRedisIndexes.tooFewText(host: site.host, needed: needed, free: max(free, 0)))
+        }
+    }
+
+    static func workspacesWithoutRedisIndex(in state: EngineState) -> [(key: String, name: String)] {
+        state.worktrees.sorted { $0.key < $1.key }.flatMap { key, record in
+            record.workspaces.filter { $0.state.reason?.contains(WorkspaceRedisIndexes.noneFree) == true }.map { (key, $0.name) }
+        }
+    }
+
+    // A workspace without a free index gets a new setup when enough indexes are free again. That
+    // is after a removal, and at the start of nexusd, because a newer version of Nexus can have
+    // more indexes (issue #23). The first setup stopped before its installs. So this setup runs as
+    // a first setup, like a retry.
+    func setUpWorkspacesWithoutRedisIndexAgain() async {
+        let state = await stateStore.current()
+        let waiting = Self.workspacesWithoutRedisIndex(in: state)
+
+        guard !waiting.isEmpty else {
+            return
+        }
+
+        let free = WorkspaceRedisIndexes.count - (await heldRedisIndexes(in: state)).count
+        let chosen = waiting.filter { free >= Self.neededRedisIndexes(key: $0.key, in: state) ?? 1 }
+
+        guard !chosen.isEmpty else {
+            return
+        }
+
+        try? await stateStore.update { state in
+            for (key, name) in chosen {
+                guard let index = state.worktrees[key]?.workspaces.firstIndex(where: { $0.name == name && $0.state.reason?.contains(WorkspaceRedisIndexes.noneFree) == true }) else {
+                    continue
+                }
+
+                state.worktrees[key]?.workspaces[index].state = .preparing
+                state.worktrees[key]?.workspaces[index].configurationDigest = nil
+            }
+        }
+
+        for (_, name) in chosen {
+            activity?.write("workspace", "Redis has free indexes again. Nexus sets up the workspace \(name) again.")
+        }
+
+        applySitesSoon()
+    }
+
     // A removal has no plan of the main site, and only a probe shows a fixed index in its
     // config/database.php. Without a probe, the indexes stay as they are. Without a site, no main
     // site of this project can use them.
