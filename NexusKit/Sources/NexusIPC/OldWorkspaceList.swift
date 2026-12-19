@@ -12,6 +12,9 @@ public struct OldWorkspaceList: Codable, Sendable, Equatable {
     public let dumpsBeforeRemoval: Bool?
     public let mainBranch: String?
     public let workspaces: [OldWorkspace]
+    // "Remove" of the merged workspaces (issue #23). nil from a nexusd that removes no workspace by
+    // itself.
+    public let removeMergedAfter: MergedWorkspaceRemoval?
 
     public init(host: String, days: Int, settings: WorkspaceSettings, mainBranch: String?, workspaces: [OldWorkspace]) {
         self.host = host
@@ -20,6 +23,12 @@ public struct OldWorkspaceList: Codable, Sendable, Equatable {
         self.dumpsBeforeRemoval = settings.dumpsBeforeRemoval
         self.mainBranch = mainBranch
         self.workspaces = workspaces
+        self.removeMergedAfter = settings.removeMergedAfter
+    }
+
+    // The sheet tells about the setting only while Nexus removes no merged workspace.
+    public var showsMergedLine: Bool {
+        removeMergedAfter == .never
     }
 
     public var keptDumpDays: Int? {

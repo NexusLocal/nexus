@@ -137,8 +137,14 @@ extension NexusEngineTests {
         try await git("fetch", "-q", "--prune", in: shop)
         let ahead = try await addWorktree("ahead", to: shop, in: root)
         try await git("push", "-q", "-u", "origin", "ahead", in: shop)
-        try await git("commit", "-q", "--allow-empty", "-m", "one", in: ahead)
-        try await git("commit", "-q", "--allow-empty", "-m", "two", in: ahead)
+        // A commit without a change is no work. A merge of it changes nothing, so its branch would
+        // count as merged (issue #23).
+        for name in ["one", "two"] {
+            try Data("\(name)\n".utf8).write(to: ahead.appending(path: "\(name).txt"))
+            try await git("add", "\(name).txt", in: ahead)
+            try await git("commit", "-q", "-m", name, in: ahead)
+        }
+
         try Data("new\n".utf8).write(to: ahead.appending(path: "notes.txt"))
         let locked = try await addWorktree("locked", to: shop, in: root)
         try await git("worktree", "lock", "--reason", "claude agent-a1b2", locked.path(percentEncoded: false), in: shop)

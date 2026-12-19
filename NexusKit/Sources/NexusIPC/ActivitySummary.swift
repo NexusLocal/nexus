@@ -18,6 +18,7 @@ extension NexusRequest {
         case .retryWorkspace(let host, let name, let newCommands): "retryWorkspace \(host) \(name)\(newCommands == true ? " new commands" : "")"
         case .removeWorkspace(let host, let name, _): "removeWorkspace \(host) \(name)"
         case .removeWorkspaces(let host, let names): "removeWorkspaces \(host) \(names.joined(separator: " "))"
+        case .removeMergedWorkspaces(let host): "removeMergedWorkspaces \(host ?? "of each site")"
         case .stopWorkspace(let host, let name): "stopWorkspace \(host) \(name)"
         case .startWorkspace(let host, let name, let keepAwake): "startWorkspace \(host) \(name)\(keepAwake == true ? " --keep" : "")"
         case .setKeepAwake(let host, let name, let keepAwake): "setKeepAwake \(host) \(name) \(keepAwake)"
@@ -74,7 +75,7 @@ extension NexusRequest {
         switch self {
         case .status, .available, .installed, .rootCertificate, .hosts, .sites, .siteDefaults, .extensions, .modules,
              .customSettings, .siteLines, .databases, .databaseSizes, .sourceDatabases, .workspaceEnv, .siteDatabases, .databaseConnections, .serverDatabases, .wordPressSite, .backgroundPreset,
-             .workspaceSettings, .oldWorkspaces, .dumps, .probe, .tool, .inspectBackup, .inspectDump, .serviceList, .tasks, .mailStatus, .siteMail, .useNexusInfo, .herdMovePlan, .dumpList,
+             .workspaceSettings, .oldWorkspaces, .mergedWorkspaces, .dumps, .probe, .tool, .inspectBackup, .inspectDump, .serviceList, .tasks, .mailStatus, .siteMail, .useNexusInfo, .herdMovePlan, .dumpList,
              .newDumps, .lastDumps, .dumpPlace, .dumpState, .requestDumps, .requestEntries, .shares, .sharePreview, .shareRequest, .checkOwnDomain:
             true
         case .fromAgent(_, let request):

@@ -1186,6 +1186,7 @@ final class AppModel {
         case .event(.sites(let list)):
             nexusdProblem = versionProblem
             notifyReadyWorkspaces(from: sitesSinceConnection ? siteList : nil, to: list)
+            notifyRemovedWorkspaces(from: sitesSinceConnection ? siteList : nil, to: list)
             sitesSinceConnection = true
             siteList = list
             show(list)

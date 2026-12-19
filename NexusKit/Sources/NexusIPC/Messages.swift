@@ -298,6 +298,10 @@ extension KeyedDecodingContainer {
         try? decode(type, forKey: key)
     }
 
+    func decodeIfPresent(_ type: MergedWorkspaceRemoval.Type, forKey key: Key) throws -> MergedWorkspaceRemoval? {
+        try? decode(type, forKey: key)
+    }
+
     func decodeIfPresent(_ type: ShareInfo.Type, forKey key: Key) throws -> ShareInfo? {
         try? decode(type, forKey: key)
     }
@@ -1479,6 +1483,15 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     case oldWorkspaces(host: String, days: Int? = nil)
     // The notifications about old workspaces that are due now. nexusd notes each one as sent.
     case oldWorkspaceNotices
+    // What the rule for merged workspaces says about each workspace of a site (owner, 2026-12-18,
+    // issue #23). Without a host it is each site. after is a choice of "Remove" in Settings >
+    // Workspaces. nil does not wait for a time without activity.
+    case mergedWorkspaces(host: String? = nil, after: MergedWorkspaceRemoval? = nil)
+    // Removes each workspace that the rule lets go, without a wait for a time without activity. The
+    // answer comes when the records are gone, before the dumps.
+    case removeMergedWorkspaces(host: String? = nil)
+    // The workspaces that nexusd removed by itself since the last question.
+    case mergedWorkspaceNotices
     case dumps
     case emptyTrash
     // file is a path, or a name in the Nexus trash.
@@ -2051,6 +2064,8 @@ public enum NexusResponse: Codable, Sendable, Equatable {
     case workspaceRemovals(WorkspaceRemovals)
     case oldWorkspaces(OldWorkspaceList)
     case oldWorkspaceNotices([OldWorkspacesNotice])
+    case mergedWorkspaces(MergedWorkspaceList)
+    case mergedWorkspaceNotices([MergedWorkspacesNotice])
     case dumps([DatabaseDump])
     case dumpInfo(DumpInfo)
     case backgroundPreset([String])

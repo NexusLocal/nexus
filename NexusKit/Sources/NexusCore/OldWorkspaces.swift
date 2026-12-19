@@ -13,7 +13,8 @@ public struct OldWorkspacesNoticeRecord: Codable, Sendable, Equatable {
 }
 
 // Old workspaces (owner, 2026-11-15). A workspace is old when it has no activity for the days of
-// "Old after". Nexus never removes it by itself (D50, D53).
+// "Old after". Nexus removes it by itself only when its branch is merged and "Remove" of the merged
+// workspaces has a time (MergedWorkspaces, issue #23).
 public enum OldWorkspaces {
     public static let dayChoices = [1, 3, 5, 7, 14, 30]
     public static let reminderChoices = [1, 3, 7]

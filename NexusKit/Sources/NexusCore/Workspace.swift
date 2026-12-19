@@ -80,6 +80,51 @@ public enum WorkspaceIdleTime: Int, Codable, Sendable, Hashable, CaseIterable {
     }
 }
 
+// The choices of "Remove" in the section "Merged workspaces" of Settings > Workspaces (owner,
+// 2026-12-18, issue #23). The value is the number of minutes without activity. atOnce does not
+// wait. never removes no workspace. The order of the cases is the order of the picker.
+public enum MergedWorkspaceRemoval: Int, Codable, Sendable, Hashable, CaseIterable {
+    case never = -1
+    case atOnce = 0
+    case oneHour = 60
+    case oneDay = 1440
+    case threeDays = 4320
+    case fiveDays = 7200
+    case sevenDays = 10080
+
+    // Each choice says what its time counts from (owner, 2026-12-18).
+    public var title: String {
+        switch self {
+        case .never: "Never"
+        case .atOnce: "At once after the merge"
+        default: "After \(timeText) without activity"
+        }
+    }
+
+    // "5 days". never and atOnce have no time.
+    public var timeText: String {
+        guard rawValue > 0 else {
+            return ""
+        }
+
+        return rawValue.isMultiple(of: 1440) ? Count.text(rawValue / 1440, "day") : Count.text(rawValue / 60, "hour")
+    }
+
+    // The time without activity before a removal. nil for never.
+    public var wait: TimeInterval? {
+        self == .never ? nil : TimeInterval(rawValue * 60)
+    }
+
+    // The value of nexus workspace settings --remove-merged.
+    public var argument: String {
+        switch self {
+        case .never: "never"
+        case .atOnce: "at-once"
+        default: rawValue.isMultiple(of: 1440) ? "\(rawValue / 1440)d" : "\(rawValue / 60)h"
+        }
+    }
+}
+
 // A key that a site adds to the .env of each workspace (D45). The value can use {workspace}, {host},
 // {database} and {port:<name>}.
 public struct WorkspaceEnvKey: Codable, Sendable, Hashable {
@@ -188,6 +233,8 @@ public struct WorkspaceSettings: Codable, Sendable, Equatable {
     public var notifyOldEvery: Int
     // "Stop after" of the idle workspaces (owner, 2026-11-15).
     public var stopIdleAfter: WorkspaceIdleTime
+    // "Remove" of the merged workspaces (owner, 2026-12-18, issue #23).
+    public var removeMergedAfter: MergedWorkspaceRemoval
 
     public init(
         dumpDays: Int = 7,
@@ -199,7 +246,8 @@ public struct WorkspaceSettings: Codable, Sendable, Equatable {
         worktreeFolder: String? = nil,
         oldAfterDays: Int = 5,
         notifyOldEvery: Int = 1,
-        stopIdleAfter: WorkspaceIdleTime = .oneHour
+        stopIdleAfter: WorkspaceIdleTime = .oneHour,
+        removeMergedAfter: MergedWorkspaceRemoval = .never
     ) {
         self.dumpDays = dumpDays
         self.dumpsBeforeRemoval = dumpsBeforeRemoval
@@ -211,15 +259,17 @@ public struct WorkspaceSettings: Codable, Sendable, Equatable {
         self.oldAfterDays = oldAfterDays
         self.notifyOldEvery = notifyOldEvery
         self.stopIdleAfter = stopIdleAfter
+        self.removeMergedAfter = removeMergedAfter
     }
 
     private enum CodingKeys: String, CodingKey {
-        case dumpDays, dumpsBeforeRemoval, runsComposerInstall, runsNpmInstall, newWorkspaceDatabases, worktreePlace, worktreeFolder, oldAfterDays, notifyOldEvery, stopIdleAfter
+        case dumpDays, dumpsBeforeRemoval, runsComposerInstall, runsNpmInstall, newWorkspaceDatabases, worktreePlace, worktreeFolder, oldAfterDays, notifyOldEvery, stopIdleAfter, removeMergedAfter
     }
 
     // The settings of an older nexusd have no choice of the databases. Their workspaces got a copy.
     // Settings from before item 3b of group 3 have no limit for old workspaces. Settings from before
-    // the idle stop have no "Stop after". A value of a later version that this version does not know
+    // the idle stop have no "Stop after". Settings from before issue #23 have no "Remove" for merged
+    // workspaces, so Nexus removes none. A value of a later version that this version does not know
     // also gives the default.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -235,6 +285,7 @@ public struct WorkspaceSettings: Codable, Sendable, Equatable {
         oldAfterDays = try container.decodeIfPresent(Int.self, forKey: .oldAfterDays) ?? defaults.oldAfterDays
         notifyOldEvery = try container.decodeIfPresent(Int.self, forKey: .notifyOldEvery) ?? defaults.notifyOldEvery
         stopIdleAfter = (try? container.decodeIfPresent(WorkspaceIdleTime.self, forKey: .stopIdleAfter)) ?? defaults.stopIdleAfter
+        removeMergedAfter = (try? container.decodeIfPresent(MergedWorkspaceRemoval.self, forKey: .removeMergedAfter)) ?? defaults.removeMergedAfter
     }
 
     // The days of the trash for the texts of a removal. nil when a removal writes no dump.

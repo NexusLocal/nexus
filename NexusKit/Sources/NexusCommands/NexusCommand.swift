@@ -690,19 +690,89 @@ struct WorkspaceCommand: AsyncParsableCommand {
     struct Remove: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Removes the workspace. By default Nexus keeps a dump.",
-            discussion: "Nexus first checks that git can remove the worktree. git refuses a locked worktree, a worktree with changes that are not committed and a worktree with submodules. --force removes a worktree with changes or submodules. A locked worktree always stays. Then Nexus runs the commands of nexus site edit --removal-command in the workspace and git worktree remove. By default Nexus then writes a dump of each database to the trash. The switch \"Write a dump of each database first\" in Settings > Workspaces or nexus workspace settings --dumps off turns the dumps off. Then Nexus removes the database server of the workspace."
+            discussion: "Nexus first checks that git can remove the worktree. git refuses a locked worktree, a worktree with changes that are not committed and a worktree with submodules. --force removes a worktree with changes or submodules. A locked worktree always stays. Then Nexus runs the commands of nexus site edit --removal-command in the workspace and git worktree remove. By default Nexus then writes a dump of each database to the trash. The switch \"Write a dump of each database first\" in Settings > Workspaces or nexus workspace settings --dumps off turns the dumps off. Then Nexus removes the database server of the workspace. --merged removes each workspace whose branch is merged into the main branch, for example: nexus workspace remove --merged --dry-run. A merge counts when a merge of the branch into the main branch changes nothing. So a squash merge counts too. Nexus sees a merge after git fetch or git pull. A workspace with changes that are not committed stays. Each branch stays. \"Remove\" in Settings > Workspaces does the same by itself after a time without activity."
         )
 
         @Argument(help: "The name of the workspace. The default is the workspace of the current folder.") var name: String?
         @Option(help: "The host of the site, when more sites have this name.") var site: String?
         @Flag(help: "Also remove a worktree with changes that are not committed or with submodules. A locked worktree stays.") var force = false
+        @Flag(help: "Removes each workspace whose branch is merged into the main branch. In a site it is the workspaces of that site. Outside a site or with --all it is each site.") var merged = false
+        @Flag(name: .customLong("dry-run"), help: "With --merged: removes nothing. It prints each workspace with \"goes\" or with the reason why it stays.") var dryRun = false
+        @Flag(help: "With --merged: the workspaces of each site.") var all = false
+
+        func validate() throws {
+            if merged, name != nil || force {
+                throw ValidationError("--merged removes each merged workspace. Give no name and no --force with it.")
+            }
+
+            if !merged, dryRun || all {
+                throw ValidationError("--dry-run and --all are only for --merged.")
+            }
+        }
 
         func run() async throws {
+            guard !merged else {
+                try await removeMerged()
+                return
+            }
+
             let target = try await WorkspaceCommand.target(name: name, site: site)
             let host = target.site.hosts.first ?? ""
 
             print(Self.startText(of: target.workspace, writesDumps: try await Self.writesDumps()))
             try finish(try await send(.removeWorkspace(host: host, name: target.workspace.name, force: force)))
+        }
+
+        // The rule of "Remove" in Settings > Workspaces, without the wait for a time without activity
+        // (issue #23). It also works while that setting is on Never. A workspace that git refuses
+        // stays, and the command then ends with an error.
+        private func removeMerged() async throws {
+            let host = try await host()
+
+            if !dryRun {
+                print("Nexus removes the merged workspaces\(host.map { " of \($0)" } ?? ""). git removes each folder. A dump of a large database can take some minutes.")
+            }
+
+            let response = try await send(dryRun ? .mergedWorkspaces(host: host) : .removeMergedWorkspaces(host: host))
+
+            guard case .mergedWorkspaces(let list) = response else {
+                try finish(response)
+                return
+            }
+
+            Self.lines(of: list, removed: !dryRun).forEach { print($0) }
+
+            if list.workspaces.contains(where: \.refused) {
+                throw ExitCode.failure
+            }
+        }
+
+        // nil is each site.
+        private func host() async throws -> String? {
+            guard !all else {
+                return nil
+            }
+
+            if let site {
+                return site
+            }
+
+            return WorkspaceTarget.currentSite(folder: WorkspaceCommand.currentFolder, in: try await WorkspaceCommand.sites())?.hosts.first
+        }
+
+        static func lines(of list: MergedWorkspaceList, removed: Bool) -> [String] {
+            guard !list.workspaces.isEmpty else {
+                return ["Nexus has no workspaces here."]
+            }
+
+            let rows = list.workspaces.map { workspace in
+                let verdict = removed && workspace.goes ? "removed: \(workspace.reason)" : MergedWorkspaces.verdictText(goes: workspace.goes, reason: workspace.reason)
+
+                return [workspace.host.padding(to: 28), workspace.name.padding(to: 28), verdict].joined(separator: " ")
+            }
+            let none = list.going.isEmpty ? [MergedWorkspaces.noneText] : []
+
+            return rows + list.warnings.map { "warning: \($0)" } + none
         }
 
         // nexusd writes a dump only with the dumps on and only for a database on a server of the
@@ -769,6 +839,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
         @Option(name: .customLong("worktree-folder"), help: "The folder for new worktrees with --worktree-place folder.") var worktreeFolder: String?
         @Option(name: .customLong("old-after"), help: "The number of days without activity after which a workspace is old.") var oldAfter: Int?
         @Option(name: .customLong("stop-idle-after"), help: "15, 30, 60, 120, 240 or 1440 minutes, or never. A running workspace without activity stops after this time.") var stopIdleAfter: WorkspaceIdleTime?
+        @Option(name: .customLong("remove-merged"), help: "never, at-once, 1h, 1d, 3d, 5d or 7d. Nexus removes a workspace whose branch is merged into the main branch: at once, or after this time without activity. See first what goes with: nexus workspace remove --merged --dry-run") var removeMerged: MergedWorkspaceRemoval?
 
         func run() async throws {
             let response = try await send(.workspaceSettings)
@@ -778,7 +849,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
                 return
             }
 
-            let changes: [Any?] = [dumps, dumpDays, composerInstall, npmInstall, databases, worktreePlace, worktreeFolder, oldAfter, stopIdleAfter]
+            let changes: [Any?] = [dumps, dumpDays, composerInstall, npmInstall, databases, worktreePlace, worktreeFolder, oldAfter, stopIdleAfter, removeMerged]
 
             guard changes.contains(where: { $0 != nil }) else {
                 Self.lines(of: settings).forEach { print($0) }
@@ -794,6 +865,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
             settings.worktreeFolder = worktreeFolder.map(absolutePath) ?? settings.worktreeFolder
             settings.oldAfterDays = oldAfter ?? settings.oldAfterDays
             settings.stopIdleAfter = stopIdleAfter ?? settings.stopIdleAfter
+            settings.removeMergedAfter = removeMerged ?? settings.removeMergedAfter
             try finish(try await send(.setWorkspaceSettings(settings)))
         }
 
@@ -809,6 +881,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
                 ("Worktree place", place),
                 ("Old after", Count.text(settings.oldAfterDays, "day")),
                 ("Stop when idle", settings.stopIdleAfter.title),
+                ("Remove merged", settings.removeMergedAfter.title),
             ]
             let width = rows.map(\.0.count).max() ?? 0
 
@@ -838,7 +911,7 @@ struct WorkspaceCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Lists the workspaces of the current site. Outside a site, it lists each workspace. --old shows the old ones.",
-            discussion: "A workspace is old when it has no activity for the days of \"Old after\" in Settings > Workspaces. Activity is a page, a command through Nexus or a git change. --old also shows the last activity and what git knows about the branch. Nexus never removes an old workspace by itself."
+            discussion: "A workspace is old when it has no activity for the days of \"Old after\" in Settings > Workspaces. Activity is a page, a command through Nexus or a git change. --old also shows the last activity and what git knows about the branch. Nexus removes a workspace by itself only when its branch is merged and \"Remove\" in Settings > Workspaces has a time."
         )
 
         @Flag(help: "Lists the workspaces of each site.") var all = false
@@ -956,6 +1029,21 @@ extension WorkspaceIdleTime: ExpressibleByArgument {
         }
 
         self = time
+    }
+}
+
+// never, at-once, or a time such as 1h or 5d.
+extension MergedWorkspaceRemoval: ExpressibleByArgument {
+    public init?(argument: String) {
+        guard let choice = Self.allCases.first(where: { $0.argument == argument }) else {
+            return nil
+        }
+
+        self = choice
+    }
+
+    public static var allValueStrings: [String] {
+        allCases.map(\.argument)
     }
 }
 

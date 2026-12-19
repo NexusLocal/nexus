@@ -62,6 +62,7 @@ extension CommandSection {
             CommandItem(command: "nexus workspace list", help: "Lists the workspaces of the current site. --old shows the old ones."),
             CommandItem(command: "nexus workspace stop | start", help: "Stops or starts a workspace. --keep keeps it running.", examples: ["nexus workspace stop", "nexus workspace start --keep"]),
             CommandItem(command: "nexus workspace remove", help: "Removes the workspace. By default Nexus keeps a dump."),
+            CommandItem(command: "nexus workspace remove --merged --dry-run", help: "Shows which workspaces have a merged branch. Without --dry-run it removes them."),
             CommandItem(command: "nexus workspace env shop.test", help: "Shows which keys Nexus changes in the .env of a workspace."),
             CommandItem(command: "nexus workspace retry shop.test ticket-123", help: "Sets up a workspace again, for example after you fix why it is not isolated. --new-commands also runs each command that did not run there yet."),
             CommandItem(command: "nexus workspace settings --dumps off", help: "Changes the settings of Settings > Workspaces. Without options it shows them."),

@@ -56,5 +56,18 @@ struct Group12CommandTests {
         #expect(lines.first == "Dumps before removal  off")
         #expect(lines.contains("Dump days             7 days"))
         #expect(lines.contains("Worktree place        in_project"))
+        #expect(lines.last == "Remove merged         Never")
+    }
+
+    @Test func theChoiceForMergedWorkspacesIsNeverAtOnceOrATime() throws {
+        let settings = try #require(try parse(["workspace", "settings", "--remove-merged", "5d"]) as? WorkspaceCommand.Settings)
+
+        #expect(settings.removeMerged == .fiveDays)
+        #expect(MergedWorkspaceRemoval(argument: "never") == .never)
+        #expect(MergedWorkspaceRemoval(argument: "at-once") == .atOnce)
+        #expect(MergedWorkspaceRemoval(argument: "1h") == .oneHour)
+        #expect(MergedWorkspaceRemoval(argument: "2d") == nil)
+        #expect(MergedWorkspaceRemoval.allValueStrings == ["never", "at-once", "1h", "1d", "3d", "5d", "7d"])
+        #expect(WorkspaceCommand.Settings.lines(of: WorkspaceSettings(removeMergedAfter: .fiveDays)).last == "Remove merged         After 5 days without activity")
     }
 }

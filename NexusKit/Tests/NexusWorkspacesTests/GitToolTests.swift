@@ -144,6 +144,130 @@ struct GitToolTests {
         #expect(detached == nil)
     }
 
+    private func commit(_ file: String, _ text: String, in folder: String) async throws {
+        try Data(text.utf8).write(to: URL(filePath: folder).appending(path: file))
+        try await git("add", "-A", in: folder)
+        try await git("commit", "-q", "-m", file, in: folder)
+    }
+
+    private func commitOf(_ ref: String, in folder: String) async throws -> String {
+        try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/git"), arguments: ["-C", folder, "rev-parse", "--verify", ref])).trimmed
+    }
+
+    private func objectCount(in folder: String) throws -> Int {
+        let objects = URL(filePath: folder).appending(path: ".git/objects", directoryHint: .isDirectory)
+        let files = FileManager.default.enumerator(at: objects, includingPropertiesForKeys: [.isRegularFileKey])?.compactMap { $0 as? URL } ?? []
+
+        return try files.filter { try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true }.count
+    }
+
+    @Test func aMergeThatChangesNothingCountsAlsoAfterASquashAndACherryPick() async throws {
+        let (root, worktree) = try await repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = URL(filePath: "/usr/bin/git")
+        let main = root.appending(path: "main").path(percentEncoded: false)
+
+        let empty = try await GitTool.mergeChangesNothing(try await commitOf("fix", in: main), into: try await commitOf("main", in: main), repository: main, git: git)
+        try await commit("fix.txt", "fix\n", in: worktree)
+        try await commit("more.txt", "more\n", in: worktree)
+        let fix = try await commitOf("fix", in: main)
+        let open = try await GitTool.mergeChangesNothing(fix, into: try await commitOf("main", in: main), repository: main, git: git)
+        try await self.git("merge", "-q", "--squash", "fix", in: main)
+        try await self.git("commit", "-q", "-m", "squash", in: main)
+        try await commit("later.txt", "later\n", in: main)
+        let squashed = try await GitTool.mergeChangesNothing(fix, into: try await commitOf("main", in: main), repository: main, git: git)
+
+        try await self.git("branch", "picked", "main~2", in: main)
+        try await self.git("worktree", "add", "-q", root.appending(path: "picked").path(percentEncoded: false), "picked", in: main)
+        try await commit("picked.txt", "picked\n", in: root.appending(path: "picked").path(percentEncoded: false))
+        let picked = try await commitOf("picked", in: main)
+        try await self.git("cherry-pick", "picked", in: main)
+        let cherryPicked = try await GitTool.mergeChangesNothing(picked, into: try await commitOf("main", in: main), repository: main, git: git)
+
+        #expect(empty)
+        #expect(!open)
+        #expect(squashed)
+        #expect(cherryPicked)
+    }
+
+    @Test func aConflictAndAnotherHistoryCountAsAChange() async throws {
+        let (root, worktree) = try await repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = URL(filePath: "/usr/bin/git")
+        let main = root.appending(path: "main").path(percentEncoded: false)
+
+        try await commit("readme.txt", "fix\n", in: worktree)
+        try await commit("readme.txt", "main\n", in: main)
+        let conflict = try await GitTool.mergeChangesNothing(try await commitOf("fix", in: main), into: try await commitOf("main", in: main), repository: main, git: git)
+        try await self.git("checkout", "-q", "--orphan", "other", in: worktree)
+        try await commit("other.txt", "other\n", in: worktree)
+        let other = try await GitTool.mergeChangesNothing(try await commitOf("other", in: main), into: try await commitOf("main", in: main), repository: main, git: git)
+
+        #expect(!conflict)
+        #expect(!other)
+    }
+
+    @Test func theMergeCheckWritesNoObjectsIntoTheRepository() async throws {
+        let (root, worktree) = try await repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = URL(filePath: "/usr/bin/git")
+        let main = root.appending(path: "main").path(percentEncoded: false)
+
+        try await commit("fix.txt", "fix\n", in: worktree)
+        try await commit("main.txt", "main\n", in: main)
+        let before = try objectCount(in: main)
+        let merged = try await GitTool.mergeChangesNothing(try await commitOf("fix", in: main), into: try await commitOf("main", in: main), repository: main, git: git)
+
+        #expect(!merged)
+        #expect(try objectCount(in: main) == before)
+    }
+
+    @Test func onlyACommitOfThisRepositoryIsWorkOfTheBranch() async throws {
+        let (root, worktree) = try await repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = URL(filePath: "/usr/bin/git")
+        let main = root.appending(path: "main").path(percentEncoded: false)
+
+        let new = await GitTool.hasOwnCommits(branch: "fix", repository: main, git: git)
+        try await commit("main.txt", "main\n", in: main)
+        try await self.git("merge", "-q", "--ff-only", "main", in: worktree)
+        let movedForward = await GitTool.hasOwnCommits(branch: "fix", repository: main, git: git)
+        try await commit("fix.txt", "fix\n", in: worktree)
+        let committed = await GitTool.hasOwnCommits(branch: "fix", repository: main, git: git)
+
+        #expect(!new)
+        #expect(!movedForward)
+        #expect(committed)
+        #expect(await !GitTool.hasOwnCommits(branch: "none", repository: main, git: git))
+        #expect(GitTool.hasOwnCommits(inReflog: "rebase (finish): refs/heads/fix onto 1a2b\ncommit (amend): fix\nbranch: Created from HEAD\n"))
+        #expect(GitTool.hasOwnCommits(inReflog: "cherry-pick: fix\nbranch: Created from HEAD\n"))
+        #expect(!GitTool.hasOwnCommits(inReflog: "pull: Fast-forward\nreset: moving to origin/main\nbranch: Created from refs/remotes/origin/fix\n"))
+    }
+
+    @Test func theCommitsOfTheBranchesAndOfAnUpstream() async throws {
+        let (root, worktree) = try await repositoryWithWorktree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = URL(filePath: "/usr/bin/git")
+        let main = root.appending(path: "main").path(percentEncoded: false)
+        let origin = root.appending(path: "origin.git").path(percentEncoded: false)
+        try FileManager.default.createDirectory(atPath: origin, withIntermediateDirectories: true)
+        try await self.git("init", "-q", "--bare", "-b", "main", in: origin)
+        try await self.git("remote", "add", "origin", origin, in: main)
+
+        let withoutUpstream = await GitTool.upstreamCommit(of: "main", repository: main, git: git)
+        try await self.git("push", "-q", "-u", "origin", "main", in: main)
+        let pushed = try await commitOf("main", in: main)
+        try await commit("fix.txt", "fix\n", in: worktree)
+        try await commit("main.txt", "main\n", in: main)
+        let commits = try await GitTool.branchCommits(repository: main, git: git)
+
+        #expect(withoutUpstream == nil)
+        #expect(await GitTool.upstreamCommit(of: "main", repository: main, git: git) == pushed)
+        #expect(commits == ["main": try await commitOf("main", in: main), "fix": try await commitOf("fix", in: main)])
+        #expect(commits["main"] != pushed)
+        #expect(GitTool.branchCommits(refs: "refs/heads/feature/a\t1a2b\nrefs/heads/main\t3c4d\n") == ["feature/a": "1a2b", "main": "3c4d"])
+    }
+
     @Test func aFolderWithoutARepositoryGivesAnError() async {
         let folder = FileManager.default.temporaryDirectory.path(percentEncoded: false) + "nexus-no-such-folder-\(UUID().uuidString)"
 

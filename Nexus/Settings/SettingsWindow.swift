@@ -404,6 +404,40 @@ private struct WorkspacesSettings: View {
     @State private var settings = WorkspaceSettings()
     @State private var dumps: [DatabaseDump] = []
     @State private var confirmsEmptyTrash = false
+    @State private var mergedConfirmation: MergedConfirmation?
+
+    // A choice of "Remove" that waits for a yes, with the workspaces that go at once.
+    private struct MergedConfirmation {
+        let choice: MergedWorkspaceRemoval
+        let list: MergedWorkspaceList
+    }
+
+    // A new choice of "Remove" can remove workspaces at once. So nexusd first says which workspaces
+    // go with that choice. The user then confirms them (owner, 2026-12-18, issue #23). The picker
+    // keeps the old choice until then. Without such workspaces the choice needs no question.
+    private var removeMerged: Binding<MergedWorkspaceRemoval> {
+        Binding(
+            get: { settings.removeMergedAfter },
+            set: { choice in
+                guard model.isLive, choice != .never, choice != settings.removeMergedAfter else {
+                    setting(\.removeMergedAfter).wrappedValue = choice
+                    return
+                }
+
+                Task {
+                    guard case .mergedWorkspaces(let list) = await model.perform(.mergedWorkspaces(after: choice), failure: "Nexus cannot check the merged workspaces", place: .settings) else {
+                        return
+                    }
+
+                    if list.going.isEmpty {
+                        setting(\.removeMergedAfter).wrappedValue = choice
+                    } else {
+                        mergedConfirmation = MergedConfirmation(choice: choice, list: list)
+                    }
+                }
+            }
+        )
+    }
 
     private var trashSummary: String {
         let size = ByteCountFormatter.string(fromByteCount: dumps.reduce(0) { $0 + $1.bytes }, countStyle: .file)
@@ -488,7 +522,21 @@ private struct WorkspacesSettings: View {
             } header: {
                 Text("Old workspaces")
             } footer: {
-                Text("The button Review… on the Site screen shows the old workspaces of a site. A notification names them until they get activity or you remove them. Settings > General turns this notification on or off. Nexus never removes a workspace by itself.")
+                Text("The button Review… on the Site screen shows the old workspaces of a site. A notification names them until they get activity or you remove them. Settings > General turns this notification on or off.")
+            }
+
+            // Merged workspaces (owner, 2026-12-18, issue #23). The design is the section "Merged
+            // workspaces" of "Settings Workspaces" in nexus.pen.
+            Section {
+                Picker(MergedWorkspaces.rowTitle, selection: removeMerged) {
+                    ForEach(MergedWorkspaceRemoval.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+            } header: {
+                Text(MergedWorkspaces.sectionTitle)
+            } footer: {
+                Text(MergedWorkspaces.footer)
             }
 
             // The design is the section "Removed workspaces" of "Settings Workspaces" in nexus.pen
@@ -585,6 +633,25 @@ private struct WorkspacesSettings: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You cannot restore these databases after this.")
+        }
+        // The design is "Alert Remove Merged Workspaces" in nexus.pen.
+        .alert(
+            MergedWorkspaces.confirmationTitle(count: mergedConfirmation?.list.going.count ?? 0),
+            isPresented: Binding(get: { mergedConfirmation != nil }, set: { if !$0 { mergedConfirmation = nil } }),
+            presenting: mergedConfirmation
+        ) { confirmation in
+            Button(OldWorkspaces.confirmationButton(count: confirmation.list.going.count), role: .destructive) {
+                setting(\.removeMergedAfter).wrappedValue = confirmation.choice
+            }
+
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text(MergedWorkspaces.confirmationMessage(
+                choice: confirmation.choice,
+                sites: confirmation.list.goingBySite,
+                dumpDays: confirmation.list.dumpDays,
+                hasDatabases: confirmation.list.going.contains(where: \.hasDatabases)
+            ))
         }
     }
 }

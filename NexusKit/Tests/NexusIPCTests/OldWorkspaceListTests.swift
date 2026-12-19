@@ -113,6 +113,66 @@ struct OldWorkspaceListTests {
         }
     }
 
+    @Test func theRequestsAboutMergedWorkspacesSurviveTheWire() throws {
+        let requests = [
+            NexusRequest.mergedWorkspaces(),
+            .mergedWorkspaces(host: "shop.test", after: .fiveDays),
+            .removeMergedWorkspaces(host: "shop.test"),
+            .removeMergedWorkspaces(),
+            .mergedWorkspaceNotices,
+            .setWorkspaceSettings(WorkspaceSettings(removeMergedAfter: .atOnce)),
+        ]
+
+        for request in requests {
+            #expect(try NexusMessageCoding.decodeWithoutLoss(NexusRequest.self, from: NexusMessageCoding.encode(request)) == request)
+        }
+
+        #expect(NexusRequest.mergedWorkspaces().onlyReads)
+        #expect(!NexusRequest.removeMergedWorkspaces().onlyReads)
+    }
+
+    @Test func aChoiceThatNexusdDoesNotKnowIsRefused() {
+        let data = Data(#"{"setWorkspaceSettings":{"_0":{"removeMergedAfter":45}}}"#.utf8)
+
+        #expect(throws: UnknownRequestFields.self) {
+            try NexusMessageCoding.decodeWithoutLoss(NexusRequest.self, from: data)
+        }
+    }
+
+    @Test func theSheetTellsAboutTheSettingOnlyWhileItIsOnNever() throws {
+        let never = OldWorkspaceList(host: "shop.test", days: 5, settings: WorkspaceSettings(), mainBranch: "main", workspaces: [])
+        let chosen = OldWorkspaceList(host: "shop.test", days: 5, settings: WorkspaceSettings(removeMergedAfter: .fiveDays), mainBranch: "main", workspaces: [])
+        let wire = String(decoding: try NexusMessageCoding.encode(never), as: UTF8.self)
+        let withoutTheChoice = wire.replacing(#""removeMergedAfter":-1,"#, with: "").replacing(#","removeMergedAfter":-1"#, with: "")
+        let older = try NexusMessageCoding.decode(OldWorkspaceList.self, from: Data(withoutTheChoice.utf8))
+        let newer = try NexusMessageCoding.decode(OldWorkspaceList.self, from: Data(wire.replacing(#""removeMergedAfter":-1"#, with: #""removeMergedAfter":45"#).utf8))
+
+        #expect(never.showsMergedLine)
+        #expect(!chosen.showsMergedLine)
+        #expect(wire.contains(#""removeMergedAfter":-1"#))
+        #expect(older.removeMergedAfter == nil)
+        #expect(!older.showsMergedLine)
+        #expect(newer.removeMergedAfter == nil)
+    }
+
+    @Test func theWorkspacesThatGoAreInGroupsOfTheirSite() throws {
+        let list = MergedWorkspaceList(workspaces: [
+            MergedWorkspace(host: "shop.test", name: "fix", goes: true, reason: "merged", hasDatabases: true),
+            MergedWorkspace(host: "shop.test", name: "open", goes: false, reason: "not merged"),
+            MergedWorkspace(host: "blog.test", name: "old", goes: true, reason: "merged"),
+            MergedWorkspace(host: "shop.test", name: "draft", goes: true, reason: "merged"),
+            MergedWorkspace(host: "shop.test", name: "kept", goes: false, reason: "git refused", refused: true),
+        ], dumpDays: 7)
+        let decoded = try NexusMessageCoding.decode(MergedWorkspaceList.self, from: NexusMessageCoding.encode(list))
+        let notice = MergedWorkspacesNotice(host: "shop.test", names: ["draft", "fix"])
+
+        #expect(list.going.map(\.name) == ["fix", "old", "draft"])
+        #expect(list.goingBySite.map(\.host) == ["shop.test", "blog.test"])
+        #expect(list.goingBySite.map(\.names) == [["fix", "draft"], ["old"]])
+        #expect(decoded == list)
+        #expect(try NexusMessageCoding.decode(MergedWorkspacesNotice.self, from: NexusMessageCoding.encode(notice)) == notice)
+    }
+
     @Test func aWorkspaceInfoKeepsItsLastActivity() throws {
         let info = WorkspaceInfo(name: "fix", worktree: "/w/fix", folder: "/w/fix", state: .ready, lastActivity: Self.now)
         let decoded = try NexusMessageCoding.decode(WorkspaceInfo.self, from: NexusMessageCoding.encode(info))

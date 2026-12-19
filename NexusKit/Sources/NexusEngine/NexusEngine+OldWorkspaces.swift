@@ -44,17 +44,19 @@ extension NexusEngine {
 
         async let listedWorktrees = WorktreeList.read(repository: repository, git: git)
         async let branchStates = GitTool.branchStates(repository: repository, git: git)
-        async let mainBranch = GitTool.currentBranch(repository: repository, git: git)
+        let check = await mergeCheck(repository: repository, git: git)
         let listed = try await listedWorktrees
         let branches = try await branchStates
-        let workspaces = await Self.oldWorkspaces(old, listed: listed, branches: branches, git: git)
+        let found = await Self.oldWorkspaces(old, listed: listed, branches: branches, check: check)
+
+        found.forEach { remember($0.asked) }
 
         return OldWorkspaceList(
             host: host,
             days: days,
             settings: state.workspaceSettings,
-            mainBranch: await mainBranch,
-            workspaces: workspaces
+            mainBranch: check.mainBranch,
+            workspaces: found.map(\.workspace)
         )
     }
 
@@ -63,10 +65,13 @@ extension NexusEngine {
     private static let workspaceReadsAtOnce = 4
 
     // The task group gives the workspaces in the order of their end. The index keeps the order of
-    // the record for two workspaces with the same time.
-    private static func oldWorkspaces(_ old: [(tracked: TrackedWorkspace, activity: WorkspaceActivity)], listed: [Worktree], branches: [String: BranchState], git: URL) async -> [OldWorkspace] {
-        let found = await withTaskGroup(of: (index: Int, workspace: OldWorkspace).self) { group in
-            var found: [(index: Int, workspace: OldWorkspace)] = []
+    // the record for two workspaces with the same time. asked is an answer of the merge check that
+    // git gave now.
+    private static func oldWorkspaces(_ old: [(tracked: TrackedWorkspace, activity: WorkspaceActivity)], listed: [Worktree], branches: [String: BranchState], check: MergeCheck) async -> [(workspace: OldWorkspace, asked: (key: String, merged: Bool)?)] {
+        typealias Found = (workspace: OldWorkspace, asked: (key: String, merged: Bool)?)
+
+        let found = await withTaskGroup(of: (index: Int, found: Found).self) { group in
+            var found: [(index: Int, found: Found)] = []
 
             for (index, entry) in old.enumerated() {
                 if index >= workspaceReadsAtOnce, let done = await group.next() {
@@ -74,7 +79,7 @@ extension NexusEngine {
                 }
 
                 let worktree = listed.first { $0.path == entry.tracked.workspace.worktree }
-                group.addTask { (index, await oldWorkspace(entry.tracked.workspace, activity: entry.activity, listed: worktree, branches: branches, git: git)) }
+                group.addTask { (index, await oldWorkspace(entry.tracked.workspace, activity: entry.activity, listed: worktree, branches: branches, check: check)) }
             }
 
             for await done in group {
@@ -84,36 +89,40 @@ extension NexusEngine {
             return found
         }
 
-        return found.sorted { ($0.workspace.activity.date, $0.index) < ($1.workspace.activity.date, $1.index) }.map(\.workspace)
+        return found.sorted { ($0.found.workspace.activity.date, $0.index) < ($1.found.workspace.activity.date, $1.index) }.map(\.found)
     }
 
     // A worktree that git cannot read gives its error, and its row cannot go. git would refuse its
     // removal too. git removes the admin folder of a worktree whose folder is gone, also with
-    // changes or submodules. So these checks run only while the folder is there.
-    private static func oldWorkspace(_ workspace: Workspace, activity: WorkspaceActivity, listed: Worktree?, branches: [String: BranchState], git: URL) async -> OldWorkspace {
+    // changes or submodules. So these checks run only while the folder is there. The sign of a merge
+    // comes from the merge check of the merged workspaces. So a squash merge shows too (issue #23).
+    // A git before 2.38 cannot do that check. Then only a branch whose last commit is in the main
+    // branch shows as merged.
+    private static func oldWorkspace(_ workspace: Workspace, activity: WorkspaceActivity, listed: Worktree?, branches: [String: BranchState], check: MergeCheck) async -> (workspace: OldWorkspace, asked: (key: String, merged: Bool)?) {
         let folderGone = listed?.prunable == true || !FileManager.default.fileExists(atPath: workspace.worktree)
         let branch = workspace.branch.flatMap { branches[$0] }
+        let merge = await mergeAnswer(for: workspace.branch, check: check)
         var changes = 0
         var problem: String?
         var submodules = false
 
         if !folderGone {
             do {
-                changes = try await GitTool.changeCount(in: workspace.worktree, git: git)
+                changes = try await GitTool.changeCount(in: workspace.worktree, git: check.git)
             } catch {
                 problem = ErrorText.plain(error)
             }
 
-            submodules = await GitTool.hasSubmodules(worktree: workspace.worktree, git: git)
+            submodules = await GitTool.hasSubmodules(worktree: workspace.worktree, git: check.git)
         }
 
-        return OldWorkspace(
+        let old = OldWorkspace(
             name: workspace.name,
             branch: workspace.branch,
             worktree: workspace.worktree,
             activity: activity,
             hasDatabases: !workspace.databases.isEmpty,
-            merged: branch?.merged ?? false,
+            merged: merge?.merged ?? branch?.merged ?? false,
             branchGone: branch?.gone ?? false,
             commitsNotPushed: branch?.ahead ?? 0,
             changesNotCommitted: changes,
@@ -122,6 +131,16 @@ extension NexusEngine {
             folderGone: folderGone,
             gitProblem: problem
         )
+
+        return (old, merge?.asked.map { (key: $0, merged: merge?.merged ?? false) })
+    }
+
+    private static func mergeAnswer(for branch: String?, check: MergeCheck) async -> (merged: Bool, asked: String?)? {
+        guard let branch, check.mainBranch != nil, let answer = try? await check.isMerged(branch) else {
+            return nil
+        }
+
+        return answer
     }
 
     // The notifications that are due now (owner, 2026-11-15). "Old after" decides the first

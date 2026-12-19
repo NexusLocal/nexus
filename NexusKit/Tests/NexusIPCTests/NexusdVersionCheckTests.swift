@@ -146,6 +146,17 @@ struct NexusdVersionCheckTests {
         #expect(!request.isSafeForAnOlderNexusd)
     }
 
+    @Test(arguments: [
+        NexusRequest.mergedWorkspaces(),
+        .mergedWorkspaces(host: "shop.test", after: .atOnce),
+        .removeMergedWorkspaces(),
+        .mergedWorkspaceNotices,
+        .fromAgent(agent: "claude", request: .mergedWorkspaces()),
+    ])
+    func noRequestAboutMergedWorkspacesReachesAnOlderNexusd(request: NexusRequest) {
+        #expect(!request.isSafeForAnOlderNexusd)
+    }
+
     @Test func theAppStopsWaitingWhenARestartDidNotHelp() {
         var check = NexusdVersionCheck(appBuild: "12", lastRestartBuild: "12")
 

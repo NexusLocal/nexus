@@ -656,8 +656,17 @@ extension NexusEngine {
             throw RuntimeError.unsupported("Only a site has a dump file. Choose it on the Site screen, or with: nexus site edit <host> --workspace-databases dump --workspace-dump <file>")
         }
 
+        let removedMergedAfter = await stateStore.current().workspaceSettings.removeMergedAfter
+
         try await stateStore.update { $0.workspaceSettings = settings }
         removeOldDumps(after: settings.dumpDays)
+
+        // The app showed the workspaces that go with a new choice of "Remove". The user confirmed
+        // them (issue #23). So the removal does not wait for the next check or for the wait after a
+        // start of nexusd.
+        if settings.removeMergedAfter != removedMergedAfter, settings.removeMergedAfter != .never {
+            Task { await self.checkMergedWorkspaces(confirmed: true) }
+        }
 
         // The Site screen shows the value of this setting for each site on Default. It also counts
         // the old workspaces with "Old after".

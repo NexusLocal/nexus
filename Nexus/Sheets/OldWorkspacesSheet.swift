@@ -49,6 +49,15 @@ struct OldWorkspacesSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            // The line shows while "Remove" of the merged workspaces is on Never (owner, 2026-12-18,
+            // issue #23).
+            if list?.showsMergedLine == true {
+                Text(MergedWorkspaces.sheetLine)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Button("Choose all that can go") {
                     chosen = Set(rows.filter(\.canGo).map(\.name))

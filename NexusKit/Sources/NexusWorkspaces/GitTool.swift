@@ -3,9 +3,11 @@ import NexusCore
 import NexusSupervisor
 
 // What git knows about a branch (owner, 2026-11-15). merged is true when HEAD of the main checkout
-// holds the last commit of the branch. A squash merge does not count. gone is true when the
-// upstream was gone at the last git fetch --prune. ahead counts the commits that the upstream does
-// not have. A branch without an upstream has no ahead. Nexus never runs git fetch itself.
+// holds the last commit of the branch. A squash merge does not count here. The old workspaces show
+// the answer of mergeChangesNothing, and this value only when git cannot give that answer. gone is
+// true when the upstream was gone at the last git fetch --prune. ahead counts the commits that the
+// upstream does not have. A branch without an upstream has no ahead. Nexus never runs git fetch
+// itself.
 public struct BranchState: Sendable, Equatable {
     public var merged: Bool
     public var gone: Bool
@@ -180,5 +182,78 @@ extension GitTool {
 
     static func branchName(_ ref: String) -> String {
         ref.replacing("refs/heads/", with: "", maxReplacements: 1)
+    }
+}
+
+// The merge check of the merged workspaces (owner, 2026-12-18, issue #23).
+extension GitTool {
+    private static let ownWork = ["commit: ", "commit (", "cherry-pick: ", "revert: ", "am: "]
+
+    public static func branchCommits(repository: String, git: URL) async throws -> [String: String] {
+        let refs = try await CommandRunner.run(Command(executable: git, arguments: ["-C", repository, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads"], environment: noOptionalLocks))
+
+        return branchCommits(refs: refs.standardOutput)
+    }
+
+    static func branchCommits(refs: String) -> [String: String] {
+        refs.split(separator: "\n").reduce(into: [:]) { commits, line in
+            let parts = line.split(separator: "\t", maxSplits: 1)
+
+            if parts.count == 2 {
+                commits[branchName(String(parts[0]))] = String(parts[1])
+            }
+        }
+    }
+
+    // nil for a branch without an upstream, and for an upstream that is gone. git reads @{upstream}
+    // only after the short name of a branch.
+    public static func upstreamCommit(of branch: String, repository: String, git: URL) async -> String? {
+        let output = try? await CommandRunner.run(Command(executable: git, arguments: ["-C", repository, "rev-parse", "--verify", "--quiet", "\(branch)@{upstream}^{commit}"], environment: noOptionalLocks))
+
+        return output.map(\.trimmed).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    // True when a merge of the commit into the target changes nothing. The target then holds the
+    // work of the commit, also after a squash merge or a rebase merge. A later change of the same
+    // lines in the target gives a conflict. A conflict counts as a change. So this check can only
+    // keep a workspace too long. git merge-tree writes the trees of its result. They go to a
+    // folder of their own. So the repository gets no objects from this check. It needs git 2.38.
+    public static func mergeChangesNothing(_ commit: String, into target: String, repository: String, git: URL) async throws -> Bool {
+        let run = { (arguments: [String], environment: [String: String]) in
+            try await CommandRunner.run(Command(executable: git, arguments: ["-C", repository] + arguments, environment: noOptionalLocks.merging(environment) { _, own in own })).trimmed
+        }
+
+        if (try? await run(["merge-base", "--is-ancestor", commit, target], [:])) != nil {
+            return true
+        }
+
+        let tree = try await run(["rev-parse", "--verify", "\(target)^{tree}"], [:])
+        let objects = try await run(["rev-parse", "--path-format=absolute", "--git-path", "objects"], [:])
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "nexus-merge-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        do {
+            let result = try await run(["merge-tree", "--write-tree", target, commit], ["GIT_OBJECT_DIRECTORY": scratch.path(percentEncoded: false), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects])
+
+            return result.split(separator: "\n").first.map(String.init) == tree
+        } catch CommandError.failed(_, let status, let output) where status == 1 || output.contains("unrelated histories") {
+            return false
+        }
+    }
+
+    // True when the reflog of the branch has a commit that someone made in this repository. A new
+    // branch has only the entry of its creation. A pull or a fast-forward merge moves the branch
+    // without work of its own. git keeps an entry of the reflog for 90 days. After that time a
+    // branch counts as a branch without commits.
+    public static func hasOwnCommits(branch: String, repository: String, git: URL) async -> Bool {
+        let output = try? await CommandRunner.run(Command(executable: git, arguments: ["-C", repository, "reflog", "show", "--format=%gs", "refs/heads/\(branch)"], environment: noOptionalLocks))
+
+        return hasOwnCommits(inReflog: output?.standardOutput ?? "")
+    }
+
+    static func hasOwnCommits(inReflog subjects: String) -> Bool {
+        subjects.split(separator: "\n").contains { subject in ownWork.contains { subject.hasPrefix($0) } }
     }
 }

@@ -146,7 +146,11 @@ Nexus removes the workspace. By default it keeps a dump of its databases in the 
   when no page needs them.
 - **Old workspaces go.** The Site screen names the workspaces without activity for some days.
   Review… shows what git knows about each one, for example merged or not pushed. You choose which
-  ones go. Nexus never removes a workspace by itself.
+  ones go.
+- **Merged workspaces can go by themselves.** Settings > Workspaces has "Remove" for a workspace
+  whose branch is merged: never, at once after the merge, or after a time without activity. The
+  branch stays. A workspace with changes that are not committed stays too.
+  `nexus workspace remove --merged --dry-run` shows what goes.
 
 <details>
 <summary><b>How a workspace works</b></summary>

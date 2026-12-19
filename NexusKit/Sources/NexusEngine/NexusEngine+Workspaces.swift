@@ -19,6 +19,8 @@ extension NexusEngine {
         wordPressWatcher = nil
         idleCheck?.cancel()
         idleCheck = nil
+        mergedCheck?.cancel()
+        mergedCheck = nil
         stopDumps()
     }
 
@@ -38,6 +40,7 @@ extension NexusEngine {
         watchWordPressSettings(of: sites)
         startTrashChecks()
         startIdleChecks()
+        startMergedChecks()
         await reconcileWorkspaces()
     }
 

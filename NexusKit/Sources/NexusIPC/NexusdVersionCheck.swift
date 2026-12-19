@@ -118,6 +118,9 @@ extension NexusRequest {
             false
         case .clearLinkRequests:
             false
+        // An older nexusd cannot decode the question about the merged workspaces (issue #23).
+        case .mergedWorkspaces:
+            false
         case .fromAgent(_, let request):
             request.isSafeForAnOlderNexusd
         default:

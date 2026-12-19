@@ -14,7 +14,42 @@ extension AppModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.oldWorkspacesCheck)
                 await self?.notifyOldWorkspaces()
+                await self?.notifyMergedRemovals()
             }
+        }
+    }
+
+    // nexusd removed merged workspaces by itself (owner, 2026-12-18, issue #23). It names each
+    // removal one time. So the app asks only while macOS can show the notification. The switch is
+    // the switch of the old workspaces.
+    func notifyMergedRemovals() async {
+        guard isLive, AppPreference.isOn(AppPreference.notifyOldWorkspaces), !NSApplication.shared.isActive else {
+            return
+        }
+
+        guard case .answer(.mergedWorkspaceNotices(let notices)) = await outcome(of: .mergedWorkspaceNotices) else {
+            return
+        }
+
+        for notice in notices {
+            Notifier.post(MergedWorkspaces.title(host: notice.host), MergedWorkspaces.notificationBody(names: notice.names), target: .site(host: notice.host), setting: AppPreference.notifyOldWorkspaces)
+        }
+    }
+
+    // A workspace of the last list is gone. nexusd can have removed it by itself. It notes the
+    // names after the last worktree of one removal is gone. So the question waits a moment.
+    func notifyRemovedWorkspaces(from previous: SiteList?, to list: SiteList) {
+        let names = { (list: SiteList) in
+            Set(list.sites.flatMap { site in (site.workspaces ?? []).map { "\(site.hosts.first ?? "") \($0.name)" } })
+        }
+
+        guard let previous, !names(previous).isSubset(of: names(list)) else {
+            return
+        }
+
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            await self?.notifyMergedRemovals()
         }
     }
 

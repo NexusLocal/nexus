@@ -77,6 +77,9 @@ public struct EngineState: Codable, Sendable, Equatable {
     // record (owner, 2026-11-15). A restart of nexusd keeps it. So the next notification comes at
     // its time and not at once.
     public var oldWorkspaceNotices: [String: OldWorkspacesNoticeRecord] = [:]
+    // The workspaces that nexusd removed by itself and that the app did not name in a notification
+    // yet, with the key of their record (issue #23). A restart of nexusd keeps them.
+    public var mergedRemovalNotices: [String: [String]] = [:]
     // Settings > Sites, Stop a dev server after (owner, 2026-11-15).
     public var devServerStop = DevServerStop.standard
     // The public links (group 4). An ended link stays until the next link of its host. So the app can
@@ -136,6 +139,7 @@ public struct EngineState: Codable, Sendable, Equatable {
         declinedMailTags = try container.decodeIfPresent(Set<String>.self, forKey: .declinedMailTags) ?? defaults.declinedMailTags
         useNexusKeys = try container.decodeIfPresent([String: Set<String>].self, forKey: .useNexusKeys) ?? defaults.useNexusKeys
         oldWorkspaceNotices = (try? container.decodeIfPresent([String: OldWorkspacesNoticeRecord].self, forKey: .oldWorkspaceNotices)) ?? defaults.oldWorkspaceNotices
+        mergedRemovalNotices = (try? container.decodeIfPresent([String: [String]].self, forKey: .mergedRemovalNotices)) ?? defaults.mergedRemovalNotices
         // An unknown number of minutes gives the default.
         devServerStop = (try? container.decodeIfPresent(DevServerStop.self, forKey: .devServerStop)) ?? defaults.devServerStop
         // A link or a domain with a value of a newer nexusd must not make the whole file unreadable.

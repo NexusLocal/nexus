@@ -222,6 +222,13 @@ public actor NexusEngine {
     var unreadableConfigurations: Set<String> = []
     var idleCheck: Task<Void, Never>?
     var idleCheckWait: Duration = .seconds(60)
+    // The removal of merged workspaces (issue #23). mergeResults holds the answer of git for each
+    // pair of a branch commit and the commits of the main branch. A merge check takes about 0.4
+    // seconds in a large repository. So the next check asks git only after one of the commits changed.
+    var mergedCheck: Task<Void, Never>?
+    var mergedCheckWait: Duration = .seconds(MergedWorkspaces.checkEvery)
+    var checkingMergedWorkspaces = false
+    var mergeResults: [String: Bool] = [:]
     // The ports of Nexus that a running Herd also listens on. The check each minute updates them.
     var herdPorts: [Int] = []
     // The database connections of each Laravel project of Herd, with the digest of the files that
@@ -662,6 +669,14 @@ public actor NexusEngine {
                 return .oldWorkspaces(try await oldWorkspaces(host: host, days: days))
             case .oldWorkspaceNotices:
                 return .oldWorkspaceNotices(try await dueOldWorkspaceNotices())
+            case .mergedWorkspaces(let host, let after):
+                return .mergedWorkspaces(try await mergedWorkspaces(host: host, after: after))
+            case .removeMergedWorkspaces(let host):
+                // git and the commands before removal can take minutes. So this does not wait in the
+                // queue of the changes.
+                return .mergedWorkspaces(try await removeMergedWorkspaces(host: host))
+            case .mergedWorkspaceNotices:
+                return .mergedWorkspaceNotices(try await dueMergedWorkspaceNotices())
             case .dumps:
                 return .dumps(dumps())
             case .emptyTrash:
@@ -2005,7 +2020,7 @@ extension NexusEngine {
 private extension NexusRequest {
     var mayChangeSites: Bool {
         switch self {
-        case .status, .available, .installed, .rootCertificate, .hosts, .sites, .siteDefaults, .extensions, .modules, .customSettings, .siteLines, .tld(nil), .databases, .databaseSizes, .sourceDatabases, .stopTask, .tool, .probe, .workspaceEnv, .backgroundPreset, .workspaceSettings, .setWorkspaceSettings, .oldWorkspaces, .oldWorkspaceNotices, .dumps, .emptyTrash, .mailStatus, .clearOutbox, .setMailSettings, .acknowledgeRemovedMails, .siteMail, .sendMailToNexus, .restoreMailSettings, .useNexusInfo, .useNexus, .herdMovePlan, .siteDatabases, .databaseConnections, .serverDatabases, .createDatabase, .wordPressSite, .setUpWordPress, .createWordPressDatabase, .setWordPressDBHost, .changeWordPressURLs, .undoWordPressURLChange, .wordPressCopySource, .turnOffMailPlugins, .addWordPressWorkspaceLines, .serviceList, .tasks, .dumpList, .clearCaughtDumps, .removeCaughtDump, .removeDumpedRequest, .openCaughtDumpFile, .newDumps, .lastDumps, .dumpPlace, .dumpState, .requestDumps, .requestEntries, .shares, .sharePreview, .shareRequest, .checkOwnDomain: false
+        case .status, .available, .installed, .rootCertificate, .hosts, .sites, .siteDefaults, .extensions, .modules, .customSettings, .siteLines, .tld(nil), .databases, .databaseSizes, .sourceDatabases, .stopTask, .tool, .probe, .workspaceEnv, .backgroundPreset, .workspaceSettings, .setWorkspaceSettings, .oldWorkspaces, .oldWorkspaceNotices, .mergedWorkspaces, .mergedWorkspaceNotices, .dumps, .emptyTrash, .mailStatus, .clearOutbox, .setMailSettings, .acknowledgeRemovedMails, .siteMail, .sendMailToNexus, .restoreMailSettings, .useNexusInfo, .useNexus, .herdMovePlan, .siteDatabases, .databaseConnections, .serverDatabases, .createDatabase, .wordPressSite, .setUpWordPress, .createWordPressDatabase, .setWordPressDBHost, .changeWordPressURLs, .undoWordPressURLChange, .wordPressCopySource, .turnOffMailPlugins, .addWordPressWorkspaceLines, .serviceList, .tasks, .dumpList, .clearCaughtDumps, .removeCaughtDump, .removeDumpedRequest, .openCaughtDumpFile, .newDumps, .lastDumps, .dumpPlace, .dumpState, .requestDumps, .requestEntries, .shares, .sharePreview, .shareRequest, .checkOwnDomain: false
         // The app counts the requests of a link in the dump list (group 4, 4f).
         case .clearLinkRequests: false
         case .fromAgent(_, let inner): inner.mayChangeSites
