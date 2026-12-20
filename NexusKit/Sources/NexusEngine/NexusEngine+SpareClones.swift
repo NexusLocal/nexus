@@ -13,9 +13,11 @@ struct SpareClone {
 // workspace with MySQL or MariaDB freezes the instance for its clone. The freeze waits until the
 // instance writes nothing. On a busy Mac that wait was about half of each start. So one freeze also
 // makes clones for the new workspaces of the same site that wait for their start, and their starts
-// take such a spare without a freeze. A spare holds the data of the moment of its freeze. So it
-// goes when it is older than spareCloneAge, at an update of its instance and at a start of nexusd.
-// No record names a spare. So a stop of nexusd leaves its folder, and the next start deletes it.
+// take such a spare without a freeze. The freeze counts these workspaces after each clone, because
+// Nexus can add a workspace during the wait. A spare holds the data of the moment of its freeze. So
+// it goes when it is older than spareCloneAge, at an update of its instance and at a start of
+// nexusd. No record names a spare. So a stop of nexusd leaves its folder, and the next start deletes
+// it.
 extension NexusEngine {
     static let spareCloneAge: Duration = .seconds(30)
     static let mostSpareClones = 8
@@ -34,13 +36,22 @@ extension NexusEngine {
         return min(Self.mostSpareClones, max(0, waiting.count - freshSpareClones(of: instance).count))
     }
 
-    func spareCloneFolders(_ count: Int, of instance: String) -> [String] {
-        (0..<count).map { _ in
-            paths.workspaceData
-                .appending(path: "\(Self.sparePrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
-                .appending(path: instance, directoryHint: .isDirectory)
-                .path(percentEncoded: false)
+    // The folder of one more spare, or nil when the freeze made a spare for each workspace that
+    // waits. The freeze asks after each clone. So a workspace that Nexus adds while the freeze
+    // waits for the instance counts too.
+    func nextSpareCloneFolder(of instance: String, key: String, workspace: String, made: Int) async -> String? {
+        guard await neededSpareClones(of: instance, key: key, workspace: workspace) > made else {
+            return nil
         }
+
+        return spareCloneFolder(of: instance)
+    }
+
+    func spareCloneFolder(of instance: String) -> String {
+        paths.workspaceData
+            .appending(path: "\(Self.sparePrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
+            .appending(path: instance, directoryHint: .isDirectory)
+            .path(percentEncoded: false)
     }
 
     func keepSpareClones(_ folders: [String], of instance: String) {

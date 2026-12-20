@@ -110,7 +110,10 @@ struct DatabaseSnapshot {
     // More clones from the same freeze, for the next new workspaces (issue #24). A freeze waits
     // until the instance writes nothing, and on a busy Mac that wait is about half of the start of
     // a workspace. A clone of the folder takes a fraction of it. Only MySQL and MariaDB make them.
-    var spares: [String] = []
+    // The freeze asks for the folder of the next spare after each clone, with the number of spares
+    // that it made. So a workspace that Nexus adds during the freeze gets a spare too. The answer
+    // nil ends the spares.
+    var nextSpare: @Sendable (_ made: Int) async -> String? = { _ in nil }
 
     // Returns the spare clones that are complete.
     @discardableResult
@@ -178,8 +181,8 @@ struct DatabaseSnapshot {
             try await waitUntilQuiet()
             try await NexusEngine.cloneOutsideTheActor(source, to: target)
 
-            // A spare that fails is no failure of this clone.
-            for spare in spares where (try? await NexusEngine.cloneOutsideTheActor(source, to: spare)) != nil {
+            // A spare that fails is no failure of this clone. No other spare comes after it.
+            while let spare = await nextSpare(madeSpares.count), (try? await NexusEngine.cloneOutsideTheActor(source, to: spare)) != nil {
                 madeSpares.append(spare)
             }
         } catch {

@@ -277,9 +277,10 @@ extension NexusEngine {
         let (_, client, work) = try await timed("the client of \(tools.id)", owner: owner) { try await runningClient(tools.id) }
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let spares = tools.kind.usesMySQLProtocol ? spareCloneFolders(await neededSpareClones(of: tools.id, key: key, workspace: workspace), of: tools.id) : []
         let freeze = ContinuousClock.now
-        let made = try await DatabaseSnapshot(tools: tools, client: client, source: source, target: target, spares: spares).take()
+        let made = try await DatabaseSnapshot(tools: tools, client: client, source: source, target: target) { made in
+            await self.nextSpareCloneFolder(of: tools.id, key: key, workspace: workspace, made: made)
+        }.take()
         let withSpares = made.isEmpty ? "" : " with \(made.count) spare \(made.count == 1 ? "clone" : "clones")"
 
         setupStepTimes[owner, default: []].append(("the freeze of \(tools.id)\(withSpares)", .now - freeze))

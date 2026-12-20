@@ -219,7 +219,11 @@ extension NexusEngineTests {
     }
 
     private func spareFolders(_ count: Int, of instance: String, in engine: NexusEngine) async throws -> [String] {
-        let folders = await engine.spareCloneFolders(count, of: instance)
+        var folders: [String] = []
+
+        for _ in 0..<count {
+            folders.append(await engine.spareCloneFolder(of: instance))
+        }
 
         for folder in folders {
             try write("data", to: "ibdata1", in: URL(filePath: folder, directoryHint: .isDirectory))
@@ -272,6 +276,28 @@ extension NexusEngineTests {
 
         #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 2)
         #expect(await engine.neededSpareClones(of: "mariadb-11.4", key: "/w", workspace: "start") == 3)
+    }
+
+    @Test func aFreezeAsksForASpareAgainForAWorkspaceThatNexusAddsDuringTheFreeze() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = { (name: String) in
+            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", state: .preparing)
+        }
+        var state = EngineState()
+        state.worktrees["/w"] = SiteWorktrees(workspaces: [workspace("start"), workspace("new")])
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        let first = try #require(await engine.nextSpareCloneFolder(of: "mysql-8.4", key: "/w", workspace: "start", made: 0))
+
+        #expect(await engine.nextSpareCloneFolder(of: "mysql-8.4", key: "/w", workspace: "start", made: 1) == nil)
+
+        try await engine.stateStore.update { $0.worktrees["/w"]?.workspaces.append(workspace("later")) }
+
+        let second = try #require(await engine.nextSpareCloneFolder(of: "mysql-8.4", key: "/w", workspace: "start", made: 1))
+
+        #expect(second != first)
+        #expect(await engine.nextSpareCloneFolder(of: "mysql-8.4", key: "/w", workspace: "start", made: 2) == nil)
     }
 
     @Test func aStartTakesAFreshSpareCloneAndAStartWithoutASpareGetsNone() async throws {
@@ -372,6 +398,53 @@ extension NexusEngineTests {
 
                 #expect(try await databaseClient(engine, id: "mysql-8.4", port: server.port).exists("shop"))
             }
+        }
+    }
+
+    // A write lock of another connection keeps the freeze in its wait. So the third worktree comes
+    // while the freeze runs.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)))
+    func realAWorkspaceThatNexusAddsDuringAFreezeTakesASpareCloneOfThatFreeze() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await committedLaravelApplication(in: root, ignoring: ".env\nvendor\n")
+        let port = freePortAboveNexus()
+        try write("DB_PORT=\(port)\nDB_DATABASE=shop\n", to: ".env", in: shop)
+        let logFile = root.appending(path: "activity.log")
+        let engine = try await engineWithDatabase(root: root, shop: shop, runtime: ("mysql", "8.4"), port: port, activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            _ = try await engine.start("mysql-8.4")
+            let client = try await databaseClient(engine, id: "mysql-8.4", port: port)
+            try await client.query("CREATE DATABASE shop; CREATE TABLE shop.items (id INT PRIMARY KEY)")
+            let flushes = try await flushCount(client)
+            let writer = try DatabaseSession(client)
+            defer { writer.close() }
+
+            try writer.send("LOCK TABLES shop.items WRITE;\nSELECT 'locked';")
+            try #require(await writer.lines(until: "locked", within: .seconds(10)) != nil)
+
+            try await addWorktrees(["one", "two"], in: root, of: shop)
+            await engine.reconcileWorkspaces()
+
+            let freezeWaits = try await eventually {
+                try await client.rows("SELECT COUNT(*) FROM performance_schema.processlist WHERE INFO LIKE 'FLUSH TABLES WITH READ LOCK%'").first?.first == "1"
+            }
+
+            try #require(freezeWaits)
+            try await addWorktrees(["three"], in: root, of: shop)
+            await engine.reconcileWorkspaces()
+            try #require(await records(engine, of: shop).count == 3)
+            try writer.send("UNLOCK TABLES;")
+            try await settle(engine)
+
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(await records(engine, of: shop).map(\.state) == [.ready, .ready, .ready])
+            #expect(try await flushCount(client) == flushes + 1)
+            #expect(log.contains("the freeze of mysql-8.4 with 2 spare clones"))
+            #expect(await engine.spareCloneCounts.isEmpty)
         }
     }
 
