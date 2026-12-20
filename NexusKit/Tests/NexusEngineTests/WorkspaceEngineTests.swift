@@ -3741,7 +3741,7 @@ extension NexusEngineTests {
         try Data(text.utf8).write(to: file)
     }
 
-    private func committedLaravelApplication(in root: URL, ignoring ignored: String) async throws -> URL {
+    func committedLaravelApplication(in root: URL, ignoring ignored: String) async throws -> URL {
         let shop = try await repository(in: root)
         try writeFile("", to: "artisan", in: shop)
         try writeFile("{}", to: "composer.json", in: shop)
@@ -3781,7 +3781,7 @@ extension NexusEngineTests {
         """#
     }
 
-    private func engineWithDatabase(
+    func engineWithDatabase(
         root: URL,
         shop: URL,
         runtime: (name: String, line: String),
@@ -3789,13 +3789,14 @@ extension NexusEngineTests {
         host: String = "shop.test",
         keys: [WorkspaceEnvKey]? = nil,
         redisPort: Int? = nil,
-        serverGate: any WorkspaceServerGate = NoServerGate()
+        serverGate: any WorkspaceServerGate = NoServerGate(),
+        activity: ActivityLog? = nil
     ) async throws -> NexusEngine {
         var state = EngineState()
         state.sites = [Site(host: host, folder: shop, php: "8.5", workspaceKeys: keys)]
         state.ports["\(runtime.name)-\(runtime.line)"] = port
         state.ports["redis-8.2"] = redisPort
-        let engine = try makeSiteEngine(root: root, state: state, serverGate: serverGate)
+        let engine = try makeSiteEngine(root: root, state: state, activity: activity, serverGate: serverGate)
         try await linkRealRuntimes(in: engine.paths)
         try await link(runtime, in: engine)
 

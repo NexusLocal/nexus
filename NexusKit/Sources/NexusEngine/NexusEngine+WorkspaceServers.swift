@@ -59,6 +59,7 @@ extension NexusEngine {
     // clone that did not end is no use, so it gets a new run. Returns nil when the instance has no
     // data and the application does not need it.
     func startServer(of tools: DatabaseTools, port: Int, databases: [WorkspaceDatabase], workspace: String, key: String) async throws -> StartedServer? {
+        let owner = Self.processOwner(key: key, workspace: workspace)
         var server = await record(workspace, key: key)?.servers.first { $0.instance == tools.id }
 
         if let known = server, !known.isComplete || !FileManager.default.fileExists(atPath: known.folder) {
@@ -90,7 +91,7 @@ extension NexusEngine {
             record.databases = others + databases.map { WorkspaceDatabaseCopy(instance: tools.id, name: $0.name) }
         }
 
-        await syncBackgroundProcesses().value
+        await timed("the sync of the programs", owner: owner) { await syncBackgroundProcesses().value }
         return StartedServer(server: server, isNewClone: isNewClone)
     }
 
@@ -207,7 +208,7 @@ extension NexusEngine {
             return nil
         }
 
-        try await clone(tools, to: started.folder)
+        try await clone(tools, to: started.folder, key: key, workspace: workspace)
         try DatabaseSnapshot.removeFilesOfSource(from: started.folder, kind: tools.kind)
 
         if tools.kind == .mongodb {
@@ -228,24 +229,40 @@ extension NexusEngine {
     // One clone of an instance at a time (issue #24). The freeze of MySQL and MariaDB sets two
     // settings of the instance to 0 and puts the old values back after the clone. A second freeze in
     // that time would read 0 as the old values, and the instance would keep them.
-    private func clone(_ tools: DatabaseTools, to target: String) async throws {
-        try await instanceCloneQueues[tools.id, default: SerialQueue()].run {
-            try await self.cloneInTurn(tools, to: target)
-        }.value
+    private func clone(_ tools: DatabaseTools, to target: String, key: String, workspace: String) async throws {
+        let begin = ContinuousClock.now
+        let turn = instanceCloneQueues[tools.id, default: SerialQueue()].run {
+            try await self.cloneInTurn(tools, to: target, key: key, workspace: workspace, queued: begin)
+        }
+
+        try await turn.value
     }
 
     // A stopped instance writes nothing, and it stays stopped. The queue keeps a start of that
     // instance away from the clone.
-    private func cloneInTurn(_ tools: DatabaseTools, to target: String) async throws {
+    private func cloneInTurn(_ tools: DatabaseTools, to target: String, key: String, workspace: String, queued: ContinuousClock.Instant) async throws {
+        let owner = Self.processOwner(key: key, workspace: workspace)
+        setupStepTimes[owner, default: []].append(("the wait for another clone of \(tools.id)", .now - queued))
+
+        // A spare is a clone of a running instance. So a stopped instance, which writes nothing,
+        // needs none, and its clone below takes no freeze.
+        let isRunning = await supervisor.state(of: tools.id)?.isActive == true
+
+        if isRunning, await timed("a spare clone of \(tools.id)", owner: owner, { takeSpareClone(of: tools.id, to: target) }) {
+            return
+        }
+
         let source = RealPath.trimmed(catalog.dataFolder(for: tools.runtime).path(percentEncoded: false))
 
-        let isCloned = try await serialWeb {
-            guard await self.supervisor.state(of: tools.id)?.isActive != true else {
-                return false
-            }
+        let isCloned = try await timed("the queue of the services", owner: owner) {
+            try await serialWeb {
+                guard await self.supervisor.state(of: tools.id)?.isActive != true else {
+                    return false
+                }
 
-            try await Self.cloneOutsideTheActor(source, to: target)
-            return true
+                try await Self.cloneOutsideTheActor(source, to: target)
+                return true
+            }
         }
 
         guard !isCloned else {
@@ -253,14 +270,20 @@ extension NexusEngine {
         }
 
         guard tools.kind != .mongodb else {
-            try await cloneDuringLock(tools, source: source, target: target)
+            try await timed("the lock of \(tools.id)", owner: owner) { try await cloneDuringLock(tools, source: source, target: target) }
             return
         }
 
-        let (_, client, work) = try await runningClient(tools.id)
+        let (_, client, work) = try await timed("the client of \(tools.id)", owner: owner) { try await runningClient(tools.id) }
         defer { try? FileManager.default.removeItem(at: work) }
 
-        try await DatabaseSnapshot(tools: tools, client: client, source: source, target: target).take()
+        let spares = tools.kind.usesMySQLProtocol ? spareCloneFolders(await neededSpareClones(of: tools.id, key: key, workspace: workspace), of: tools.id) : []
+        let freeze = ContinuousClock.now
+        let made = try await DatabaseSnapshot(tools: tools, client: client, source: source, target: target, spares: spares).take()
+        let withSpares = made.isEmpty ? "" : " with \(made.count) spare \(made.count == 1 ? "clone" : "clones")"
+
+        setupStepTimes[owner, default: []].append(("the freeze of \(tools.id)\(withSpares)", .now - freeze))
+        keepSpareClones(made, of: tools.id)
     }
 
     // A sync starts no server during an update or after "Stop all services". So a wait would end
@@ -337,14 +360,14 @@ extension NexusEngine {
         "\(cloneFolder(of: server)).\(deletingExtension)"
     }
 
-    // A clone of a setup that a stop of nexusd did not delete. No record names it any more. A
-    // removal deletes its own clone. So this delete leaves those out. The delete runs outside the
-    // actor, because a clone can hold many files.
+    // A clone of a setup that a stop of nexusd did not delete, and each spare clone of the earlier
+    // run. No record names them. A removal deletes its own clone. So this delete leaves those out.
+    // The delete runs outside the actor, because a clone can hold many files.
     func removeClonesOfEarlierRun() async {
         let ofRemovals = Set(await stateStore.current().databaseRemovals.map { URL(filePath: Self.deletingFolder(of: $0.server)).lastPathComponent })
         let folders = (try? FileManager.default.contentsOfDirectory(at: paths.workspaceData, includingPropertiesForKeys: nil)) ?? []
         let leftovers = folders
-            .filter { $0.pathExtension == Self.deletingExtension }
+            .filter { $0.pathExtension == Self.deletingExtension || Self.isSpareCloneFolder($0.lastPathComponent) }
             .filter { !ofRemovals.contains($0.lastPathComponent) }
 
         Task.detached {

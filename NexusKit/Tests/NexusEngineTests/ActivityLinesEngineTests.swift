@@ -37,12 +37,17 @@ extension NexusEngineTests {
             try await git("worktree", "remove", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
-            #expect(try lines(of: logFile, activity) == [
+            let startLine = "nexusd workspace: The start of the setup of the workspace ticket-123 took "
+            let written = try lines(of: logFile, activity)
+
+            #expect(written.filter { $0.hasPrefix(startLine) }.count == 1)
+            #expect(written.filter { !$0.hasPrefix(startLine) } == [
                 "nexusd workspace: Nexus adds the workspace ticket-123 for the worktree \(path).",
                 "nexusd workspace: Nexus sets up the workspace ticket-123.",
                 "nexusd workspace: The setup of the workspace ticket-123 ended: Ready.",
                 "nexusd workspace: Nexus removes the workspace ticket-123 of the worktree \(path).",
             ])
+            #expect(written.firstIndex { $0.hasPrefix(startLine) } == 2)
         }
     }
 

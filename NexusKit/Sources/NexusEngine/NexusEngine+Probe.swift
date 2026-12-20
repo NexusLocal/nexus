@@ -44,8 +44,9 @@ extension NexusEngine {
         return SiteDatabases.list(configuration, instances: instances)
     }
 
-    // The Site screen asks for the configuration each time it opens, and the probe starts PHP. So
-    // the answer stays until a file that the probe reads changes, or the PHP version of the site.
+    // The Site screen asks for the configuration each time it opens, and the start of each new
+    // workspace asks for the configuration of its main checkout. The probe starts PHP. So the answer
+    // stays until a file that the probe reads changes, or the PHP version of the site.
     func shownConfiguration(of site: Site, folder: String) async throws -> LaravelConfiguration {
         let files = "\(site.usedPHP ?? "") \(Self.configurationDigest(of: folder, in: folder)) \(Self.digest(of: "composer.lock", in: folder) ?? "")"
 

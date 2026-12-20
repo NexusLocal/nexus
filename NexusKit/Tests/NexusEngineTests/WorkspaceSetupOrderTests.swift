@@ -15,6 +15,14 @@ private extension NexusEngine {
     func endYarnInstall() {
         yarnInstallRuns = false
     }
+
+    var spareCloneCounts: [String: Int] {
+        spareClones.mapValues(\.count)
+    }
+
+    func keepSpareCloneOlderThanItsAge(_ folder: String, of instance: String) {
+        spareClones[instance, default: []].append(SpareClone(folder: RealPath.trimmed(folder), madeAt: .now - NexusEngine.spareCloneAge - .seconds(1)))
+    }
 }
 
 // The setups of more workspaces at the same time (issue #24). The start of each setup runs one at
@@ -142,6 +150,228 @@ extension NexusEngineTests {
             #expect(highest.commands == 1)
             #expect(highest.setups == 3)
             #expect(await records(engine, of: shop).map(\.state) == Array(repeating: .ready, count: 3))
+        }
+    }
+
+    @Test func theLineOfAStartNamesTheTimeOfEachStepAndAddsAStepThatRanTwoTimes() {
+        let steps: [(step: String, time: Duration)] = [
+            ("the sync of the programs", .milliseconds(120)),
+            ("the configuration", .milliseconds(1420)),
+            ("git", .milliseconds(20)),
+            ("the freeze of mysql-8.4", .milliseconds(760)),
+            ("the sync of the programs", .milliseconds(180)),
+        ]
+
+        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(2730), steps: steps) == "The start of the setup of the workspace fix took 2.7 s: the sync of the programs 0.3 s, the configuration 1.4 s, the freeze of mysql-8.4 0.8 s.")
+        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(30), steps: [("git", .milliseconds(20))]) == "The start of the setup of the workspace fix took 0.0 s.")
+    }
+
+    @Test func eachNewWorkspaceWritesTheLineOfItsStart() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await siteWithVendor(in: root)
+        let logFile = root.appending(path: "activity.log")
+        let engine = try await setupEngine(root: root, shop: shop, commands: [], activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try await addWorktrees(["one", "two"], in: root, of: shop)
+            try await settle(engine)
+
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(log.contains("The start of the setup of the workspace one took "))
+            #expect(log.contains("The start of the setup of the workspace two took "))
+            #expect(await engine.setupStepTimes.isEmpty)
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
+    func realNewWorkspacesShareOneProbeOfTheMainCheckoutUntilItsConfigurationChanges() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await committedLaravelApplication(in: root, ignoring: ".env\nvendor\n")
+        try write("APP_NAME=Shop\n", to: ".env", in: shop)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.5")]
+        let engine = try makeSiteEngine(root: root, state: state)
+        try await linkRealRuntimes(in: engine.paths)
+        let main = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            try await addWorktrees(["one", "two"], in: root, of: shop)
+            try await settle(engine)
+
+            let first = try #require(await engine.shownConfigurations[main])
+            let notIsolated = WorkspaceState.notIsolated("The connection main does not use a Nexus database instance.")
+
+            #expect(await records(engine, of: shop).map(\.state) == [notIsolated, notIsolated])
+
+            try write("APP_NAME=Shop\nAPP_DEBUG=true\n", to: ".env", in: shop)
+            try await addWorktrees(["three"], in: root, of: shop)
+            try await settle(engine)
+
+            let second = try #require(await engine.shownConfigurations[main])
+
+            #expect(second.files != first.files)
+            #expect(await records(engine, of: shop).map(\.state) == [notIsolated, notIsolated, notIsolated])
+        }
+    }
+
+    private func spareFolders(_ count: Int, of instance: String, in engine: NexusEngine) async throws -> [String] {
+        let folders = await engine.spareCloneFolders(count, of: instance)
+
+        for folder in folders {
+            try write("data", to: "ibdata1", in: URL(filePath: folder, directoryHint: .isDirectory))
+        }
+
+        return folders
+    }
+
+    private func pathExists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+
+    private func spareRoot(of folder: String) -> String {
+        (folder as NSString).deletingLastPathComponent
+    }
+
+    private func flushCount(_ client: DatabaseClient) async throws -> Int {
+        let rows = try await client.rows("SHOW GLOBAL STATUS LIKE 'Com_flush'")
+
+        return try #require(rows.first?.last.flatMap { Int($0) })
+    }
+
+    @Test func aStartMakesASpareForEachOtherNewWorkspaceOfItsSiteWithoutACloneOfTheInstance() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = { (instance: String, isComplete: Bool) in
+            WorkspaceDatabaseServer(instance: instance, folder: "/clones/\(instance)/", port: 20000, account: .standard, isComplete: isComplete)
+        }
+        let workspace = { (name: String, state: WorkspaceState, servers: [WorkspaceDatabaseServer]) in
+            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", state: state, servers: servers)
+        }
+        var state = EngineState()
+        state.worktrees["/w"] = SiteWorktrees(workspaces: [
+            workspace("start", .preparing, []),
+            workspace("new", .preparing, []),
+            workspace("begun", .preparing, [server("mysql-8.4", false)]),
+            workspace("other-instance", .preparing, [server("mariadb-11.4", true)]),
+            workspace("cloned", .preparing, [server("mysql-8.4", true)]),
+            workspace("ready", .ready, []),
+        ])
+        state.worktrees["/many"] = SiteWorktrees(workspaces: (1...12).map { workspace("w\($0)", .preparing, []) })
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 3)
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/other", workspace: "start") == 0)
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/many", workspace: "w1") == NexusEngine.mostSpareClones)
+
+        await engine.keepSpareClones(try await spareFolders(1, of: "mysql-8.4", in: engine), of: "mysql-8.4")
+        await engine.keepSpareCloneOlderThanItsAge(try await spareFolders(1, of: "mysql-8.4", in: engine)[0], of: "mysql-8.4")
+
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 2)
+        #expect(await engine.neededSpareClones(of: "mariadb-11.4", key: "/w", workspace: "start") == 3)
+    }
+
+    @Test func aStartTakesAFreshSpareCloneAndAStartWithoutASpareGetsNone() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let data = await engine.paths.workspaceData
+        let spare = try await spareFolders(1, of: "mysql-8.4", in: engine)[0]
+        let target = data.appending(path: "one/mysql-8.4", directoryHint: .isDirectory).path(percentEncoded: false)
+        let otherTarget = data.appending(path: "two/mysql-8.4", directoryHint: .isDirectory).path(percentEncoded: false)
+
+        await engine.keepSpareClones([spare], of: "mysql-8.4")
+
+        #expect(await engine.takeSpareClone(of: "mysql-8.4", to: target))
+        #expect(try String(contentsOf: URL(filePath: target).appending(path: "ibdata1"), encoding: .utf8) == "data")
+        #expect(!pathExists(spareRoot(of: spare)))
+        #expect(await engine.spareCloneCounts.isEmpty)
+        #expect(await !engine.takeSpareClone(of: "mysql-8.4", to: otherTarget))
+        #expect(await !engine.takeSpareClone(of: "mariadb-11.4", to: otherTarget))
+        #expect(!pathExists(otherTarget))
+    }
+
+    @Test func aSpareCloneOlderThanItsAgeGoesAndNoStartTakesIt() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let spare = try await spareFolders(1, of: "mysql-8.4", in: engine)[0]
+        let target = await engine.paths.workspaceData.appending(path: "one/mysql-8.4", directoryHint: .isDirectory).path(percentEncoded: false)
+
+        await engine.keepSpareCloneOlderThanItsAge(spare, of: "mysql-8.4")
+
+        #expect(await !engine.takeSpareClone(of: "mysql-8.4", to: target))
+        #expect(!pathExists(target))
+        #expect(await engine.spareCloneCounts.isEmpty)
+        #expect(await eventually { !pathExists(spareRoot(of: spare)) })
+    }
+
+    @Test func anUpdateOfAnInstanceRemovesItsSpareClonesAndKeepsTheSpareClonesOfOtherInstances() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let mysql = try await spareFolders(2, of: "mysql-8.4", in: engine)
+        let mariadb = try await spareFolders(1, of: "mariadb-11.4", in: engine)
+
+        await engine.keepSpareClones(mysql, of: "mysql-8.4")
+        await engine.keepSpareClones(mariadb, of: "mariadb-11.4")
+        await engine.discardSpareClones(of: "mysql-8.4")
+
+        #expect(await engine.spareCloneCounts == ["mariadb-11.4": 1])
+        #expect(await eventually { mysql.allSatisfy { !pathExists(spareRoot(of: $0)) } })
+        #expect(pathExists(mariadb[0]))
+    }
+
+    @Test func theStartOfNexusdDeletesTheSpareClonesOfTheEarlierRun() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let spare = try await spareFolders(1, of: "mysql-8.4", in: engine)[0]
+        let clone = await engine.paths.workspaceData.appending(path: "three/mysql-8.4", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
+
+        await engine.removeClonesOfEarlierRun()
+
+        #expect(await eventually { !pathExists(spareRoot(of: spare)) })
+        #expect(exists(clone))
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)))
+    func realNewWorkspacesOfOneSiteTakeTheSpareClonesOfTheFirstFreeze() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await committedLaravelApplication(in: root, ignoring: ".env\nvendor\n")
+        let port = freePortAboveNexus()
+        try write("DB_PORT=\(port)\nDB_DATABASE=shop\n", to: ".env", in: shop)
+        let logFile = root.appending(path: "activity.log")
+        let engine = try await engineWithDatabase(root: root, shop: shop, runtime: ("mysql", "8.4"), port: port, activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            _ = try await engine.start("mysql-8.4")
+            let client = try await databaseClient(engine, id: "mysql-8.4", port: port)
+            try await client.query("CREATE DATABASE shop")
+            let flushes = try await flushCount(client)
+
+            try await addWorktrees(["one", "two", "three"], in: root, of: shop)
+            try await settle(engine)
+
+            let workspaces = await records(engine, of: shop)
+            let log = try String(contentsOf: logFile, encoding: .utf8)
+
+            #expect(workspaces.map(\.state) == [.ready, .ready, .ready])
+            #expect(try await flushCount(client) == flushes + 1)
+            #expect(log.contains("the freeze of mysql-8.4 with 2 spare clones"))
+            #expect(await engine.spareCloneCounts.isEmpty)
+
+            for workspace in workspaces {
+                let server = try #require(workspace.servers.first { $0.instance == "mysql-8.4" })
+
+                #expect(try await databaseClient(engine, id: "mysql-8.4", port: server.port).exists("shop"))
+            }
         }
     }
 

@@ -154,6 +154,10 @@ public actor NexusEngine {
     // One clone of the data folder of an instance at a time. The freeze of an instance changes two
     // of its settings and puts them back, and a second freeze in that time would keep the wrong ones.
     var instanceCloneQueues: [String: SerialQueue] = [:]
+    // The spare clones of each instance, from the freeze of an earlier start (issue #24).
+    var spareClones: [String: [SpareClone]] = [:]
+    // The time of each step of the start of a setup, with the owner of the workspace as the key.
+    var setupStepTimes: [String: [(step: String, time: Duration)]] = [:]
     // A setup runs an install of Yarn now. Two of these installs at the same time break the cache
     // that they share.
     var yarnInstallRuns = false
@@ -1595,6 +1599,7 @@ public actor NexusEngine {
 
         updatingServices.insert(id)
         defer { updatingServices.remove(id) }
+        discardSpareClones(of: id)
 
         let cause = Self.updateCause(of: id)
 

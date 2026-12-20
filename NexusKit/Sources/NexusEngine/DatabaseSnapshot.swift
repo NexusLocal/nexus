@@ -102,13 +102,20 @@ struct DatabaseSnapshot {
     let client: DatabaseClient
     let source: String
     let target: String
+    // More clones from the same freeze, for the next new workspaces (issue #24). A freeze waits
+    // until the instance writes nothing, and on a busy Mac that wait is about half of the start of
+    // a workspace. A clone of the folder takes a fraction of it. Only MySQL and MariaDB make them.
+    var spares: [String] = []
 
-    func take() async throws {
+    // Returns the spare clones that are complete.
+    @discardableResult
+    func take() async throws -> [String] {
         if tools.kind.usesMySQLProtocol {
-            try await takeDuringFreeze()
-        } else {
-            try await takeInBackupMode()
+            return try await takeDuringFreeze()
         }
+
+        try await takeInBackupMode()
+        return []
     }
 
     // What belongs to the server of the source and not to a new server. A MySQL server takes its
@@ -138,7 +145,7 @@ struct DatabaseSnapshot {
     // after the lock, so it gets no error. A transaction that stays open during the clone ends as
     // after a crash: the new server rolls it back. The lock does not stop the writes of the server
     // itself, so the clone waits until nothing is left to write.
-    private func takeDuringFreeze() async throws {
+    private func takeDuringFreeze() async throws -> [String] {
         let session = try DatabaseSession(client)
         defer { session.close() }
 
@@ -155,11 +162,17 @@ struct DatabaseSnapshot {
         }
 
         var failure: (any Error)?
+        var madeSpares: [String] = []
 
         do {
             try await client.query("SET GLOBAL innodb_max_dirty_pages_pct_lwm = 0; SET GLOBAL innodb_max_dirty_pages_pct = 0")
             try await waitUntilQuiet()
             try await NexusEngine.cloneOutsideTheActor(source, to: target)
+
+            // A spare that fails is no failure of this clone.
+            for spare in spares where (try? await NexusEngine.cloneOutsideTheActor(source, to: spare)) != nil {
+                madeSpares.append(spare)
+            }
         } catch {
             failure = error
         }
@@ -170,13 +183,18 @@ struct DatabaseSnapshot {
         let heldTheLock = await session.lines(until: "nexus-end", within: .seconds(5)) != nil
         _ = try? await client.query("SET GLOBAL innodb_max_dirty_pages_pct = \(limits[0]); SET GLOBAL innodb_max_dirty_pages_pct_lwm = \(limits[1])")
 
-        if let failure {
-            throw failure
-        }
+        // A spare of a freeze that did not hold can hold a part of a write.
+        guard failure == nil, heldTheLock else {
+            madeSpares.forEach { try? FileManager.default.removeItem(atPath: $0) }
 
-        guard heldTheLock else {
+            if let failure {
+                throw failure
+            }
+
             throw RuntimeError.unsupported("The freeze of \(tools.id) ended before the clone was complete, so Nexus made no clone. Retry when \(tools.id) runs.")
         }
+
+        return madeSpares
     }
 
     // A client that gave no answer in time has no error text.

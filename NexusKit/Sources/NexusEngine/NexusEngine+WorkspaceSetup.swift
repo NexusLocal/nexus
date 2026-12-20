@@ -113,9 +113,12 @@ extension NexusEngine {
     private func startSetup(of next: (key: String, workspace: Workspace)) async {
         let worktree = next.workspace.worktree
         let stop = SetupStop()
+        let begin = ContinuousClock.now
+        let owner = Self.processOwner(key: next.key, workspace: next.workspace.name)
 
         runningSetups[worktree] = RunningSetup(key: next.key, name: next.workspace.name, stop: stop)
         openSetups += 1
+        setupStepTimes[owner] = nil
 
         // git can remove the worktree without Nexus. Claude Code does this at the end of a
         // session. The watch finds that removal. The setup then stops (issue #12).
@@ -123,16 +126,17 @@ extension NexusEngine {
 
         // A setup needs the servers of its workspace. So it starts a stopped workspace as a
         // normal start. The workspace stops again at the end of its setup (issue #13).
-        let startProblem = await startForSetup(next.workspace, key: next.key)
+        let startProblem = await timed("the start of a stopped workspace", owner: owner) { await startForSetup(next.workspace, key: next.key) }
 
         // A worker reads the .env one time. So a worker that runs during a setup keeps the old
         // values. The workspace is in Preparing now, so the sync stops its programs.
-        await syncBackgroundProcesses().value
+        await timed("the sync of the programs", owner: owner) { await syncBackgroundProcesses().value }
 
         // A sync can wait for a stop or a probe, and git can move or remove the worktree in
         // that time. A clone for a record that is gone would stay for ever.
         guard !watchingStopped, !stop.isStopped, let workspace = await preparingRecord(like: next.workspace, key: next.key) else {
             endSetupRun(in: worktree)
+            setupStepTimes[owner] = nil
 
             if !watchingStopped {
                 await endSetupMarks(key: next.key, name: next.workspace.name)
@@ -145,18 +149,49 @@ extension NexusEngine {
         activity?.write("workspace", "Nexus sets up the workspace \(workspace.name).")
 
         // A removal cancels this task. So a wait or a probe of the setup ends at once.
-        let start = Task { await self.runStart(of: workspace, key: next.key, stop: stop, startProblem: startProblem) }
+        let start = Task { await self.runStart(of: workspace, key: next.key, stop: stop, startProblem: startProblem, begin: begin) }
 
         runningSetups[worktree]?.task = start
         await start.value
         startWaitingRests()
     }
 
-    private func runStart(of workspace: Workspace, key: String, stop: SetupStop, startProblem: String?) async {
+    private func runStart(of workspace: Workspace, key: String, stop: SetupStop, startProblem: String?, begin: ContinuousClock.Instant) async {
         let started = await startSetUp(workspace, key: key, stop: stop, startProblem: startProblem)
 
+        activity?.write("workspace", Self.startTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: Self.processOwner(key: key, workspace: workspace.name)) ?? []))
         runningSetups[workspace.worktree]?.waits = true
         waitingSetups.append(started)
+    }
+
+    // The starts run one at a time, so a slow step delays each new workspace after it (issue #24).
+    // The activity log names the time of each step, also of a step that ran two times. A step below
+    // 0.05 s is left out.
+    func timed<Result>(_ step: String, owner: String, _ work: () async throws -> Result) async rethrows -> Result {
+        let begin = ContinuousClock.now
+        defer { setupStepTimes[owner, default: []].append((step, .now - begin)) }
+
+        return try await work()
+    }
+
+    static func startTimeText(_ name: String, total: Duration, steps: [(step: String, time: Duration)]) -> String {
+        var sums: [(step: String, time: Duration)] = []
+
+        for (step, time) in steps {
+            if let index = sums.firstIndex(where: { $0.step == step }) {
+                sums[index].time += time
+            } else {
+                sums.append((step, time))
+            }
+        }
+
+        let shown = sums.filter { $0.time >= .milliseconds(50) }.map { "\($0.step) \(seconds($0.time))" }
+
+        return "The start of the setup of the workspace \(name) took \(seconds(total))\(shown.isEmpty ? "" : ": \(shown.joined(separator: ", "))")."
+    }
+
+    private static func seconds(_ time: Duration) -> String {
+        "\((time.timeInterval * 10).rounded() / 10) s"
     }
 
     // A setup that must stop runs its rest at once, also without a free place. That rest ends at its
@@ -1139,14 +1174,29 @@ extension NexusEngine {
 
         let mainFolder = RealPath.of(main)
         let folder = Self.applicationFolder(mainFolder, of: site, in: workspace)
-        let probed = try await configuration(of: site, folder: mainFolder)
-        let plan = try await envPlan(workspace: workspace.name, configuration: probed, mainFolder: mainFolder, workspaceFolder: folder, ownKeys: Self.ownKeyValues(of: sites))
+        let owner = Self.processOwner(key: key, workspace: workspace.name)
+
+        // The answer of the main checkout is the same for each new workspace while its files do
+        // not change. The starts run one at a time, so a new probe for each one made 25 new
+        // workspaces wait about a minute longer on a busy Mac (issue #24). The check of the
+        // worktree in the rest of the setup still runs its own probe.
+        let probed = try await timed("the configuration", owner: owner) { try await shownConfiguration(of: site, folder: mainFolder) }
+        let plan = try await timed("the plan", owner: owner) {
+            try await envPlan(workspace: workspace.name, configuration: probed, mainFolder: mainFolder, workspaceFolder: folder, ownKeys: Self.ownKeyValues(of: sites))
+        }
 
         guard let git = await GitTool.executable() else {
             throw RuntimeError.unsupported(GitTool.missing)
         }
 
-        guard try await GitTool.ignores(".env", in: folder, git: git) else {
+        // These checks do not depend on each other, and each one waits for a program. The starts
+        // run one at a time, so together they save up to a second for each new workspace on a busy
+        // Mac (issue #24). Redis comes after the check of git, because it can start Redis.
+        async let ignoresEnv = timed("git", owner: owner) { try await GitTool.ignores(".env", in: folder, git: git) }
+        async let preset = timed("the background processes", owner: owner) { await presetCommands(probed, in: folder) }
+        async let foundInstances = timed("the plan", owner: owner) { try await serverInstances(of: plan) }
+
+        guard try await ignoresEnv else {
             workspace.state = .notIsolated("git does not ignore .env, so Nexus does not write that file.")
             workspace.configurationDigest = Self.configurationDigest(of: folder, in: workspace.worktree)
             return nil
@@ -1154,24 +1204,28 @@ extension NexusEngine {
 
         let ownKeys = sites.flatMap { $0.workspaceKeys ?? [] }
         let earlierRedisIndexes = workspace.redisIndexesOnInstances
-        let instances = try await serverInstances(of: plan)
-        let redis = try await redisChoice(for: plan, of: workspace)
+        let current = workspace
+        let redis = try await timed("Redis", owner: owner) { try await redisChoice(for: plan, of: current) }
+        let instances = try await foundInstances
 
-        workspace.backgroundPreset = await presetCommands(probed, in: folder)
+        workspace.backgroundPreset = await preset
         workspace.database = plan.database
 
         // The names of a workspace and of the main site are the same (D66). So a command needs the
         // port of the server with the main database to reach the database of the workspace.
         let mainPort = plan.databases.first(where: \.isDefault)?.port
+        let choosing = workspace
 
-        workspace = try await assignNumbers(
-            to: workspace,
-            key: key,
-            redis: redis,
-            portTexts: Self.textsWithPorts(of: sites, preset: workspace.backgroundPreset ?? []),
-            servers: instances.map(\.tools.id),
-            databaseServer: instances.first { $0.mainPort == mainPort }?.tools.id
-        )
+        workspace = try await timed("the ports", owner: owner) {
+            try await assignNumbers(
+                to: choosing,
+                key: key,
+                redis: redis,
+                portTexts: Self.textsWithPorts(of: sites, preset: choosing.backgroundPreset ?? []),
+                servers: instances.map(\.tools.id),
+                databaseServer: instances.first { $0.mainPort == mainPort }?.tools.id
+            )
+        }
 
         let servers = instances.compactMap { instance in
             workspace.ports[instance.tools.id].map { (tools: instance.tools, mainPort: instance.mainPort, port: $0) }
