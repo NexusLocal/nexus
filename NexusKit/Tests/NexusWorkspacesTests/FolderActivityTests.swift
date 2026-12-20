@@ -41,6 +41,39 @@ struct FolderActivityTests {
         #expect(Date().timeIntervalSince(last) > 3000)
     }
 
+    @Test func aChangeUpToTheEndOfAnInstallOfNexusDoesNotCountAndALaterChangeCounts() throws {
+        let vendor = try folder()
+        defer { try? FileManager.default.removeItem(at: vendor.deletingLastPathComponent()) }
+        try setOld(vendor)
+        let path = vendor.path(percentEncoded: false)
+
+        try Data("{}".utf8).write(to: vendor.appending(path: "laravel/installed.json"))
+        let installed = try #require(FolderActivity.lastChange(in: [path]))
+
+        #expect(FolderActivity.lastChange(in: [path], after: [path: installed]) == nil)
+        #expect(FolderActivity.lastChange(in: [path], after: ["/another/folder": installed]) == installed)
+
+        try FileManager.default.setAttributes([.modificationDate: installed.addingTimeInterval(2)], ofItemAtPath: vendor.appending(path: "laravel").path(percentEncoded: false))
+
+        let later = try #require(FolderActivity.lastChange(in: [path], after: [path: installed]))
+        #expect(later > installed)
+    }
+
+    @Test func anInstallOfNexusGivesNoWait() async throws {
+        let vendor = try folder()
+        defer { try? FileManager.default.removeItem(at: vendor.deletingLastPathComponent()) }
+        try setOld(vendor)
+        let path = vendor.path(percentEncoded: false)
+        let clock = ContinuousClock()
+
+        try Data("{}".utf8).write(to: vendor.appending(path: "laravel/installed.json"))
+        let start = clock.now
+
+        await FolderActivity.waitUntilQuiet([path], quiet: .seconds(5), after: [path: .now])
+
+        #expect(clock.now - start < .seconds(1))
+    }
+
     @Test func anOldFolderOrNoFolderGivesNoWait() async throws {
         let vendor = try folder()
         defer { try? FileManager.default.removeItem(at: vendor.deletingLastPathComponent()) }

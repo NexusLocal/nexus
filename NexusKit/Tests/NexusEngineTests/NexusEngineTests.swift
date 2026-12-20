@@ -1264,12 +1264,12 @@ private extension NexusEngine {
 
     func startWorkThatGoesOnAfterAStop() {
         settingUpWorkspaces = true
-        runningCommand = ("/worktree", Task { throw CancellationError() })
+        runningCommands["/worktree"] = Task { throw CancellationError() }
         cloningServers.insert("/clone")
     }
 
     func setRunsWorkspaceCommands(_ runs: Bool) {
-        runsWorkspaceCommands = runs
+        workspaceCommandRuns = runs ? 1 : 0
     }
 }
 

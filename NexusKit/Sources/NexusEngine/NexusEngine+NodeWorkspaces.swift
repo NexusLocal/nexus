@@ -27,16 +27,19 @@ extension NexusEngine {
         let earlierRedisIndexes = workspace.redisIndexesOnInstances
         let instances = try await serverInstances(of: plan)
 
-        (workspace.redisIndexes, workspace.redisInstances) = try await redisIndexes(for: plan, of: workspace, state: state)
+        let redis = try await redisChoice(for: plan, of: workspace)
+        let mainPort = plan.databases.first(where: \.isDefault)?.port
+
         workspace.backgroundPreset = []
         workspace.database = plan.database
-        workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: []), servers: instances.map(\.tools.id), of: workspace, state: state)
-
-        if let mainPort = plan.databases.first(where: \.isDefault)?.port, let instance = instances.first(where: { $0.mainPort == mainPort }) {
-            workspace.ports[Self.databasePortName] = workspace.ports[instance.tools.id]
-        }
-
-        try await recordAssignments(of: workspace, key: key)
+        workspace = try await assignNumbers(
+            to: workspace,
+            key: key,
+            redis: redis,
+            portTexts: Self.textsWithPorts(of: sites, preset: []),
+            servers: instances.map(\.tools.id),
+            databaseServer: instances.first { $0.mainPort == mainPort }?.tools.id
+        )
 
         let servers = instances.compactMap { instance in
             workspace.ports[instance.tools.id].map { (tools: instance.tools, mainPort: instance.mainPort, port: $0) }

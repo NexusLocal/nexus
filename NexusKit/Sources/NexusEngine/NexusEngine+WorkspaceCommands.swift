@@ -9,7 +9,7 @@ import NexusSupervisor
 // fails stops the list and gives a warning. The next setup goes on with that command. A command
 // runs one time, because a command such as a change of a domain cannot always run two times.
 extension NexusEngine {
-    // A command can wait for ever, and the setups run one at a time.
+    // A command can wait for ever, and it then keeps one of the places for the rest of a setup.
     private static let commandTimeLimit: Duration = .seconds(30 * 60)
 
     // The list comes from the site until it ends in this workspace. So a correction of a command that
@@ -44,13 +44,14 @@ extension NexusEngine {
 
         // The ports of this setup come from before the database clone, and the list can have changed
         // in that time. A {port:<name>} without a number would reach the shell as text.
-        workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: workspace.backgroundPreset ?? []), of: workspace, state: state)
-        try? await recordAssignments(of: workspace, key: key)
+        if let assigned = try? await assignNumbers(to: workspace, key: key, portTexts: Self.textsWithPorts(of: sites, preset: workspace.backgroundPreset ?? [])) {
+            workspace.ports = assigned.ports
+        }
 
         let log = "workspace-\(host)"
 
-        runsWorkspaceCommands = true
-        defer { runsWorkspaceCommands = false }
+        workspaceCommandRuns += 1
+        defer { workspaceCommandRuns -= 1 }
 
         for command in pending {
             guard database != nil || !command.contains(WorkspaceKeys.databasePlaceholder) else {
@@ -156,8 +157,8 @@ extension NexusEngine {
         "workspace-removals-\(host)"
     }
 
-    // A setup can run a command of another workspace at the same time. So this run does not replace
-    // runningCommand, which a stop of nexusd ends.
+    // A setup can run a command of another workspace at the same time. So this run has no entry in
+    // runningCommands, which a stop of nexusd ends.
     private func runBeforeRemoval(_ command: Command) async throws {
         let task = Task { try await CommandRunner.run(command) }
         let limit = Task {
@@ -247,7 +248,7 @@ extension NexusEngine {
     private func runWithTimeLimit(_ command: Command, in worktree: String) async throws -> CommandOutput {
         let limit = Task {
             try await Task.sleep(for: Self.commandTimeLimit)
-            runningCommand?.task.cancel()
+            runningCommands[worktree]?.cancel()
         }
         defer { limit.cancel() }
 
@@ -267,11 +268,12 @@ extension NexusEngine {
     // A program of a setup is its own process group, so it stays after nexusd stops. The next start
     // would then run it a second time in the same folder. So a stop of nexusd ends that program. The
     // same applies to a worktree that git removes, because the program would make that folder again.
+    // A setup runs one program at a time in its worktree, so the worktree is the key.
     func run(_ command: Command, in worktree: String) async throws -> CommandOutput {
         let task = Task { try await CommandRunner.run(command) }
 
-        runningCommand = (worktree, task)
-        defer { runningCommand = nil }
+        runningCommands[worktree] = task
+        defer { runningCommands[worktree] = nil }
 
         return try await task.value
     }

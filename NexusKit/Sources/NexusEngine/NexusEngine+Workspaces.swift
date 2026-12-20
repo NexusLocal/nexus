@@ -12,7 +12,7 @@ extension NexusEngine {
         worktreeWatcher?.stop()
         worktreeWatcher = nil
         watchingStopped = true
-        runningCommand?.task.cancel()
+        runningCommands.values.forEach { $0.cancel() }
         worktreeWatchers = [:]
         configurationWatcher = nil
         wordPressWatcher?.stop()
@@ -174,8 +174,8 @@ extension NexusEngine {
             // first for this step.
             emptyingRedisIndexes.formUnion(removedIndexes)
 
-            if removed.values.joined().contains(where: { $0.worktree == runningCommand?.worktree }) {
-                runningCommand?.task.cancel()
+            for workspace in removed.values.joined() {
+                runningCommands[workspace.worktree]?.cancel()
             }
 
             if change?.changed ?? true {

@@ -315,8 +315,7 @@ extension NexusEngine {
 
         let commands = Self.backgroundCommandGroups(of: phpSites, preset: plan.preset).devServers
 
-        plan.ports = freePorts(for: WorkspaceKeys.portNames(in: commands), keeping: plan.ports, in: await stateStore.current())
-        mainDevServerPlans[key] = plan
+        plan = await storeMainPlan(plan, portNames: WorkspaceKeys.portNames(in: commands), keeping: plan.ports, key: key, ofDevServer: true)
 
         let list = BackgroundList(owner: Self.processOwner(key: key, workspace: nil), workspace: nil, host: site.host, log: "main-\(site.host)", folder: plan.folder, worktree: ProjectFolder.worktree(holding: plan.folder)?.root, node: site.node, database: nil, ports: plan.ports)
 

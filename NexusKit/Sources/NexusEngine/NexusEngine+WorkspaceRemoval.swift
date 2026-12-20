@@ -216,11 +216,11 @@ extension NexusEngine {
     private func setupEnded(in worktree: String) async -> Bool {
         let deadline = ContinuousClock.now + Self.setupStopWait
 
-        while runningSetupWorktree == worktree, ContinuousClock.now < deadline {
+        while runningSetups[worktree] != nil, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
         }
 
-        return runningSetupWorktree != worktree
+        return runningSetups[worktree] == nil
     }
 
     // git stopped its delete but removed its admin folder. So the folder is no worktree any more. It
@@ -404,7 +404,7 @@ extension NexusEngine {
         }
 
         while cloningServers.contains(server.folder) {
-            setupIsOutdated = true
+            markSetupsOutdated { $0.key == removal.site && $0.name == removal.workspace }
             try? await Task.sleep(for: .milliseconds(100))
         }
 

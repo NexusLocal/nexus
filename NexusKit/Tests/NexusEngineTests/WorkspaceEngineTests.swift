@@ -220,7 +220,7 @@ extension NexusEngineTests {
 
             let setup = Task { await engine.reconcileWorkspaces() }
 
-            while await engine.runningCommand == nil {
+            while await engine.runningCommands.isEmpty {
                 try await Task.sleep(for: .milliseconds(10))
             }
 
@@ -252,7 +252,7 @@ extension NexusEngineTests {
 
             let setup = Task { await engine.reconcileWorkspaces() }
 
-            while await engine.runningCommand == nil {
+            while await engine.runningCommands.isEmpty {
                 try await Task.sleep(for: .milliseconds(10))
             }
 
@@ -1878,7 +1878,7 @@ extension NexusEngineTests {
             try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
             await engine.reconcileWorkspaces()
 
-            while await engine.runningCommand == nil {
+            while await engine.runningCommands.isEmpty {
                 try await Task.sleep(for: .milliseconds(10))
             }
 
@@ -3888,6 +3888,39 @@ extension NexusEngineTests {
     }
 
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
+    func realWorkspacesThatAreNewAtTheSameTimeGetTheirOwnRedisIndexes() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (shop, engine, _) = try await redisApplication(in: root, port: freePort())
+        let names = ["one", "two", "three", "four"]
+
+        try await whileRunning(engine) {
+            _ = await engine.handle(.start(service: "redis-8.2"))
+            try await settle(engine)
+
+            for name in names {
+                try await git("worktree", "add", "-q", "-b", name, root.appending(path: name).path(percentEncoded: false), in: shop)
+            }
+
+            try await settle(engine)
+
+            let workspaces = try #require(await engine.stateStore.current().worktrees[RealPath.of(shop)]?.workspaces)
+            let indexes = workspaces.flatMap(\.redisIndexes.values)
+
+            #expect(workspaces.map(\.state) == Array(repeating: .ready, count: 4))
+            #expect(indexes.count == 8)
+            #expect(Set(indexes) == Set(16..<24))
+
+            for workspace in workspaces {
+                let cache = try #require(workspace.redisIndexes["REDIS_CACHE_DB"])
+                let env = try String(contentsOf: URL(filePath: "\(workspace.worktree)/.env"), encoding: .utf8)
+
+                #expect(env.contains("REDIS_CACHE_DB=\(cache)\n"))
+            }
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
     func aRealWorkspaceSkipsAnIndexWithKeysAndTheIndexesOfTheMainSite() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -4137,7 +4170,7 @@ extension NexusEngineTests {
 
             let setup = Task { await engine.reconcileWorkspaces() }
 
-            while await engine.runningSetupKey == nil {
+            while await engine.runningSetups.isEmpty {
                 try await Task.sleep(for: .milliseconds(1))
             }
 
@@ -6364,7 +6397,7 @@ extension NexusEngine {
 
 extension NexusEngine {
     var workspaceWorkRuns: Bool {
-        reconcilingWorkspaces || settingUpWorkspaces || processSync != nil
+        reconcilingWorkspaces || settingUpWorkspaces || openSetups > 0 || processSync != nil
     }
 
     func useWorktreeRemovalCheck(_ check: @escaping @Sendable () async -> Bool) {

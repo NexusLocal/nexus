@@ -131,17 +131,32 @@ public actor NexusEngine {
     var watchingStopped = false
     var settingUpWorkspaces = false
     var setupAgain = false
-    var runningSetupKey: String?
-    // The worktree of the setup that runs now. Its commands can call wp and composer through the
-    // links in bin/. nexusd must not refuse them (Phase 4, 3e).
-    var runningSetupWorktree: String?
+    // Each setup that runs now, with its worktree as the key (issue #24). The commands of a setup
+    // can call wp and composer through the links in bin/. nexusd must not refuse them (Phase 4, 3e).
     // A removal stops the setup of its worktree before git deletes it (issue #12).
-    var runningSetupStop: SetupStop?
-    var runningSetupTask: Task<Workspace, Never>?
-    var setupIsOutdated = false
+    var runningSetups: [String: RunningSetup] = [:]
+    // The setups after their start that wait for a place for their rest, in the order of their start.
+    var waitingSetups: [StartedSetup] = []
+    // The worktrees of the setups whose result is not stored yet. No new setup starts for them.
+    var endingSetups: Set<String> = []
+    // nexusd could not store the result of a setup. No new setup starts until the next trigger.
+    var setupsHalted = false
+    // The setups in their rest, and each setup from its start to the end of its last step.
+    var setupRests = 0
+    var openSetups = 0
+    // The most setups that run their rest at the same time.
+    let setupLimit: Int
     // A stop can end a command of a setup halfway, for example a migration. The next setup then runs
-    // that command again.
-    var runsWorkspaceCommands = false
+    // that command again. This counts the setups that run their commands now.
+    var workspaceCommandRuns = 0
+    // One choice of ports or Redis indexes at a time, from its read of the state to its write.
+    var numberQueue = SerialQueue()
+    // One clone of the data folder of an instance at a time. The freeze of an instance changes two
+    // of its settings and puts them back, and a second freeze in that time would keep the wrong ones.
+    var instanceCloneQueues: [String: SerialQueue] = [:]
+    // A setup runs an install of Yarn now. Two of these installs at the same time break the cache
+    // that they share.
+    var yarnInstallRuns = false
     // The change of the links in the posts of a WordPress workspace after Ready, with its progress
     // from 0 to 1. The key is the owner of the processes of that workspace (Phase 4, 3e).
     var linkChanges: [String: Task<Void, Never>] = [:]
@@ -155,7 +170,8 @@ public actor NexusEngine {
     // The tables of a dump file for the sheet "Import a database", with the file, its size and its
     // date as the key. One entry for each file.
     var dumpTableReads: [String: Task<[String]?, Error>] = [:]
-    var runningCommand: (worktree: String, task: Task<CommandOutput, Error>)?
+    // The program that a setup runs now in each worktree: an install or a command of the site.
+    var runningCommands: [String: Task<CommandOutput, Error>] = [:]
     // The background processes that nexusd started, the run of the sync that changes them, and what
     // stops one of them. An entry in processProblems has the owner of the process as its key.
     var runningProcesses: [String: BackgroundProcess] = [:]
@@ -438,6 +454,7 @@ public actor NexusEngine {
         helperRetryDelay: Duration = .seconds(5),
         workspaceFolderQuiet: Duration = .seconds(6),
         siteEditSettle: Duration = .seconds(2),
+        setupLimit: Int = 3,
         serverGate: any WorkspaceServerGate = NoServerGate(),
         dumpLibrarySource: URL? = nil,
         servesDumpPage: Bool = false,
@@ -467,6 +484,7 @@ public actor NexusEngine {
         self.helperRetryDelay = helperRetryDelay
         self.workspaceFolderQuiet = workspaceFolderQuiet
         self.siteEditSettle = siteEditSettle
+        self.setupLimit = max(1, setupLimit)
         self.serverGate = serverGate
         self.dumpLibrarySource = dumpLibrarySource
         self.unregister = unregister

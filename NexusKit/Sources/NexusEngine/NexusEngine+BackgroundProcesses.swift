@@ -272,13 +272,13 @@ extension NexusEngine {
     // writes in that time makes git stop with "Directory not empty". Vite does this each time,
     // because it reacts to the removal of its config file. So nexusd watches each worktree with a
     // program in it. The first deleted file reports at once, at each depth of the worktree. A setup
-    // writes too. So the worktree of the running setup also gets a watch (issue #12).
+    // writes too. So the worktree of each setup that runs also gets a watch (issue #12).
     func watchWorktrees() {
         guard !watchingStopped else {
             return
         }
 
-        let worktrees = Set(runningProcesses.values.compactMap(\.worktree) + [runningSetupWorktree].compactMap(\.self))
+        let worktrees = Set(runningProcesses.values.compactMap(\.worktree) + runningSetups.keys)
             .subtracting(removingWorktrees)
             .subtracting(removalsByNexus)
 
@@ -775,9 +775,7 @@ extension NexusEngine {
         let kept = plan.ports.merging(plan.reverbPort.map { ["reverb": $0] } ?? [:]) { _, fixed in fixed }
 
         // A probe can take 30 seconds, and a setup can record a port in that time.
-        plan.ports = freePorts(for: names, keeping: kept, in: await stateStore.current())
-        mainProcessPlans[key] = plan
-        return plan
+        return await storeMainPlan(plan, portNames: names, keeping: kept, key: key, ofDevServer: false)
     }
 
     // A probe can take 30 seconds before it fails, and each request and each setup wait for a sync.

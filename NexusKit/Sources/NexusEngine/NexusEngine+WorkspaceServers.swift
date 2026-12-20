@@ -47,15 +47,18 @@ extension NexusEngine {
         return instances
     }
 
+    // The server of a workspace after its start. isNewClone tells that this setup made the clone.
+    struct StartedServer {
+        let server: WorkspaceDatabaseServer
+        let isNewClone: Bool
+    }
+
+    // The server of a workspace for one instance, in the start of a setup (issue #24): the clone of
+    // the instance and the start of the server. It does not wait until the server takes connections.
     // A second setup keeps a finished clone, because that clone holds the data of the workspace. A
-    // clone that did not end is no use, so it gets a new run. With emptying, each database of the
-    // application on the clone is made again without tables, one time for each server.
-    // The dump comes only when the server loads it. So a workspace that has its data needs neither
-    // the file nor its check. A WordPress dump goes through the filter of its links. The tables that
-    // the filter did not change go into the record before the server counts as done, so WP-CLI
-    // changes them also after a stop of nexusd.
-    @discardableResult
-    func prepareServer(of tools: DatabaseTools, port: Int, databases: [WorkspaceDatabase], workspace: String, key: String, emptying: Bool = false, dump: WorkspaceDumpSource? = nil, owner: String = "") async throws -> WorkspaceLinks? {
+    // clone that did not end is no use, so it gets a new run. Returns nil when the instance has no
+    // data and the application does not need it.
+    func startServer(of tools: DatabaseTools, port: Int, databases: [WorkspaceDatabase], workspace: String, key: String) async throws -> StartedServer? {
         var server = await record(workspace, key: key)?.servers.first { $0.instance == tools.id }
 
         if let known = server, !known.isComplete || !FileManager.default.fileExists(atPath: known.folder) {
@@ -88,6 +91,20 @@ extension NexusEngine {
         }
 
         await syncBackgroundProcesses().value
+        return StartedServer(server: server, isNewClone: isNewClone)
+    }
+
+    // The rest of the work for that server, in the rest of a setup: the wait for the server and the
+    // work in its databases. With emptying, each database of the application on the clone is made
+    // again without tables, one time for each server.
+    // The dump comes only when the server loads it. So a workspace that has its data needs neither
+    // the file nor its check. A WordPress dump goes through the filter of its links. The tables that
+    // the filter did not change go into the record before the server counts as done, so WP-CLI
+    // changes them also after a stop of nexusd.
+    func finishServer(_ started: StartedServer, of tools: DatabaseTools, databases: [WorkspaceDatabase], workspace: String, key: String, emptying: Bool, dump: WorkspaceDumpSource?, owner: String) async throws -> WorkspaceLinks? {
+        let server = started.server
+        let isNewClone = started.isNewClone
+
         try await waitForServer(tools, port: server.port)
 
         // A MongoDB database exists from its first write. So a database of the application that is
@@ -208,9 +225,18 @@ extension NexusEngine {
         return finished
     }
 
+    // One clone of an instance at a time (issue #24). The freeze of MySQL and MariaDB sets two
+    // settings of the instance to 0 and puts the old values back after the clone. A second freeze in
+    // that time would read 0 as the old values, and the instance would keep them.
+    private func clone(_ tools: DatabaseTools, to target: String) async throws {
+        try await instanceCloneQueues[tools.id, default: SerialQueue()].run {
+            try await self.cloneInTurn(tools, to: target)
+        }.value
+    }
+
     // A stopped instance writes nothing, and it stays stopped. The queue keeps a start of that
     // instance away from the clone.
-    private func clone(_ tools: DatabaseTools, to target: String) async throws {
+    private func cloneInTurn(_ tools: DatabaseTools, to target: String) async throws {
         let source = RealPath.trimmed(catalog.dataFolder(for: tools.runtime).path(percentEncoded: false))
 
         let isCloned = try await serialWeb {

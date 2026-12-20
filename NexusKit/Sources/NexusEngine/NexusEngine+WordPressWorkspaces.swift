@@ -64,7 +64,7 @@ extension NexusEngine {
     // Returns nil when the workspace is not isolated. Nexus then makes no server for it.
     func writeWordPressConfig(of workspace: inout Workspace, site: Site, sites: [Site], key: String, state: EngineState) async throws -> WrittenEnv? {
         workspace.backgroundPreset = []
-        workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: []), of: workspace, state: state)
+        workspace = try await assignNumbers(to: workspace, key: key, portTexts: Self.textsWithPorts(of: sites, preset: []))
 
         guard let folders = fileFolders(of: workspace, key: key, sites: sites) else {
             return nil
@@ -104,16 +104,25 @@ extension NexusEngine {
         let earlierRedisIndexes = workspace.redisIndexesOnInstances
         let instances = try await serverInstances(of: plan)
 
-        (workspace.redisIndexes, workspace.redisInstances) = try await redisIndexes(for: plan, of: workspace, state: state)
-        workspace.database = plan.database
-        workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: []), servers: instances.map(\.tools.id), of: workspace, state: state)
-
-        guard let instance = instances.first, let serverPort = workspace.ports[instance.tools.id] else {
+        guard let instance = instances.first else {
             throw RuntimeError.unsupported("Nexus has no database instance on port \(mainPort).")
         }
 
-        workspace.ports[Self.databasePortName] = serverPort
-        try await recordAssignments(of: workspace, key: key)
+        let redis = try await redisChoice(for: plan, of: workspace)
+
+        workspace.database = plan.database
+        workspace = try await assignNumbers(
+            to: workspace,
+            key: key,
+            redis: redis,
+            portTexts: Self.textsWithPorts(of: sites, preset: []),
+            servers: instances.map(\.tools.id),
+            databaseServer: instance.tools.id
+        )
+
+        guard let serverPort = workspace.ports[instance.tools.id] else {
+            throw RuntimeError.unsupported("Nexus has no database instance on port \(mainPort).")
+        }
 
         let host = workspace.hosts(of: sites, tld: state.tld).first ?? site.host
         let url = Self.url(for: host, in: state)

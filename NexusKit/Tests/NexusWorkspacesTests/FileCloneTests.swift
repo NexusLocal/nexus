@@ -73,6 +73,72 @@ struct FileCloneTests {
         #expect(try String(contentsOf: root.appending(path: "copy/vendor/a/file.php"), encoding: .utf8) == "file")
     }
 
+    private func setOld(_ path: String) {
+        let old = timespec(tv_sec: Int(Date().timeIntervalSince1970) - 3600, tv_nsec: 0)
+
+        _ = utimensat(AT_FDCWD, path, [old, old], AT_SYMLINK_NOFOLLOW)
+    }
+
+    private func vendorWithOldTimes(in root: URL) throws -> URL {
+        let source = root.appending(path: "vendor", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: source.appending(path: "laravel/framework/src/Illuminate"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: source.appending(path: "bin"), withIntermediateDirectories: true)
+        try Data("<?php".utf8).write(to: source.appending(path: "laravel/framework/src/Illuminate/Foundation.php"))
+        try Data("{}".utf8).write(to: source.appending(path: "laravel/framework/composer.json"))
+        try FileManager.default.createSymbolicLink(atPath: source.appending(path: "bin/pest").path(percentEncoded: false), withDestinationPath: "../laravel/framework/composer.json")
+
+        let items = FileManager.default.enumerator(at: source, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+
+        for item in items + [source] {
+            setOld(item.path(percentEncoded: false))
+        }
+
+        return source
+    }
+
+    @Test func aFolderCloneKeepsTheTimesOfItsFoldersSoItIsNoWriteOfAnotherProgram() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try vendorWithOldTimes(in: root)
+        let target = root.appending(path: "worktree/vendor").path(percentEncoded: false)
+
+        try FileClone.clone(source.path(percentEncoded: false), to: target)
+
+        let last = try #require(FolderActivity.lastChange(in: [target]))
+        #expect(last == FolderActivity.lastChange(in: [source.path(percentEncoded: false)]))
+        #expect(Date().timeIntervalSince(last) > 3000)
+    }
+
+    @Test func aLinkAndAFolderThatChangeBeforeTheCloneGetsItsNameKeepTheTimesOfTheSource() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try vendorWithOldTimes(in: root)
+        let target = root.appending(path: "worktree/vendor").path(percentEncoded: false)
+
+        try FileClone.clone(source.path(percentEncoded: false), to: target) { clone in
+            try FileManager.default.removeItem(atPath: "\(clone)/bin/pest")
+            try FileManager.default.createSymbolicLink(atPath: "\(clone)/bin/pest", withDestinationPath: "../laravel/framework/src")
+            try FileManager.default.removeItem(atPath: "\(clone)/laravel/framework/composer.json")
+        }
+
+        let last = try #require(FolderActivity.lastChange(in: [target]))
+        #expect(Date().timeIntervalSince(last) > 3000)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: "\(target)/bin/pest") == "../laravel/framework/src")
+    }
+
+    @Test func aWriteAfterTheCloneIsAChange() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try vendorWithOldTimes(in: root)
+        let target = root.appending(path: "worktree/vendor").path(percentEncoded: false)
+
+        try FileClone.clone(source.path(percentEncoded: false), to: target)
+        try Data("{}".utf8).write(to: URL(filePath: "\(target)/laravel/new.json"))
+
+        let last = try #require(FolderActivity.lastChange(in: [target]))
+        #expect(Date().timeIntervalSince(last) < 60)
+    }
+
     @Test func aMissingFileGivesAnErrorAndNoFileAtTheTarget() throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

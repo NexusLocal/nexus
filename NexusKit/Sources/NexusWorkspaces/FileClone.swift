@@ -39,7 +39,59 @@ public enum FileClone {
         }
 
         try prepare(part)
+        keepFolderTimes(of: source, in: part)
         try move(part, to: target)
+    }
+
+    // clonefile gives each folder in a clone the time of the clone. A file keeps its time. The wait
+    // for another program that writes vendor reads the times of the folders (FolderActivity).
+    // Without this step that wait would count each clone of Nexus as a write (issue #24). So each
+    // folder and each link that the wait reads gets the time of its source. prepare can make a link
+    // again, and that link then has a new time too.
+    static func keepFolderTimes(of source: String, in clone: String) {
+        var info = stat()
+
+        guard lstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+            return
+        }
+
+        copyTime(of: source, to: clone)
+
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let folder = URL(filePath: source, directoryHint: .isDirectory)
+
+        guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true }) else {
+            return
+        }
+
+        for case let url as URL in items {
+            if items.level >= FolderActivity.depth {
+                items.skipDescendants()
+            }
+
+            let values = try? url.resourceValues(forKeys: keys)
+
+            guard values?.isDirectory == true || values?.isSymbolicLink == true else {
+                continue
+            }
+
+            let item = url.pathComponents.suffix(items.level).joined(separator: "/")
+
+            copyTime(of: "\(source)/\(item)", to: "\(clone)/\(item)")
+        }
+    }
+
+    // The time of a link itself, not of the file behind it.
+    private static func copyTime(of source: String, to target: String) {
+        var info = stat()
+
+        guard lstat(source, &info) == 0 else {
+            return
+        }
+
+        let times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), info.st_mtimespec]
+
+        _ = utimensat(AT_FDCWD, target, times, AT_SYMLINK_NOFOLLOW)
     }
 
     private static func move(_ part: String, to target: String) throws {

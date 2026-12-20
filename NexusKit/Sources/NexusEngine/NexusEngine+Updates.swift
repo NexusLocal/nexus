@@ -20,7 +20,7 @@ extension NexusEngine {
     var isBusy: Bool {
         openRequests > 0
             || !runningTasks.isEmpty
-            || runsWorkspaceCommands
+            || workspaceCommandRuns > 0
             || databaseRemovalRun != nil
             || !removingWorktrees.isEmpty
             || !copyTargets.isEmpty

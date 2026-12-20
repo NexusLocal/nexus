@@ -100,14 +100,24 @@ extension NexusEngine {
         // wait until it stops.
         let installFolders = Set(Self.installers.map(\.folder)).sorted().map { "\(folders.worktree)/\($0)" }
 
+        // An install of Nexus itself changes its folder. That change is no write of another program,
+        // so the wait leaves it out (issue #24).
+        var ownInstalls: [String: Date] = [:]
+
         for installer in installers where !stops() {
             // The install before this one can give the packages that an earlier probe needed.
             if Self.newLockFile(of: installer, in: folders, workspace: workspace) != nil {
-                await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet)
+                await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
                 await beforeInstall(&workspace)
             }
 
-            guard let warning = await install(installer, folders: folders, git: git, workspace: workspace, key: key, runs: installs) else {
+            let installed = await install(installer, folders: folders, git: git, workspace: workspace, key: key, runs: installs)
+
+            if installed.ran {
+                ownInstalls["\(folders.worktree)/\(installer.folder)"] = .now
+            }
+
+            guard let warning = installed.warning else {
                 continue
             }
 
@@ -118,7 +128,7 @@ extension NexusEngine {
             }
         }
 
-        await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet)
+        await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
         await waitForAutoload(in: folders.worktree, stops: stops)
 
         workspace.warnings = warnings
@@ -417,7 +427,15 @@ extension NexusEngine {
     // the lock file after a run that worked, because a new setup must not run npm ci again. That
     // command removes node_modules first. Composer and npm run the scripts of the project, and a
     // script can use the database of the main site in a workspace that is not isolated (D48).
-    private func install(_ installer: Installer, folders: FileFolders, git: URL, workspace: Workspace, key: String, runs: Bool = true) async -> String? {
+    private func install(_ installer: Installer, folders: FileFolders, git: URL, workspace: Workspace, key: String, runs: Bool = true) async -> (warning: String?, ran: Bool) {
+        var ran = false
+        let warning = await installWarning(installer, folders: folders, git: git, workspace: workspace, key: key, runs: runs, ran: &ran)
+
+        return (warning, ran)
+    }
+
+    // ran tells that the tool started, also when it failed. Its folder then has changes of Nexus.
+    private func installWarning(_ installer: Installer, folders: FileFolders, git: URL, workspace: Workspace, key: String, runs: Bool, ran: inout Bool) async -> String? {
         let lockFile = installer.lockFile
 
         guard let digest = Self.newLockFile(of: installer, in: folders, workspace: workspace) else {
@@ -464,6 +482,21 @@ extension NexusEngine {
                 return nil
             }
 
+            let isYarn = installer.tool == .yarn
+
+            if isYarn {
+                guard await takeYarnInstall(in: workspace.worktree) else {
+                    return nil
+                }
+            }
+
+            defer {
+                if isYarn {
+                    yarnInstallRuns = false
+                }
+            }
+
+            ran = true
             _ = try await run(command, in: workspace.worktree)
             try await updateRecord(of: workspace.name, key: key) { record in
                 record.installedLockFiles[lockFile] = digest
@@ -473,6 +506,28 @@ extension NexusEngine {
             Self.removeLeftover(of: installer, in: folders.worktree, worktree: workspace.worktree)
             return "\(installer.folder) does not fit \(lockFile), and the install failed: \(ErrorText.plain(error))"
         }
+    }
+
+    // The setups of more workspaces run their installs at the same time (issue #24). Each workspace
+    // has its own vendor and node_modules, and the tools share only their cache. Two installs at the
+    // same time with a new cache worked for Composer, npm and pnpm. Two installs of Yarn 1 both
+    // failed with "the file appears to be corrupt". So one install of Yarn runs at a time. A setup
+    // that must stop leaves the wait. Returns false then.
+    func takeYarnInstall(in worktree: String) async -> Bool {
+        while yarnInstallRuns {
+            guard !setupStops(in: worktree) else {
+                return false
+            }
+
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+
+        guard !setupStops(in: worktree) else {
+            return false
+        }
+
+        yarnInstallRuns = true
+        return true
     }
 
     // The .git file of a worktree goes first when git removes it. An install that still ran then

@@ -24,7 +24,7 @@ extension NexusEngineTests {
     }
 
     // A page of the dumps takes a free port. So it never meets a Nexus that runs on this Mac.
-    func makeSiteEngine(root: URL, state: EngineState = EngineState(), runtimes: [(name: String, line: String)] = [], supervisor: ProcessSupervisor = ProcessSupervisor(), processSupervisor: ProcessSupervisor = ProcessSupervisor(), dumpLibrarySource: URL? = nil, servesDumpPage: Bool = false, activity: ActivityLog? = nil, serverGate: any WorkspaceServerGate = NoServerGate()) throws -> NexusEngine {
+    func makeSiteEngine(root: URL, state: EngineState = EngineState(), runtimes: [(name: String, line: String)] = [], supervisor: ProcessSupervisor = ProcessSupervisor(), processSupervisor: ProcessSupervisor = ProcessSupervisor(), dumpLibrarySource: URL? = nil, servesDumpPage: Bool = false, activity: ActivityLog? = nil, serverGate: any WorkspaceServerGate = NoServerGate(), workspaceFolderQuiet: Duration = .zero, setupLimit: Int = 3) throws -> NexusEngine {
         let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory), pharLinks: root)
         try paths.createFolders()
         var state = state
@@ -54,8 +54,9 @@ extension NexusEngineTests {
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
-            workspaceFolderQuiet: .zero,
+            workspaceFolderQuiet: workspaceFolderQuiet,
             siteEditSettle: .zero,
+            setupLimit: setupLimit,
             serverGate: serverGate,
             dumpLibrarySource: dumpLibrarySource,
             servesDumpPage: servesDumpPage,

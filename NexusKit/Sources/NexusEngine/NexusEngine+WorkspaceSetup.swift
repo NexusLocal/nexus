@@ -39,16 +39,53 @@ enum SetupPriority: CaseIterable {
     }
 }
 
-// The setup of a new workspace, one at a time, after git adds its worktree. A workspace that Nexus
-// cannot isolate keeps its domain, and it shows the reason (D48). A site that is no Laravel
-// application gets no .env (D54).
+// One setup that runs now, from its start to the end of its rest (issue #24).
+struct RunningSetup {
+    let key: String
+    let name: String
+    // A removal asks the setup of its worktree to stop (issue #12).
+    let stop: SetupStop
+    // The task of the start, and then the task of the rest. A removal cancels it.
+    var task: Task<Void, Never>?
+    // The setup had its start and waits for a place for its rest. It runs nothing in that time, so a
+    // command in its worktree is then a command of the user.
+    var waits = false
+    // The settings of the site changed during the setup. The workspace gets a new setup.
+    var isOutdated = false
+}
+
+// What the start of a setup gives to its rest.
+struct StartedSetup {
+    let key: String
+    var workspace: Workspace
+    let stop: SetupStop
+    let installs: Bool
+    var data: NexusEngine.StartedData?
+    var clone: NexusEngine.StartedClone?
+    var failure: (any Error)?
+}
+
+// The setup of a workspace, after git adds its worktree. A workspace that Nexus cannot isolate keeps
+// its domain, and it shows the reason (D48). A site that is no Laravel application gets no .env
+// (D54).
+//
+// A setup has two parts (issue #24). The start gives the workspace its numbers, its .env, its files
+// and its database server. One start runs at a time, so a new workspace waits only for the starts
+// before it. The rest waits for the server and the files, runs the installs, checks the
+// configuration and runs the commands. The rest of at most setupLimit setups runs at the same time.
 extension NexusEngine {
     static let firstWorkspacePort = NexusVariant.current.firstWorkspacePort
     static let firstSharePort = NexusVariant.current.firstSharePort
     static let databasePortName = "database"
 
-    // A setup can take long, so it runs next to the watch of the worktrees.
+    // A setup can take long, so it runs next to the watch of the worktrees. This is the trigger from
+    // outside the setups. So it also ends the stop after a result that nexusd could not store.
     func startWorkspaceSetups() {
+        setupsHalted = false
+        continueWorkspaceSetups()
+    }
+
+    private func continueWorkspaceSetups() {
         guard !settingUpWorkspaces else {
             setupAgain = true
             return
@@ -58,96 +95,166 @@ extension NexusEngine {
         Task { await runWorkspaceSetups() }
     }
 
-    // A state that nexusd cannot store ends the run. The workspace stays in Preparing, and the
-    // next trigger tries again. Without this end, the same workspace would run again and again.
+    // The start of each setup runs here, one after the other. The rest of a setup has its own task.
     private func runWorkspaceSetups() async {
         defer { settingUpWorkspaces = false }
 
         repeat {
             setupAgain = false
 
-            while !watchingStopped, let next = await nextPreparingWorkspace() {
-                let stop = SetupStop()
-
-                runningSetupKey = next.key
-                runningSetupWorktree = next.workspace.worktree
-                runningSetupStop = stop
-
-                // git can remove the worktree without Nexus. Claude Code does this at the end of a
-                // session. The watch finds that removal. The setup then stops (issue #12).
-                watchWorktrees()
-
-                // A setup needs the servers of its workspace. So it starts a stopped workspace as a
-                // normal start. The workspace stops again at the end of its setup (issue #13).
-                let startProblem = await startForSetup(next.workspace, key: next.key)
-
-                // A worker reads the .env one time. So a worker that runs during a setup keeps the old
-                // values. The workspace is in Preparing now, so the sync stops its programs.
-                await syncBackgroundProcesses().value
-
-                // A sync can wait for a stop or a probe, and git can move or remove the worktree in
-                // that time. A clone for a record that is gone would stay for ever.
-                guard !watchingStopped, !stop.isStopped, let workspace = await preparingRecord(like: next.workspace, key: next.key) else {
-                    endSetupRun()
-
-                    if !watchingStopped {
-                        await endSetupMarks(key: next.key, name: next.workspace.name)
-                    }
-
-                    continue
-                }
-
-                activity?.write("workspace", "Nexus sets up the workspace \(workspace.name).")
-
-                // A removal cancels this task. So a wait or a probe of the setup ends at once.
-                let setup = Task { await self.setUp(workspace, key: next.key, startProblem: startProblem) }
-                runningSetupTask = setup
-                let finished = await setup.value
-                endSetupRun()
-
-                // A stop of nexusd also stops the database servers of a running setup. That failure
-                // says nothing about the workspace. So the workspace stays in Preparing for the next
-                // start. The line of the stop of nexusd tells why the setup has no end.
-                guard !watchingStopped else {
-                    return
-                }
-
-                // The result of a stopped setup says nothing about the workspace. A removal that git
-                // refuses starts the setup again. A folder without its .git file gets no new setup.
-                // So its record names the repair, unless git removes the worktree now (issue #12).
-                if let stopped = Self.stopResult(of: stop, worktree: workspace.worktree) {
-                    setupIsOutdated = false
-                    activity?.write("workspace", Self.setupEndText(workspace.name, result: stopped))
-
-                    if stopped == .worktreeGone, FileManager.default.fileExists(atPath: workspace.worktree), await !worktreeRemovalCheck(workspace.worktree) {
-                        try? await updateRecord(of: workspace.name, key: next.key) { record in
-                            record.state = .notIsolated(Self.noGitFileText)
-                        }
-                        publishSites()
-                    }
-
-                    await endSetupMarks(key: next.key, name: workspace.name)
-                    continue
-                }
-
-                let result = await store(finished, key: next.key)
-                activity?.write("workspace", Self.setupEndText(workspace.name, result: result))
-
-                guard result != .notSaved else {
-                    return
-                }
-
-                await applyWorkspaceSites()
-                publishSites()
-
-                // A change during the setup must stop this workspace before its programs start.
-                await checkConfigurations()
-                await endSetupMarks(key: next.key, name: workspace.name)
-                await syncBackgroundProcesses().value
+            while !watchingStopped, let next = await nextSetup() {
+                await startSetup(of: next)
             }
 
             await startLinkChanges()
         } while setupAgain
+    }
+
+    private func startSetup(of next: (key: String, workspace: Workspace)) async {
+        let worktree = next.workspace.worktree
+        let stop = SetupStop()
+
+        runningSetups[worktree] = RunningSetup(key: next.key, name: next.workspace.name, stop: stop)
+        openSetups += 1
+
+        // git can remove the worktree without Nexus. Claude Code does this at the end of a
+        // session. The watch finds that removal. The setup then stops (issue #12).
+        watchWorktrees()
+
+        // A setup needs the servers of its workspace. So it starts a stopped workspace as a
+        // normal start. The workspace stops again at the end of its setup (issue #13).
+        let startProblem = await startForSetup(next.workspace, key: next.key)
+
+        // A worker reads the .env one time. So a worker that runs during a setup keeps the old
+        // values. The workspace is in Preparing now, so the sync stops its programs.
+        await syncBackgroundProcesses().value
+
+        // A sync can wait for a stop or a probe, and git can move or remove the worktree in
+        // that time. A clone for a record that is gone would stay for ever.
+        guard !watchingStopped, !stop.isStopped, let workspace = await preparingRecord(like: next.workspace, key: next.key) else {
+            endSetupRun(in: worktree)
+
+            if !watchingStopped {
+                await endSetupMarks(key: next.key, name: next.workspace.name)
+            }
+
+            openSetups -= 1
+            return
+        }
+
+        activity?.write("workspace", "Nexus sets up the workspace \(workspace.name).")
+
+        // A removal cancels this task. So a wait or a probe of the setup ends at once.
+        let start = Task { await self.runStart(of: workspace, key: next.key, stop: stop, startProblem: startProblem) }
+
+        runningSetups[worktree]?.task = start
+        await start.value
+        startWaitingRests()
+    }
+
+    private func runStart(of workspace: Workspace, key: String, stop: SetupStop, startProblem: String?) async {
+        let started = await startSetUp(workspace, key: key, stop: stop, startProblem: startProblem)
+
+        runningSetups[workspace.worktree]?.waits = true
+        waitingSetups.append(started)
+    }
+
+    // A setup that must stop runs its rest at once, also without a free place. That rest ends at its
+    // first check, after the clone of the files. So a removal does not wait for other setups, and a
+    // stop of nexusd leaves no setup in the wait.
+    private func startWaitingRests() {
+        while let index = nextWaitingSetup() {
+            let started = waitingSetups.remove(at: index)
+            let worktree = started.workspace.worktree
+
+            setupRests += 1
+            runningSetups[worktree]?.waits = false
+            runningSetups[worktree]?.task = Task { await self.runRest(of: started) }
+        }
+    }
+
+    private func nextWaitingSetup() -> Int? {
+        if let stopped = waitingSetups.firstIndex(where: { setupStops(in: $0.workspace.worktree) }) {
+            return stopped
+        }
+
+        guard setupRests < setupLimit else {
+            return nil
+        }
+
+        return Self.firstWaitingSetup(in: waitingSetups.map(\.workspace))
+    }
+
+    // The order of issue #13, and inside each group the order of the starts.
+    static func firstWaitingSetup(in workspaces: [Workspace]) -> Int? {
+        SetupPriority.allCases.lazy.compactMap { wanted in
+            workspaces.firstIndex { SetupPriority(of: $0) == wanted }
+        }.first
+    }
+
+    // The place of this setup is free after its last step. Then the next rest starts, and a setup
+    // that nobody waits for can run its start.
+    private func runRest(of started: StartedSetup) async {
+        let worktree = started.workspace.worktree
+        let finished = await finishSetUp(started)
+        let isOutdated = runningSetups[worktree]?.isOutdated == true
+
+        // The record is in Preparing until its result is stored. No second setup must start for it
+        // in that time.
+        endingSetups.insert(worktree)
+        endSetupRun(in: worktree)
+        await endSetup(finished, key: started.key, stop: started.stop, isOutdated: isOutdated)
+        endingSetups.remove(worktree)
+
+        setupRests -= 1
+        openSetups -= 1
+        startWaitingRests()
+        continueWorkspaceSetups()
+    }
+
+    private func endSetup(_ finished: Workspace, key: String, stop: SetupStop, isOutdated: Bool) async {
+        // A stop of nexusd also stops the database servers of a running setup. That failure
+        // says nothing about the workspace. So the workspace stays in Preparing for the next
+        // start. The line of the stop of nexusd tells why the setup has no end.
+        guard !watchingStopped else {
+            return
+        }
+
+        // The result of a stopped setup says nothing about the workspace. A removal that git
+        // refuses starts the setup again. A folder without its .git file gets no new setup.
+        // So its record names the repair, unless git removes the worktree now (issue #12).
+        if let stopped = Self.stopResult(of: stop, worktree: finished.worktree) {
+            activity?.write("workspace", Self.setupEndText(finished.name, result: stopped))
+
+            if stopped == .worktreeGone, FileManager.default.fileExists(atPath: finished.worktree), await !worktreeRemovalCheck(finished.worktree) {
+                try? await updateRecord(of: finished.name, key: key) { record in
+                    record.state = .notIsolated(Self.noGitFileText)
+                }
+                publishSites()
+            }
+
+            await endSetupMarks(key: key, name: finished.name)
+            return
+        }
+
+        let result = await store(finished, key: key, isOutdated: isOutdated)
+        activity?.write("workspace", Self.setupEndText(finished.name, result: result))
+
+        // A state that nexusd cannot store stops the new setups. The workspace stays in Preparing,
+        // and the next trigger tries again. Without this stop, the same workspace would run again
+        // and again.
+        guard result != .notSaved else {
+            setupsHalted = true
+            return
+        }
+
+        await applyWorkspaceSites()
+        publishSites()
+
+        // A change during the setup must stop this workspace before its programs start.
+        await checkConfigurations()
+        await endSetupMarks(key: key, name: finished.name)
+        await syncBackgroundProcesses().value
     }
 
     // A record without a site or without its folders waits, for example while its disk is not
@@ -155,18 +262,31 @@ extension NexusEngine {
     // that changes its links waits for that change, because both use its database. The end of the
     // change starts the setups again (Phase 4, 3e). A worktree that git removes now gets no setup. A
     // worktree without its .git file gets none either (issue #12). While a new build of the app waits
-    // for the restart of nexusd, no new setup starts. The new nexusd does it (issue #13).
-    private func nextPreparingWorkspace() async -> (key: String, workspace: Workspace)? {
+    // for the restart of nexusd, no new setup starts. The new nexusd does it (issue #13). A workspace
+    // with a setup that runs or that stores its result gets no second setup (issue #24).
+    //
+    // A setup that nobody waits for comes from a change of a site, and it can start the database
+    // servers of a stopped workspace. So it runs its start only when a place for its rest is free.
+    // Then at most setupLimit stopped workspaces run for a setup at the same time.
+    private func nextSetup() async -> (key: String, workspace: Workspace)? {
         guard updateBuild == nil else {
             return nil
         }
 
         let state = await stateStore.current()
+
+        guard !setupsHalted else {
+            return nil
+        }
+
         let exists = { (path: String) in FileManager.default.fileExists(atPath: path) }
         let sites = resolvedSites(state).map(\.site).filter { exists(ProjectFolder.projectFolder(of: $0)) }
         let keys = Set(sites.map(ProjectFolder.workspaceKey(of:)))
         let waits = { (key: String, workspace: Workspace) in
-            self.linkChanges[Self.processOwner(key: key, workspace: workspace.name)] != nil || self.isRemoved(workspace.worktree)
+            self.linkChanges[Self.processOwner(key: key, workspace: workspace.name)] != nil
+                || self.isRemoved(workspace.worktree)
+                || self.runningSetups[workspace.worktree] != nil
+                || self.endingSetups.contains(workspace.worktree)
         }
         let preparing = keys.sorted().flatMap { key in
             (state.worktrees[key]?.workspaces ?? [])
@@ -174,7 +294,15 @@ extension NexusEngine {
                 .map { (key: key, workspace: $0) }
         }
 
-        return Self.firstSetup(of: preparing)
+        guard let next = Self.firstSetup(of: preparing) else {
+            return nil
+        }
+
+        guard SetupPriority(of: next.workspace) == .awaited || setupRests + waitingSetups.count < setupLimit else {
+            return nil
+        }
+
+        return next
     }
 
     // Many workspaces can wait for a setup at the same time, for example after a change of a site.
@@ -234,28 +362,39 @@ extension NexusEngine {
     // stops when a removal asks for it or when the .git file of the worktree is gone. The clone runs
     // outside the actor. So it gets this check as a function.
     func setupStopCheck(for worktree: String) -> @Sendable () -> Bool {
-        let stop = runningSetupWorktree == worktree ? runningSetupStop : nil
+        let stop = runningSetups[worktree]?.stop
 
         return { stop?.isStopped == true || !FileManager.default.fileExists(atPath: "\(worktree)/.git") }
     }
 
-    // The removal asks the setup of the worktree to stop. It also ends the command of that setup.
+    // The removal asks the setup of the worktree to stop. It also ends the command of that setup. A
+    // setup that waits for its rest runs that rest now, and it ends there.
     func stopSetup(in worktree: String) {
-        if runningSetupWorktree == worktree {
-            runningSetupStop?.stop()
-            runningSetupTask?.cancel()
+        if let setup = runningSetups[worktree] {
+            setup.stop.stop()
+            setup.task?.cancel()
+            startWaitingRests()
         }
 
-        if runningCommand?.worktree == worktree {
-            runningCommand?.task.cancel()
+        runningCommands[worktree]?.cancel()
+    }
+
+    // A setup works in the worktree: in its start or in its rest. A command there can be a command
+    // of that setup. During the wait between the two parts the setup runs nothing.
+    func setupWorks(in worktree: String) -> Bool {
+        runningSetups[worktree].map { !$0.waits } ?? false
+    }
+
+    // A change of the site or a removal of a database server during a setup. The result of that
+    // setup is then out of date.
+    func markSetupsOutdated(where isOutdated: (RunningSetup) -> Bool) {
+        for (worktree, setup) in runningSetups where isOutdated(setup) {
+            runningSetups[worktree]?.isOutdated = true
         }
     }
 
-    private func endSetupRun() {
-        runningSetupKey = nil
-        runningSetupWorktree = nil
-        runningSetupStop = nil
-        runningSetupTask = nil
+    private func endSetupRun(in worktree: String) {
+        runningSetups[worktree] = nil
         watchWorktrees()
     }
 
@@ -333,10 +472,8 @@ extension NexusEngine {
     // A setup can take long, and git can change the branch or move the worktree in that time. So
     // only the results of the setup go into the record. A moved worktree needs a new setup. The
     // worktree can be gone by now. The record then stays gone.
-    private func store(_ finished: Workspace, key: String) async -> SetupResult {
-        let isOutdated = setupIsOutdated
+    private func store(_ finished: Workspace, key: String, isOutdated: Bool) async -> SetupResult {
         let stored = isOutdated ? .preparing : finished.state
-        setupIsOutdated = false
 
         do {
             let found = try await stateStore.update { state in
@@ -372,12 +509,12 @@ extension NexusEngine {
     }
 
     // New keys and new hosts of a site must also reach the workspaces that exist. A second setup
-    // keeps the Redis indexes and the ports of a workspace. A setup that runs now started with the
-    // old values, so it gets a new run.
+    // keeps the Redis indexes and the ports of a workspace. Each setup of these sites that runs now
+    // started with the old values, so it gets a new run.
     // settles: the change comes from an edit of the site, and more edits can follow at once. A
     // workspace in Preparing waits for a setup already. So it keeps its place in the order (issue #13).
     func setUpWorkspacesAgain(keys: Set<String>, settles: Bool = false) async throws {
-        setupIsOutdated = setupIsOutdated || runningSetupKey.map(keys.contains) == true
+        markSetupsOutdated { keys.contains($0.key) }
 
         try await stateStore.update { state in
             for key in keys {
@@ -534,16 +671,19 @@ extension NexusEngine {
         return Self.afterUpdateWait(answer, waits: updateBuild != nil)
     }
 
+    // The start of a setup (issue #24). It gives the workspace its numbers, its .env, the start of
+    // the clone of its files and its database server. It does not wait for that server or for the
+    // end of the clone. A failure goes to the rest, which ends the setup with that reason.
     // startProblem is the reason why a start of the stopped workspace did not start its servers, for
     // example an update of an instance. The setup then ends with that reason, as after each other
     // refusal.
-    private func setUp(_ workspace: Workspace, key: String, startProblem: String?) async -> Workspace {
+    private func startSetUp(_ workspace: Workspace, key: String, stop: SetupStop, startProblem: String?) async -> StartedSetup {
         var workspace = workspace
         workspace.warnings = []
         // Only the first setup and a retry install packages (decision 11 of group 12). The digest is
         // there after a setup ended, and a retry clears it. A later setup comes from a change of a
-        // file, for example while the user runs composer install. Two installs at the same time
-        // break vendor.
+        // file, for example while the user runs composer install. Two installs at the same time in
+        // one folder break vendor.
         let installs = workspace.configurationDigest == nil
         await chooseDatabaseKind(of: &workspace, key: key)
 
@@ -552,22 +692,54 @@ extension NexusEngine {
             workspace.mainConfigurationDigest = Self.configurationDigest(of: folders.application, in: folders.applicationRoot)
         }
 
-        var started: StartedClone?
+        var clone: StartedClone?
+        var data: StartedData?
+        var failure: (any Error)?
 
         do {
             if let startProblem {
                 throw RuntimeError.unsupported(startProblem)
             }
 
-            let written = try await writeEnvAndCopyData(of: &workspace, key: key) { workspace, copiedFiles in
-                started = await self.startClone(into: &workspace, key: key, installs: installs, leavingOut: copiedFiles)
+            data = try await writeEnvAndStartData(of: &workspace, key: key) { workspace, copiedFiles in
+                clone = await self.startClone(into: &workspace, key: key, installs: installs, leavingOut: copiedFiles)
             }
+
+            // A workspace without a .env gets its files too.
+            if data == nil {
+                clone = await startClone(into: &workspace, key: key, installs: installs)
+            }
+        } catch {
+            failure = error
+        }
+
+        return StartedSetup(key: key, workspace: workspace, stop: stop, installs: installs, data: data, clone: clone, failure: failure)
+    }
+
+    // The rest of a setup (issue #24): the wait for the database server and for the clone of the
+    // files, the installs, the check of the configuration and the commands of the site.
+    private func finishSetUp(_ started: StartedSetup) async -> Workspace {
+        var workspace = started.workspace
+        let key = started.key
+        let installs = started.installs
+
+        do {
+            if let failure = started.failure {
+                throw failure
+            }
+
+            // A removal can ask for a stop while the setup waits for its rest.
+            guard !setupStops(in: workspace.worktree) else {
+                throw CancellationError()
+            }
+
+            let written = try await finishData(started.data, of: &workspace, key: key)
 
             // A script of an install can use the database of the main site. The branch can need the
             // packages of that install to load its configuration, so a failed probe here says
             // nothing. The check after the install decides then. WordPress loads only in the last
             // check, because Bedrock has WordPress itself in its packages.
-            await cloneFiles(into: &workspace, key: key, started: started, installs: installs) { workspace in
+            await cloneFiles(into: &workspace, key: key, started: started.clone, installs: installs) { workspace in
                 if let written, written.wordPress == nil {
                     try? await checkConfiguration(of: written, in: &workspace, key: key)
                 }
@@ -605,7 +777,7 @@ extension NexusEngine {
         } catch {
             // The clone can still run when a later step fails. The setup ends after the clone. So a
             // removal that waits for the setup does not meet a clone.
-            _ = await started?.warnings.value
+            _ = await started.clone?.warnings.value
 
             // A failure in a worktree that went away says nothing about the workspace.
             if FileManager.default.fileExists(atPath: workspace.worktree) {
@@ -632,36 +804,42 @@ extension NexusEngine {
         return URL(filePath: path, directoryHint: .notDirectory)
     }
 
+    // The .env and the data of the workspace in one call, for a second write in the rest of a setup.
+    private func writeEnvAndCopyData(of workspace: inout Workspace, key: String) async throws -> WrittenEnv? {
+        try await finishData(try await writeEnvAndStartData(of: &workspace, key: key), of: &workspace, key: key)
+    }
+
     // The steps after this one can take minutes. A change in that time gives a new setup. So an edit
     // of the .env does not stay in a workspace that is Ready.
     // beforeServers gets the SQLite files that this step copies. It starts the clone of the files.
     // That clone runs while the database servers start (issue #11).
-    private func writeEnvAndCopyData(of workspace: inout Workspace, key: String, beforeServers: (inout Workspace, [String]) async -> Void = { _, _ in }) async throws -> WrittenEnv? {
+    // This step makes the clone of each database instance and starts each database server of the
+    // workspace. It does not wait until a server takes connections (issue #24). Returns nil when the
+    // workspace has no .env.
+    private func writeEnvAndStartData(of workspace: inout Workspace, key: String, beforeServers: (inout Workspace, [String]) async -> Void = { _, _ in }) async throws -> StartedData? {
         guard !setupStops(in: workspace.worktree) else {
             throw CancellationError()
         }
 
-        guard var written = try await writeEnvFile(of: &workspace, key: key) else {
+        guard let written = try await writeEnvFile(of: &workspace, key: key) else {
             return nil
         }
 
         workspace.configurationDigest = Self.configurationDigest(of: written.folder, in: workspace.worktree)
         await beforeServers(&workspace, written.sqliteFiles.map(\.to))
         let emptying = workspace.databaseKind?.startsEmpty == true
-        let dump = workspace.databaseKind == .dump ? workspaceDumpSource(key: key, wordPress: written.wordPress) : nil
-        let owner = Self.processOwner(key: key, workspace: workspace.name)
 
         // Only a server with the main database loads the dump, for example not a SQLite file.
         let loadsDump = written.servers.contains { server in written.databases.contains { $0.port == server.mainPort && $0.isDefault } }
 
-        if dump != nil, !loadsDump {
+        if workspace.databaseKind == .dump, !loadsDump {
             throw RuntimeError.unsupported("\(WorkspaceDumpText.failed) The main database of this site is not on a MySQL, MariaDB or PostgreSQL instance of Nexus. So Nexus has no database for the dump. Choose another choice under Databases.")
         }
 
+        var servers: [StartedServer?] = []
+
         for server in written.servers {
-            if let links = try await prepareServer(of: server.tools, port: server.port, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key, emptying: emptying, dump: dump, owner: owner) {
-                workspace.links = links
-            }
+            servers.append(try await startServer(of: server.tools, port: server.port, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key))
         }
 
         for file in written.sqliteFiles {
@@ -670,6 +848,31 @@ extension NexusEngine {
             }
 
             try await clone(file, in: written.folder, git: written.git, into: &workspace, empty: emptying)
+        }
+
+        return StartedData(written: written, servers: servers)
+    }
+
+    // The wait for each database server of the workspace, and the work in its databases: an empty
+    // database, the load of the dump or the check that the database of the application is there.
+    private func finishData(_ data: StartedData?, of workspace: inout Workspace, key: String) async throws -> WrittenEnv? {
+        guard let data else {
+            return nil
+        }
+
+        var written = data.written
+        let emptying = workspace.databaseKind?.startsEmpty == true
+        let dump = workspace.databaseKind == .dump ? workspaceDumpSource(key: key, wordPress: written.wordPress) : nil
+        let owner = Self.processOwner(key: key, workspace: workspace.name)
+
+        for (server, started) in zip(written.servers, data.servers) {
+            guard let started else {
+                continue
+            }
+
+            if let links = try await finishServer(started, of: server.tools, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key, emptying: emptying, dump: dump, owner: owner) {
+                workspace.links = links
+            }
         }
 
         // A network changes its links with WP-CLI after the load (owner, 2026-11-09). Its domain in
@@ -887,6 +1090,13 @@ extension NexusEngine {
         var ownKeys: [String: String] = [:]
     }
 
+    // The .env of the start of a setup, with the clone of each server in the order of servers. A
+    // server without a clone has nil.
+    struct StartedData {
+        var written: WrittenEnv
+        let servers: [StartedServer?]
+    }
+
     static func ownKeyValues(of sites: [Site]) -> [String: String] {
         Dictionary(sites.flatMap { $0.workspaceKeys ?? [] }.map { ($0.key, $0.value) }) { _, last in last }
     }
@@ -922,9 +1132,8 @@ extension NexusEngine {
             workspace.database = nil
             workspace.configurationDigest = nil
             workspace.mainConfigurationDigest = nil
-            workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: []), of: workspace, state: state)
+            workspace = try await assignNumbers(to: workspace, key: key, portTexts: Self.textsWithPorts(of: sites, preset: []))
 
-            try await recordAssignments(of: workspace, key: key)
             return nil
         }
 
@@ -946,19 +1155,23 @@ extension NexusEngine {
         let ownKeys = sites.flatMap { $0.workspaceKeys ?? [] }
         let earlierRedisIndexes = workspace.redisIndexesOnInstances
         let instances = try await serverInstances(of: plan)
+        let redis = try await redisChoice(for: plan, of: workspace)
 
-        (workspace.redisIndexes, workspace.redisInstances) = try await redisIndexes(for: plan, of: workspace, state: state)
         workspace.backgroundPreset = await presetCommands(probed, in: folder)
         workspace.database = plan.database
-        workspace.ports = workspacePorts(for: Self.textsWithPorts(of: sites, preset: workspace.backgroundPreset ?? []), servers: instances.map(\.tools.id), of: workspace, state: state)
 
-        // The names of a workspace and of the main site are the same (D66). So a command needs this
-        // port to reach the database of the workspace.
-        if let mainPort = plan.databases.first(where: \.isDefault)?.port, let instance = instances.first(where: { $0.mainPort == mainPort }) {
-            workspace.ports[Self.databasePortName] = workspace.ports[instance.tools.id]
-        }
+        // The names of a workspace and of the main site are the same (D66). So a command needs the
+        // port of the server with the main database to reach the database of the workspace.
+        let mainPort = plan.databases.first(where: \.isDefault)?.port
 
-        try await recordAssignments(of: workspace, key: key)
+        workspace = try await assignNumbers(
+            to: workspace,
+            key: key,
+            redis: redis,
+            portTexts: Self.textsWithPorts(of: sites, preset: workspace.backgroundPreset ?? []),
+            servers: instances.map(\.tools.id),
+            databaseServer: instances.first { $0.mainPort == mainPort }?.tools.id
+        )
 
         let servers = instances.compactMap { instance in
             workspace.ports[instance.tools.id].map { (tools: instance.tools, mainPort: instance.mainPort, port: $0) }
@@ -1045,6 +1258,58 @@ extension NexusEngine {
             record.backgroundPreset = workspace.backgroundPreset
             record.database = workspace.database
         }
+    }
+
+    // The ports and the Redis indexes of a workspace. The read of the state, the choice and the
+    // write to the record are one turn in a queue (issue #24). So two setups at the same time never
+    // get the same number. A turn waits only for the state, never for a service or for a program.
+    // redis is nil when the Redis indexes stay as they are. databaseServer is the instance whose
+    // server has the main database. Returns the workspace with its numbers.
+    func assignNumbers(to workspace: Workspace, key: String, redis: RedisChoice? = nil, portTexts: [String], servers: [String] = [], databaseServer: String? = nil) async throws -> Workspace {
+        try await numberQueue.run {
+            try await self.chooseNumbers(of: workspace, key: key, redis: redis, portTexts: portTexts, servers: servers, databaseServer: databaseServer)
+        }.value
+    }
+
+    private func chooseNumbers(of workspace: Workspace, key: String, redis: RedisChoice?, portTexts: [String], servers: [String], databaseServer: String?) async throws -> Workspace {
+        var chosen = workspace
+        let state = await stateStore.current()
+
+        if let redis {
+            chosen.redisIndexes = try redisIndexes(redis, of: chosen, state: state)
+            chosen.redisInstances = redis.instances
+        }
+
+        chosen.ports = workspacePorts(for: portTexts, servers: servers, of: chosen, state: state)
+
+        if let databaseServer {
+            chosen.ports[Self.databasePortName] = chosen.ports[databaseServer]
+        }
+
+        try await recordAssignments(of: chosen, key: key)
+        return chosen
+    }
+
+    // The ports of the programs of a main checkout come from the same queue. The plan is in its map
+    // before the turn ends. So the setup that chooses next sees these ports.
+    func storeMainPlan(_ plan: MainProcessPlan, portNames: [String], keeping kept: [String: Int], key: String, ofDevServer: Bool) async -> MainProcessPlan {
+        await numberQueue.runWithoutFailure {
+            await self.chooseMainPorts(of: plan, portNames: portNames, keeping: kept, key: key, ofDevServer: ofDevServer)
+        }.value
+    }
+
+    private func chooseMainPorts(of plan: MainProcessPlan, portNames: [String], keeping kept: [String: Int], key: String, ofDevServer: Bool) async -> MainProcessPlan {
+        var plan = plan
+
+        plan.ports = freePorts(for: portNames, keeping: kept, in: await stateStore.current())
+
+        if ofDevServer {
+            mainDevServerPlans[key] = plan
+        } else {
+            mainProcessPlans[key] = plan
+        }
+
+        return plan
     }
 
     // The application has the same path in the worktree as in the repository. A repository in the
@@ -1163,31 +1428,51 @@ extension NexusEngine {
     // not keep an index that its main site uses now, or an index with keys on an instance that is
     // new for this workspace. A record without instances comes from before part 8f, so its keys
     // are the keys of the workspace.
-    func redisIndexes(for plan: WorkspaceEnvPlan, of workspace: Workspace, state: EngineState) async throws -> (indexes: [String: Int], instances: [String]) {
+    //
+    // The choice has two steps (issue #24). redisChoice asks Redis and reads the main sites. It can
+    // wait for a start of Redis. redisIndexes then chooses from the state without a wait, in the
+    // turn of assignNumbers.
+    struct RedisChoice: Sendable {
+        let keys: [String]
+        let instances: [String]
+        let mainIndexes: Set<Int>
+        let withKeys: Set<Int>
+        // The indexes with keys on an instance that is new for the workspace.
+        let withKeysOnNewInstances: Set<Int>
+    }
+
+    func redisChoice(for plan: WorkspaceEnvPlan, of workspace: Workspace) async throws -> RedisChoice {
         let instances = try await redisInstances().filter { plan.redisPorts.contains($0.port) }
         let mainIndexes = await redisIndexesOfMainSites().union(plan.mainRedisIndexes)
-        var taken = Set(state.worktrees.values.flatMap(\.workspaces).flatMap(\.redisIndexes.values)).union(mainIndexes)
-        var kept = workspace.redisIndexes.filter { !mainIndexes.contains($0.value) }
+        var withKeys: Set<Int> = []
+        var withKeysOnNewInstances: Set<Int> = []
 
         for instance in instances {
             try await startForSetup(instance.id)
-            let withKeys = try await indexesWithKeys(on: instance)
-            taken.formUnion(withKeys)
+            let found = try await indexesWithKeys(on: instance)
+            withKeys.formUnion(found)
 
             if !workspace.redisInstances.isEmpty, !workspace.redisInstances.contains(instance.id) {
-                kept = kept.filter { !withKeys.contains($0.value) }
+                withKeysOnNewInstances.formUnion(found)
             }
         }
 
-        taken.formUnion(emptyingRedisIndexes.map(\.index))
+        return RedisChoice(keys: plan.redisKeys, instances: instances.map(\.id).sorted(), mainIndexes: mainIndexes, withKeys: withKeys, withKeysOnNewInstances: withKeysOnNewInstances)
+    }
 
-        let indexes = Self.numbers(for: plan.redisKeys, keeping: kept, from: WorkspaceRedisIndexes.first) { !taken.contains($0) }
+    func redisIndexes(_ choice: RedisChoice, of workspace: Workspace, state: EngineState) throws -> [String: Int] {
+        let taken = Set(state.worktrees.values.flatMap(\.workspaces).flatMap(\.redisIndexes.values))
+            .union(choice.mainIndexes)
+            .union(choice.withKeys)
+            .union(emptyingRedisIndexes.map(\.index))
+        let kept = workspace.redisIndexes.filter { !choice.mainIndexes.contains($0.value) && !choice.withKeysOnNewInstances.contains($0.value) }
+        let indexes = Self.numbers(for: choice.keys, keeping: kept, from: WorkspaceRedisIndexes.first) { !taken.contains($0) }
 
         guard indexes.values.allSatisfy({ $0 < WorkspaceRedisIndexes.databaseCount }) else {
             throw RuntimeError.unsupported(WorkspaceRedisIndexes.noneFreeText(used: Self.workspaceIndexes(in: taken).count))
         }
 
-        return (indexes, instances.map(\.id).sorted())
+        return indexes
     }
 
     // A Node.js app needs a port in each workspace (D67).

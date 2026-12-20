@@ -62,11 +62,11 @@ extension NexusEngine {
     }
 
     // A command through a link of bin/ in a workspace counts as activity. A command in a stopped
-    // workspace waits until the servers of the workspace take connections. A command of the setup
-    // that runs now is no activity, because a setup is no work of the user. Returns the reason of a
-    // failed start.
+    // workspace waits until the servers of the workspace take connections. A command of a setup
+    // that works in the worktree now is no activity, because a setup is no work of the user. Returns
+    // the reason of a failed start.
     func toolActivity(in place: ToolPlace) async -> String? {
-        guard let found = place.workspace, found.workspace.worktree != runningSetupWorktree else {
+        guard let found = place.workspace, !setupWorks(in: found.workspace.worktree) else {
             return nil
         }
 
@@ -435,8 +435,8 @@ extension NexusEngine {
     // nothing in the workspace. So only the idle check waits for it, and a stop on request does not
     // fail during it.
     func nexusWorks(in workspace: Workspace, owner: String, includingRemovalCheck: Bool = true) -> Bool {
-        runningSetupWorktree == workspace.worktree
-            || runningCommand?.worktree == workspace.worktree
+        runningSetups[workspace.worktree] != nil
+            || runningCommands[workspace.worktree] != nil
             || linkChanges[owner] != nil
             || dumpProgress[owner] != nil
             || isRemoved(workspace.worktree)

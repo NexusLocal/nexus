@@ -73,7 +73,7 @@ extension NexusEngine {
     // to fix a cause such as a cached configuration.
     func isolationNotice(in place: ToolPlace) async -> String? {
         guard let found = place.workspace,
-              found.workspace.worktree != runningSetupWorktree,
+              !setupWorks(in: found.workspace.worktree),
               let current = await record(found.workspace.name, key: found.key),
               let reason = current.state.reason else {
             return nil
@@ -97,7 +97,7 @@ extension NexusEngine {
 
         let installed = await installer.installedRuntimes()
 
-        if !inSetup, tool.runsPHP, let workspace = place.wordPressWorkspace, workspace.worktree != runningSetupWorktree {
+        if !inSetup, tool.runsPHP, let workspace = place.wordPressWorkspace, !setupWorks(in: workspace.worktree) {
             // A Ready record without a digest comes from before 3e. It waits for its setup.
             switch workspace.state {
             case .ready where workspace.configurationDigest != nil:
