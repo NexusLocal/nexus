@@ -11,7 +11,9 @@ struct ActivitySummaryTests {
 
     @Test func aRequestLineNamesTheAppOrTheCommandAndAnAgentOnlyOneTime() {
         #expect(RequestSender.name(ofExecutable: "/Applications/Nexus.app/Contents/MacOS/Nexus") == "app")
+        #expect(RequestSender.name(ofExecutable: "/Builds/Debug/Nexus Dev.app/Contents/MacOS/Nexus Dev") == "app")
         #expect(RequestSender.name(ofExecutable: "/Applications/Nexus.app/Contents/Helpers/nexus") == "nexus command")
+        #expect(RequestSender.name(ofExecutable: "/Builds/Debug/Nexus Dev.app/Contents/Helpers/nexus") == "nexus command")
         #expect(RequestSender.name(ofExecutable: "/usr/local/bin/other") == "other")
         #expect(RequestSender.summary(of: .install(name: "php", line: "8.5"), sender: "nexus command") == "install php 8.5 (nexus command)")
         #expect(RequestSender.summary(of: .install(name: "php", line: "8.5"), sender: nil) == "install php 8.5")

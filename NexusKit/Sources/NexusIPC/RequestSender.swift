@@ -1,4 +1,5 @@
 import Foundation
+import NexusCore
 import NexusSupervisor
 
 // The program that sent a request to nexusd. activity.log names it, so a line shows if the app,
@@ -9,8 +10,11 @@ public enum RequestSender {
         PortInspector.executablePath(of: pid).map(name(ofExecutable:))
     }
 
+    // The program of the app has the name of the app: Nexus, or Nexus Dev in a Debug build.
     static func name(ofExecutable path: String) -> String {
-        if path.hasSuffix(".app/Contents/MacOS/Nexus") {
+        let appPrograms = [NexusVariant.release, .dev].map { ".app/Contents/MacOS/\($0.name)" }
+
+        if appPrograms.contains(where: path.hasSuffix) {
             return "app"
         }
 
