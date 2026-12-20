@@ -252,29 +252,47 @@ struct OverviewPublicLinks: View {
 }
 
 extension NSImage {
+    static let menuBarIconWithGlobe = menuBarIcon(withGlobe: true, withMark: false)
+    static let menuBarIconWithMark = menuBarIcon(withGlobe: false, withMark: true)
+    static let menuBarIconWithGlobeAndMark = menuBarIcon(withGlobe: true, withMark: true)
+
     // The menu bar icon with a globe next to it while a link is active (design "Menu Bar Panel ·
-    // Public link"). The image stays a template. So macOS gives it the color of the menu bar.
-    // AppKit can call the drawing block on any thread (NSImage.h). So the block gets only values
-    // and makes the two images itself.
-    static let menuBarIconWithGlobe: NSImage = {
+    // Public link"), and with a round mark at its top right while an update waits (design "Menu Bar
+    // Panel · Update available"). A clear ring around the mark keeps it apart from the crystal. The
+    // image stays a template. So macOS gives it the color of the menu bar. AppKit can call the
+    // drawing block on any thread (NSImage.h). So the block gets only values and makes the images
+    // itself.
+    private static func menuBarIcon(withGlobe: Bool, withMark: Bool) -> NSImage {
         let symbolName = PublicLinkMark.systemImage
         let iconSize = NSImage(named: "MenuBarIcon")?.size ?? NSSize(width: 16, height: 16)
-        let globeSize = NSImage.globeImage(symbolName)?.size ?? NSSize(width: 13, height: 13)
-        let gap: CGFloat = 4
+        let globeSize = withGlobe ? NSImage.globeImage(symbolName)?.size ?? NSSize(width: 13, height: 13) : .zero
+        let gap: CGFloat = withGlobe ? 4 : 0
         let size = NSSize(width: iconSize.width + gap + globeSize.width, height: max(iconSize.height, globeSize.height))
+        let iconFrame = NSRect(x: 0, y: (size.height - iconSize.height) / 2, width: iconSize.width, height: iconSize.height)
+        let markDiameter: CGFloat = 5
+        let mark = NSRect(x: iconFrame.maxX - markDiameter, y: iconFrame.maxY - markDiameter, width: markDiameter, height: markDiameter)
 
         let image = NSImage(size: size, flipped: false) { @Sendable _ in
-            let icon = NSImage(named: "MenuBarIcon")
-            let globe = NSImage.globeImage(symbolName)
+            NSImage(named: "MenuBarIcon")?.draw(in: iconFrame)
 
-            icon?.draw(in: NSRect(x: 0, y: (size.height - iconSize.height) / 2, width: iconSize.width, height: iconSize.height))
-            globe?.draw(in: NSRect(x: iconSize.width + gap, y: (size.height - globeSize.height) / 2, width: globeSize.width, height: globeSize.height))
+            if withGlobe {
+                NSImage.globeImage(symbolName)?.draw(in: NSRect(x: iconSize.width + gap, y: (size.height - globeSize.height) / 2, width: globeSize.width, height: globeSize.height))
+            }
+
+            if withMark {
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(ovalIn: mark.insetBy(dx: -1.5, dy: -1.5)).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: mark).fill()
+            }
+
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = NexusVariant.current.name
+        image.accessibilityDescription = withMark ? "\(NexusVariant.current.name), an update is available" : NexusVariant.current.name
         return image
-    }()
+    }
 
     private nonisolated static func globeImage(_ symbolName: String) -> NSImage? {
         NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))

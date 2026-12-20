@@ -8,6 +8,7 @@ struct MenuBarContent: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(AppModel.self) private var model
     @Environment(BackgroundServices.self) private var background
+    @Environment(AppUpdater.self) private var updater
     @State private var listHeight: CGFloat = 0
 
     // The list shows every service. The switch of a stopped service can then start it. Above
@@ -40,6 +41,12 @@ struct MenuBarContent: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Settings")
+            }
+
+            if let version = updater.reminder.version {
+                UpdateNotice(version: version) {
+                    updater.showWaitingUpdate()
+                }
             }
 
             switch model.nexusdProblem {
@@ -169,6 +176,34 @@ struct MenuBarContent: View {
     private func open() {
         openWindow(id: MainWindow.id)
         NSApplication.shared.activate()
+    }
+}
+
+// The update that waits while Nexus has no Dock icon (design "Menu Bar Panel · Update available").
+// The button brings the window of Sparkle to the front.
+private struct UpdateNotice: View {
+    let version: String
+    let show: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("\(NexusVariant.current.name) \(version) is available", systemImage: "arrow.triangle.2.circlepath")
+                .fontWeight(.semibold)
+                .foregroundStyle(Color.accentText)
+
+            Text("Your sites stop for a few seconds.")
+                .font(.callout)
+
+            HStack {
+                Spacer()
+
+                Button("Update…", action: show)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentSoft, in: .rect(cornerRadius: 10))
     }
 }
 

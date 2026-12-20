@@ -143,11 +143,12 @@ struct NexusApp: App {
             MenuBarContent()
                 .environment(model)
                 .environment(background)
+                .environment(updater)
                 .onAppear {
                     background.refresh()
                 }
         } label: {
-            MenuBarLabel(model: model)
+            MenuBarLabel(model: model, reminder: updater.reminder)
         }
         .menuBarExtraStyle(.window)
         // A Cmd-drag can remove the menu bar icon while the Dock icon is off. The Dock icon then
@@ -165,15 +166,21 @@ struct NexusApp: App {
 }
 
 // The icon of the menu bar with a globe while a link is active (design "Menu Bar Panel · Public
-// link"). It reads one stored value. So a new list of sites draws it again only when that value
-// changes.
+// link"), and with a mark while an update waits (design "Menu Bar Panel · Update available"). It
+// reads two stored values. So a new list of sites draws it again only when a value changes.
 private struct MenuBarLabel: View {
     let model: AppModel
+    let reminder: UpdateReminder
 
     var body: some View {
-        if model.hasActivePublicLink {
+        switch (model.hasActivePublicLink, reminder.version != nil) {
+        case (true, true):
+            Image(nsImage: .menuBarIconWithGlobeAndMark)
+        case (true, false):
             Image(nsImage: .menuBarIconWithGlobe)
-        } else {
+        case (false, true):
+            Image(nsImage: .menuBarIconWithMark)
+        case (false, false):
             Image("MenuBarIcon")
         }
     }

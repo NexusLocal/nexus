@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Observation
@@ -28,6 +29,7 @@ final class AppUpdater {
     }
 
     let readyPrompt = UpdateReadyPrompt()
+    let reminder = UpdateReminder()
 
     private let controller: SPUStandardUpdaterController
     private var observer: AnyCancellable?
@@ -39,7 +41,7 @@ final class AppUpdater {
         let starts = true
         #endif
 
-        controller = SPUStandardUpdaterController(startingUpdater: starts, updaterDelegate: readyPrompt, userDriverDelegate: nil)
+        controller = SPUStandardUpdaterController(startingUpdater: starts, updaterDelegate: readyPrompt, userDriverDelegate: reminder)
         lastCheck = controller.updater.lastUpdateCheckDate
         checksAutomatically = controller.updater.automaticallyChecksForUpdates
         installsAutomatically = controller.updater.automaticallyDownloadsUpdates
@@ -49,6 +51,10 @@ final class AppUpdater {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [readyPrompt] in
                 readyPrompt.preview(version: "0.2.6")
             }
+        }
+
+        if let index = CommandLine.arguments.firstIndex(of: "--update-reminder"), CommandLine.arguments.indices.contains(index + 1) {
+            reminder.preview(version: CommandLine.arguments[index + 1])
         }
         #endif
 
@@ -62,5 +68,17 @@ final class AppUpdater {
 
     func check() {
         controller.checkForUpdates(nil)
+    }
+
+    // A check while an update waits brings the window of that update to the front. An app without
+    // its Dock icon must become the active app first.
+    func showWaitingUpdate() {
+        NSApplication.shared.activate()
+
+        #if DEBUG
+        reminder.endPreview()
+        #else
+        controller.checkForUpdates(nil)
+        #endif
     }
 }
