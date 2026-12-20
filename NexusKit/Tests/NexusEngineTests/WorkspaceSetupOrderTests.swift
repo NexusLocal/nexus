@@ -418,6 +418,19 @@ extension NexusEngineTests {
         #expect(Set(recorded) == Set(ports))
     }
 
+    @Test func twoEnginesOfOneTestRunNeverChooseTheSamePortBeforeAServerListens() async throws {
+        let roots = [shortTemporaryRoot(), shortTemporaryRoot()]
+        defer { roots.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let engines = try roots.map { try makeSiteEngine(root: $0) }
+        let names = ["scout", "search"]
+
+        let first = await engines[0].freePorts(for: names, keeping: [:], from: NexusEngine.firstSharePort, in: EngineState())
+        let second = await engines[1].freePorts(for: names, keeping: [:], from: NexusEngine.firstSharePort, in: EngineState())
+
+        #expect(Set(first.values).isDisjoint(with: second.values))
+        #expect(first.values.allSatisfy { $0 >= NexusEngine.firstSharePort })
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func oneInstallOfYarnRunsAtATimeAndASetupThatMustStopLeavesTheWait() async throws {
         let root = shortTemporaryRoot()

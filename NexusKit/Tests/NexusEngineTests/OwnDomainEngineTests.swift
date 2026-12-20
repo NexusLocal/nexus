@@ -363,7 +363,8 @@ struct OwnDomainEngineTests {
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
             workspaceFolderQuiet: .zero,
-            activity: ActivityLog(file: root.appending(path: "activity.log"), source: "nexusd")
+            activity: ActivityLog(file: root.appending(path: "activity.log"), source: "nexusd"),
+            portIsFree: claimsFreePort
         )
 
         await engine.useShareFakes(answers.checks, waits: Self.waits, wakeLimit: 0.2, connectionLimit: 0.2)

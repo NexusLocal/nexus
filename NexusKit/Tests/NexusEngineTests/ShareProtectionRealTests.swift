@@ -120,7 +120,8 @@ struct ShareProtectionRealTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
 
         return Fixture(root: root, paths: paths, engine: engine, project: projects, httpsPort: httpsPort)

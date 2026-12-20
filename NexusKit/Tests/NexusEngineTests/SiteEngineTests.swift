@@ -60,7 +60,8 @@ extension NexusEngineTests {
             serverGate: serverGate,
             dumpLibrarySource: dumpLibrarySource,
             servesDumpPage: servesDumpPage,
-            activity: activity
+            activity: activity,
+            portIsFree: claimsFreePort
         )
     }
 
@@ -359,7 +360,8 @@ extension NexusEngineTests {
                 systemFiles: SystemDNSFiles(
                     resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                     hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-                )
+                ),
+                portIsFree: claimsFreePort
             )
         }
         let engine = makeEngine()
@@ -431,7 +433,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
         var before, parkedPage, addedPage, aliasPage, oldName: String?
 
@@ -487,7 +490,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
         var added: NexusResponse?
         var app, ownOrigin, devFiles, devEndpoint, otherOrigin, proxy: String?
@@ -547,7 +551,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
         let headers = { await self.curl(["-D", "-", "-o", "/dev/null", "https://shop.test:\(httpsPort)/"], host: "shop.test", port: httpsPort) }
         var body: String?
@@ -600,7 +605,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
         var pages: [String: String] = [:]
         var viteClient = "", viteSocket = "", nextSocket = "", nextForeignSocket = ""

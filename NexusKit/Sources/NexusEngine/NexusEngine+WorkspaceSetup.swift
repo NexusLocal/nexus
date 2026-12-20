@@ -1559,7 +1559,7 @@ extension NexusEngine {
     func freePorts(for names: [String], keeping kept: [String: Int], from first: Int = NexusEngine.firstWorkspacePort, in state: EngineState) -> [String: Int] {
         let taken = takenPorts(state)
 
-        return Self.numbers(for: names, keeping: kept, from: first) { !taken.contains($0) && PortInspector.isFree($0) }
+        return Self.numbers(for: names, keeping: kept, from: first) { !taken.contains($0) && portIsFree($0) }
     }
 
     // Each name keeps its number. A new name gets the lowest free number.

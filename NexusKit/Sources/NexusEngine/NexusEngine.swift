@@ -445,6 +445,10 @@ public actor NexusEngine {
     // The app saves each section of the Site screen by itself. So edits come in a row, and one
     // setup after the last edit is enough.
     let siteEditSettle: Duration
+    // The check of a port that the engine chooses for a workspace, an app, a link or a service.
+    // Tests run many engines in one process at the same time, and two engines must not choose the
+    // same port before one of them listens on it. So the tests give a check that also claims the port.
+    let portIsFree: @Sendable (Int) -> Bool
 
     public init(
         paths: NexusPaths,
@@ -465,9 +469,11 @@ public actor NexusEngine {
         activity: ActivityLog? = nil,
         cloudflareKeys: any CloudflareKeyStore = NoCloudflareKeyStore(),
         unregister: @escaping @Sendable () -> Void = {},
-        applyCrashReports: @escaping @Sendable (Bool) async -> Void = { _ in }
+        applyCrashReports: @escaping @Sendable (Bool) async -> Void = { _ in },
+        portIsFree: @escaping @Sendable (Int) -> Bool = PortInspector.isFree
     ) {
         self.paths = paths
+        self.portIsFree = portIsFree
         self.cloudflareKeys = cloudflareKeys
         self.servesDumpPage = servesDumpPage
         self.applyCrashReports = applyCrashReports
@@ -1248,7 +1254,7 @@ public actor NexusEngine {
         let taken = Set(await stateStore.current().ports.values)
         var candidate = port + 1
 
-        while candidate < 65535, taken.contains(candidate) || !PortInspector.isFree(candidate) {
+        while candidate < 65535, taken.contains(candidate) || !portIsFree(candidate) {
             candidate += 1
         }
 

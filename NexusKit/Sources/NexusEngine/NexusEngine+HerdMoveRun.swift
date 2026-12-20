@@ -161,7 +161,7 @@ extension NexusEngine {
     func herdMoveFreePort(from start: Int) async -> Int {
         let taken = takenPorts(await stateStore.current())
 
-        return (start..<(start + 200)).first { !taken.contains($0) && PortInspector.isFree($0) } ?? start
+        return (start..<(start + 200)).first { !taken.contains($0) && portIsFree($0) } ?? start
     }
 
     // Moves an instance from the standard port of the other app to a free port.

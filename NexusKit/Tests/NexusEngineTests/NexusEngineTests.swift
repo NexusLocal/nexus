@@ -43,6 +43,10 @@ func fakeListener(port: String) -> String {
     #"/usr/bin/perl -MIO::Socket::INET -e '$| = 1; $SIG{CHLD} = "IGNORE"; my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Listen => 16, ReuseAddr => 1) or die "bind: $!"; while (my $client = $server->accept) { my $child = fork; die "fork: $!" unless defined $child; if ($child) { close $client; next } close $server; while (sysread($client, my $bytes, 4096)) { print $bytes } exit 0 }' "\#(port)""#
 }
 
+let claimsFreePort: @Sendable (Int) -> Bool = { port in
+    PortInspector.isFree(port) && TestPorts.claim(port)
+}
+
 func eventually(_ condition: () async throws -> Bool) async rethrows -> Bool {
     let deadline = ContinuousClock.now + .seconds(10)
 
@@ -245,7 +249,8 @@ struct NexusEngineTests {
             helperRetryDelay: .milliseconds(50),
             workspaceFolderQuiet: .zero,
             siteEditSettle: .zero,
-            unregister: unregister
+            unregister: unregister,
+            portIsFree: claimsFreePort
         )
     }
 

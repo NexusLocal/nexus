@@ -149,7 +149,8 @@ struct ShareViteEngineTests {
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
             workspaceFolderQuiet: .zero,
-            activity: ActivityLog(file: root.appending(path: "activity.log"), source: "nexusd")
+            activity: ActivityLog(file: root.appending(path: "activity.log"), source: "nexusd"),
+            portIsFree: claimsFreePort
         )
         let script = root.appending(path: "build.sh").path(percentEncoded: false)
 

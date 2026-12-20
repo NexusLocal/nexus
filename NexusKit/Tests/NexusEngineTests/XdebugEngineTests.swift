@@ -132,7 +132,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
         let hosts = ["shop.test", "blog.test"]
         var plain: [String: String] = [:]

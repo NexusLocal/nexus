@@ -42,7 +42,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
 
         try await whileRunning(engine) {
@@ -166,7 +167,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
 
         try await whileRunning(engine) {

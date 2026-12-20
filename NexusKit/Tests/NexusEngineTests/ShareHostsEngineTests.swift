@@ -541,7 +541,8 @@ extension ShareHostsEngineTests {
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
-            workspaceFolderQuiet: .zero
+            workspaceFolderQuiet: .zero,
+            portIsFree: claimsFreePort
         )
         let waits = ShareWaits(poll: .milliseconds(20), blockLimit: .seconds(5), hostLimit: .seconds(2), readyLimit: .seconds(2), addressInterval: .milliseconds(20), addressLimit: .seconds(1), noAnswerLimit: .milliseconds(200), openWithoutAnswer: .milliseconds(600), connectionInterval: .seconds(600))
 

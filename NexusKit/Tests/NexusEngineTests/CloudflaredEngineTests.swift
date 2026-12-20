@@ -56,7 +56,8 @@ extension NexusEngineTests {
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
             workspaceFolderQuiet: .zero,
-            activity: activity
+            activity: activity,
+            portIsFree: claimsFreePort
         )
     }
 

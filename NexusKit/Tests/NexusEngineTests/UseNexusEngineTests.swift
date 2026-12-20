@@ -89,7 +89,8 @@ extension NexusEngineTests {
             systemFiles: SystemDNSFiles(
                 resolverFolder: oldRoot.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: oldRoot.appending(path: "etc/hosts", directoryHint: .notDirectory)
-            )
+            ),
+            portIsFree: claimsFreePort
         )
 
         let app = root.appending(path: "shop", directoryHint: .isDirectory)

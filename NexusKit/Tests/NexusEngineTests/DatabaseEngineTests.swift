@@ -71,7 +71,8 @@ extension NexusEngineTests {
                 resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
                 hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
             ),
-            helperRetryDelay: .milliseconds(50)
+            helperRetryDelay: .milliseconds(50),
+            portIsFree: claimsFreePort
         )
         _ = await engine.handle(.install(name: "mysql", line: "1.0"))
         return engine
