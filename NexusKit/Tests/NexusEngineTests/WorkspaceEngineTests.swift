@@ -4935,6 +4935,34 @@ extension NexusEngineTests {
         }
     }
 
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: [("mysql", "8.0", "mysql"), ("mariadb", "11.4", "mariadb")])
+    func aRealFreezeRightAfterManyChangesMakesACloneAndPutsTheSettingsBack(name: String, line: String, driver: String) async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (_, engine, _, port) = try await databaseApplication(in: root, driver: driver, runtime: (name, line))
+        let id = "\(name)-\(line)"
+
+        try await whileRunning(engine) {
+            _ = await engine.handle(.start(service: id))
+            let client = try await databaseClient(engine, id: id, port: port)
+            let source = RealPath.trimmed(await engine.catalog.dataFolder(for: client.tools.runtime).path(percentEncoded: false))
+            let target = root.appending(path: "clone").path(percentEncoded: false)
+            let settings = "SELECT @@global.innodb_max_dirty_pages_pct, @@global.innodb_max_dirty_pages_pct_lwm, @@global.innodb_io_capacity, @@global.innodb_io_capacity_max"
+            let before = try await client.rows(settings)
+
+            try await client.query("CREATE DATABASE shop; CREATE TABLE shop.items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255)); INSERT INTO shop.items (name) VALUES (REPEAT('a', 200)), (REPEAT('b', 200))")
+
+            for _ in 1...17 {
+                try await client.query("INSERT INTO shop.items (name) SELECT name FROM shop.items")
+            }
+
+            try await DatabaseSnapshot(tools: client.tools, client: client, source: source, target: target).take()
+
+            #expect(FileManager.default.fileExists(atPath: "\(target)/shop"))
+            #expect(try await client.rows(settings) == before)
+        }
+    }
+
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
     func aRealCommandGetsThePortOfTheServerOfTheWorkspace() async throws {
         let root = shortTemporaryRoot()

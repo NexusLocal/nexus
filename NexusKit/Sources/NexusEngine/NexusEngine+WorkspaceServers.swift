@@ -226,9 +226,9 @@ extension NexusEngine {
         return finished
     }
 
-    // One clone of an instance at a time (issue #24). The freeze of MySQL and MariaDB sets two
-    // settings of the instance to 0 and puts the old values back after the clone. A second freeze in
-    // that time would read 0 as the old values, and the instance would keep them.
+    // One clone of an instance at a time (issue #24). The freeze of MySQL and MariaDB changes four
+    // settings of the instance and puts the old values back after the clone. A second freeze in that
+    // time would read the changed values as the old values, and the instance would keep them.
     private func clone(_ tools: DatabaseTools, to target: String, key: String, workspace: String) async throws {
         let begin = ContinuousClock.now
         let turn = instanceCloneQueues[tools.id, default: SerialQueue()].run {

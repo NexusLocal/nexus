@@ -97,6 +97,11 @@ struct DatabaseSnapshot {
     private static let lockWaitSeconds = 5
     private static let quietLimit: Duration = .seconds(10)
     private static let backupLimit: Duration = .seconds(30)
+    // The server writes its changed pages to disk when the two limits for them are 0. It writes at
+    // most innodb_io_capacity pages each second, and that is 200 in MySQL 8.0 and in MariaDB. After
+    // an import the server has some thousands of changed pages. The wait for them then took longer
+    // than quietLimit, and Nexus made no clone. So the freeze also raises that number.
+    private static let pagesEachSecond: UInt64 = 100_000
 
     let tools: DatabaseTools
     let client: DatabaseClient
@@ -155,17 +160,21 @@ struct DatabaseSnapshot {
             throw RuntimeError.unsupported(freezeProblem(session.errorText))
         }
 
-        let settings = try await client.rows("SELECT @@global.innodb_max_dirty_pages_pct, @@global.innodb_max_dirty_pages_pct_lwm")
+        let settings = try await client.rows("SELECT @@global.innodb_max_dirty_pages_pct, @@global.innodb_max_dirty_pages_pct_lwm, @@global.innodb_io_capacity, @@global.innodb_io_capacity_max")
 
-        guard let limits = settings.first, limits.count == 2 else {
+        guard let limits = settings.first, limits.count == 4 else {
             throw RuntimeError.unsupported("\(tools.id) gave no settings for the freeze, so Nexus made no clone.")
         }
 
         var failure: (any Error)?
         var madeSpares: [String] = []
 
+        // The server keeps innodb_io_capacity below its maximum. So the maximum goes up first, and
+        // it goes back last.
+        let pages = limits[2...].map { max(UInt64($0) ?? 0, Self.pagesEachSecond) }
+
         do {
-            try await client.query("SET GLOBAL innodb_max_dirty_pages_pct_lwm = 0; SET GLOBAL innodb_max_dirty_pages_pct = 0")
+            try await client.query("SET GLOBAL innodb_io_capacity_max = \(pages[1]); SET GLOBAL innodb_io_capacity = \(pages[0]); SET GLOBAL innodb_max_dirty_pages_pct_lwm = 0; SET GLOBAL innodb_max_dirty_pages_pct = 0")
             try await waitUntilQuiet()
             try await NexusEngine.cloneOutsideTheActor(source, to: target)
 
@@ -181,7 +190,7 @@ struct DatabaseSnapshot {
         // files can have changed during the clone.
         try? session.send("UNLOCK TABLES;\nSELECT 'nexus-end';")
         let heldTheLock = await session.lines(until: "nexus-end", within: .seconds(5)) != nil
-        _ = try? await client.query("SET GLOBAL innodb_max_dirty_pages_pct = \(limits[0]); SET GLOBAL innodb_max_dirty_pages_pct_lwm = \(limits[1])")
+        _ = try? await client.query("SET GLOBAL innodb_max_dirty_pages_pct = \(limits[0]); SET GLOBAL innodb_max_dirty_pages_pct_lwm = \(limits[1]); SET GLOBAL innodb_io_capacity = \(limits[2]); SET GLOBAL innodb_io_capacity_max = \(limits[3])")
 
         // A spare of a freeze that did not hold can hold a part of a write.
         guard failure == nil, heldTheLock else {
