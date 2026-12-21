@@ -239,11 +239,19 @@ extension NexusEngineTests {
         }
     }
 
+    // The install script runs before git removes the worktree. It makes vendor again as soon as git
+    // has deleted it, as an install that still runs does. A write of the test itself could come
+    // after the cleanup of Nexus. A real install cannot write after its stop. The write can make
+    // the delete of git fail. So the test does not need git to succeed. Without a stop the script
+    // ends after about 60 s.
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
     func aRealRemovalDuringAnInstallLeavesNoFolder() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let composer = #"{"name":"shop/app","version":"1.0.0","scripts":{"post-install-cmd":"sleep 38"}}"#
+        let folder = "\(root.path(percentEncoded: false))fix"
+        let runs = "\(root.path(percentEncoded: false))script-runs"
+        let install = "touch \(runs); while [ -d \(folder)/vendor ] && [ $SECONDS -lt 30 ]; do :; done; mkdir -p \(folder)/vendor && echo part > \(folder)/vendor/part; sleep 30"
+        let composer = #"{"name":"shop/app","version":"1.0.0","scripts":{"post-install-cmd":"\#(install)"}}"#
         let (shop, engine, worktree) = try await applicationWithLockFiles(in: root, tool: ("composer", "2"), lockFile: "composer.lock", main: Self.composerLock, branch: Self.composerLock + "\n", composer: composer)
 
         try await whileRunning(engine) {
@@ -251,17 +259,14 @@ extension NexusEngineTests {
             try await git("worktree", "add", "-q", worktree.path(percentEncoded: false), "fix", in: shop)
 
             let setup = Task { await engine.reconcileWorkspaces() }
+            let scriptRuns = await eventually { FileManager.default.fileExists(atPath: runs) }
 
-            while await engine.runningCommands.isEmpty {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-
+            try #require(scriptRuns)
             await setup.value
-            try await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
-            try writeFile("from the install", to: "vendor/part", in: worktree)
+            _ = try? await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
-            #expect(!FileManager.default.fileExists(atPath: worktree.path(percentEncoded: false)))
+            #expect(!FileManager.default.fileExists(atPath: folder))
         }
     }
 
@@ -2841,19 +2846,28 @@ extension NexusEngineTests {
         #expect(removes("/work/fix", "git", "worktree", "remove", "../.."))
     }
 
+    // A program of a worktree that writes as Vite does: as soon as git has deleted the .git file,
+    // and before the stop of Nexus. A write of the test itself could come after the cleanup of
+    // Nexus. The main checkout has a .git folder. So its program only waits. The write can make the
+    // delete of git fail. So these tests do not need git to succeed.
+    private func viteLikeProgram(writing files: String) -> String {
+        #"[ -f "$PWD/.git" ] || exec sleep 300; while [ -e "$PWD/.git" ] && [ $SECONDS -lt 60 ]; do :; done; "# + files + "; exec sleep 300"
+    }
+
+    private static let viteCache = #"mkdir -p "$PWD/.vite/deps" && echo {} > "$PWD/.vite/deps/_metadata.json""#
+
     @Test func aRemovalDeletesTheCacheThatViteWroteDuringTheDeleteOfGit() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let shop = try await repository(in: root)
-        let engine = try await engineWithProcesses(["exec sleep 300"], root: root, shop: shop)
+        let engine = try await engineWithProcesses([viteLikeProgram(writing: Self.viteCache)], root: root, shop: shop)
         let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
 
         try await whileRunning(engine) {
             try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
-            try await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
-            try writeFile("{}", to: ".vite/deps/_metadata.json", in: worktree)
+            _ = try? await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
             #expect(!FileManager.default.fileExists(atPath: worktree.path(percentEncoded: false)))
@@ -2864,19 +2878,18 @@ extension NexusEngineTests {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let shop = try await repository(in: root)
-        let engine = try await engineWithProcesses(["exec sleep 300"], root: root, shop: shop)
+        let program = viteLikeProgram(writing: Self.viteCache + #" && echo notes > "$PWD/notes.txt""#)
+        let engine = try await engineWithProcesses([program], root: root, shop: shop)
         let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
 
         try await whileRunning(engine) {
             try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
-            try await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
-            try writeFile("{}", to: ".vite/deps/_metadata.json", in: worktree)
-            try writeFile("notes", to: "notes.txt", in: worktree)
+            _ = try? await git("worktree", "remove", "--force", worktree.path(percentEncoded: false), in: shop)
             try await settle(engine)
 
-            #expect(text(of: worktree.appending(path: "notes.txt")) == "notes")
+            #expect(text(of: worktree.appending(path: "notes.txt")) == "notes\n")
             #expect(!FileManager.default.fileExists(atPath: worktree.appending(path: ".vite").path(percentEncoded: false)))
         }
     }
