@@ -289,6 +289,15 @@ public actor ProcessSupervisor {
         services[id]?.state
     }
 
+    // The process of a running service. For nginx it is the master process.
+    public func processIdentifier(of id: String) -> pid_t? {
+        guard let process = services[id]?.process, process.isRunning else {
+            return nil
+        }
+
+        return process.processIdentifier
+    }
+
     // Sends a signal to a running service, for example SIGHUP to make nginx read its
     // configuration again. Returns false when the service does not run.
     @discardableResult

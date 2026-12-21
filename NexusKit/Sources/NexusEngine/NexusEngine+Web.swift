@@ -679,6 +679,7 @@ extension NexusEngine {
     private func reload(_ id: String, _ signal: Int32, cause: String?) async throws {
         let definition = try? await serviceDefinition(id)
         let previousPorts = await supervisor.status().first { $0.id == id }?.ports
+        let nginx = id == ServiceCatalog.nginxID ? await nginxWorkers() : nil
         let reloaded = if let definition {
             await supervisor.reload(definition, signal: signal)
         } else {
@@ -693,6 +694,39 @@ extension NexusEngine {
 
         if let definition, previousPorts != definition.ports {
             try await waitForConnections(definition)
+        }
+
+        if reloaded, let nginx {
+            await waitUntilOnlyNewWorkersAccept(master: nginx.master, before: nginx.workers)
+        }
+    }
+
+    private static let nginxReloadLimit: Duration = .seconds(3)
+
+    // The master process of nginx and its workers that accept connections. Nil when the process
+    // has no such worker.
+    private func nginxWorkers() async -> (master: pid_t, workers: Set<pid_t>)? {
+        guard let master = await supervisor.processIdentifier(of: ServiceCatalog.nginxID) else {
+            return nil
+        }
+
+        let workers = NginxWorkers.accepting(of: master)
+
+        return workers.isEmpty ? nil : (master, workers)
+    }
+
+    // After a reload the old workers of nginx accept connections for 100 ms or more (see
+    // NginxWorkers). A request to a new site in that time can get no answer. So a change is
+    // complete only when the old workers accept nothing. Then the first request after the answer
+    // of nexusd reaches the new configuration. A reload that starts no new worker ends the wait
+    // at its limit.
+    private func waitUntilOnlyNewWorkersAccept(master: pid_t, before: Set<pid_t>) async {
+        let deadline = ContinuousClock.now + Self.nginxReloadLimit
+
+        while ContinuousClock.now < deadline, !NginxWorkers.servesOnlyNewConfiguration(master: master, before: before) {
+            guard (try? await Task.sleep(for: .milliseconds(10))) != nil else {
+                return
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import NexusCore
 import NexusDNS
 import NexusIPC
 import NexusRuntime
+import NexusSupervisor
 import NexusTestSupport
 import NexusTLS
 import Testing
@@ -546,6 +547,31 @@ struct ShareProtectionRealTests {
 
                 #expect(secret.body == "secret ran", "\(host) gives \(secret.status): \(secret.body)")
                 #expect(info.body == "info ran", "\(host) gives \(info.status): \(info.body)")
+            }
+        }
+    }
+
+    // MARK: The reload of nginx
+
+    @Test(.enabled(if: NexusEngineTests.realRuntimes != nil), .timeLimit(.minutes(3)))
+    func theFirstRequestsRightAfterANewSiteReachTheNewWorkersOfNginx() async throws {
+        let new = (1...6).map { "new\($0).test" }
+        let fixture = try await fixture(hosts: ["shop.test"] + new)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        try await base.whileRunning(fixture.engine) {
+            try await addSites(fixture, ["shop.test"])
+            let master = try #require(await fixture.engine.supervisor.processIdentifier(of: ServiceCatalog.nginxID))
+
+            for host in new {
+                let before = NginxWorkers.accepting(of: master)
+                _ = await fixture.engine.handle(.addSite(folder: fixture.project.appending(path: host).path(percentEncoded: false), host: host, aliases: [], php: "8.5", server: .nginx))
+                let servesOnlyNew = NginxWorkers.servesOnlyNewConfiguration(master: master, before: before)
+                let answers = (1...5).map { _ in siteRequest(fixture, host: host, "/secret.PHP/x.js").status }
+
+                #expect(!before.isEmpty)
+                #expect(servesOnlyNew, "\(host)")
+                #expect(answers == [404, 404, 404, 404, 404], "\(host) gives \(answers)")
             }
         }
     }
