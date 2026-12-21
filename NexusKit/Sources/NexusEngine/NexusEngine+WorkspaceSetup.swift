@@ -190,14 +190,19 @@ extension NexusEngine {
     // syncs the programs (issue #25). afterAdd is the time from the add of the record to the begin
     // of the start.
     static func startTimeText(_ name: String, total: Duration, steps: [SetupStepTime], afterAdd: Duration? = nil) -> String {
+        let began = afterAdd.map { " It began \(seconds($0)) after Nexus added the workspace." } ?? ""
+
+        return "The start of the setup of the workspace \(name) took \(seconds(total))\(stepsText(steps)).\(began)"
+    }
+
+    private static func stepsText(_ steps: [SetupStepTime]) -> String {
         let shown = steps.enumerated()
             .sorted { ($0.element.began, $0.offset) < ($1.element.began, $1.offset) }
             .map(\.element)
             .filter { $0.time >= .milliseconds(50) }
             .map { "\($0.step) \(seconds($0.time))" }
-        let began = afterAdd.map { " It began \(seconds($0)) after Nexus added the workspace." } ?? ""
 
-        return "The start of the setup of the workspace \(name) took \(seconds(total))\(shown.isEmpty ? "" : ": \(shown.joined(separator: ", "))").\(began)"
+        return shown.isEmpty ? "" : ": \(shown.joined(separator: ", "))"
     }
 
     // The activity log has the time of this line (issue #25). An agent in the worktree can use
@@ -843,9 +848,10 @@ extension NexusEngine {
                 workspace.state = .ready
             }
         } catch {
-            // The clone can still run when a later step fails. The setup ends after the clone. So a
-            // removal that waits for the setup does not meet a clone.
+            // The clones can still run when a later step fails. The setup ends after the clones. So
+            // a removal that waits for the setup does not meet a clone.
             _ = await started.clone?.warnings.value
+            _ = try? await started.data?.servers.value
 
             // A failure in a worktree that went away says nothing about the workspace.
             if FileManager.default.fileExists(atPath: workspace.worktree) {
@@ -881,9 +887,11 @@ extension NexusEngine {
     // of the .env does not stay in a workspace that is Ready.
     // beforeServers gets the SQLite files that this step copies. It starts the clone of the files.
     // That clone runs while the database servers start (issue #11).
-    // This step makes the clone of each database instance and starts each database server of the
-    // workspace. It does not wait until a server takes connections (issue #24). Returns nil when the
-    // workspace has no .env.
+    // This step starts the clone of each database instance and of each database server of the
+    // workspace in a task of its own. The starts run one at a time, and a freeze on a busy Mac took
+    // 5 s. So the next start does not wait for the freeze (issue #25). A queue for each instance
+    // keeps one clone of that instance at a time. The rest waits for the task, but not until a
+    // server takes connections (issue #24). Returns nil when the workspace has no .env.
     private func writeEnvAndStartData(of workspace: inout Workspace, key: String, beforeServers: (inout Workspace, [String]) async -> Void = { _, _ in }) async throws -> StartedData? {
         guard !setupStops(in: workspace.worktree) else {
             throw CancellationError()
@@ -909,21 +917,58 @@ extension NexusEngine {
             throw RuntimeError.unsupported("\(WorkspaceDumpText.failed) The main database of this site is not on a MySQL, MariaDB or PostgreSQL instance of Nexus. So Nexus has no database for the dump. Choose another choice under Databases.")
         }
 
-        var servers: [StartedServer?] = []
-
-        for server in written.servers {
-            servers.append(try await startServer(of: server.tools, port: server.port, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key))
+        let name = workspace.name
+        let servers = Task { [written] in
+            try await self.startServers(of: written, workspace: name, key: key)
         }
 
-        for file in written.sqliteFiles {
-            guard !setupStops(in: workspace.worktree) else {
-                throw CancellationError()
-            }
+        // A step that fails here ends the start without the task. So a removal must not meet its
+        // clone afterwards.
+        do {
+            for file in written.sqliteFiles {
+                guard !setupStops(in: workspace.worktree) else {
+                    throw CancellationError()
+                }
 
-            try await clone(file, in: written.folder, git: written.git, into: &workspace, empty: emptying)
+                try await clone(file, in: written.folder, git: written.git, into: &workspace, empty: emptying)
+            }
+        } catch {
+            _ = try? await servers.value
+            throw error
         }
 
         return StartedData(written: written, servers: servers)
+    }
+
+    // The servers of the start, one after the other. Their steps get a line of their own in the
+    // activity log, because the line of the start comes before them.
+    private func startServers(of written: WrittenEnv, workspace: String, key: String) async throws -> [StartedServer?] {
+        guard !written.servers.isEmpty else {
+            return []
+        }
+
+        let begin = ContinuousClock.now
+        let owner = Self.serverStepOwner(key: key, workspace: workspace)
+        defer {
+            activity?.write("workspace", Self.serverTimeText(workspace, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []))
+        }
+
+        var servers: [StartedServer?] = []
+
+        for server in written.servers {
+            servers.append(try await startServer(of: server.tools, port: server.port, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace, key: key))
+        }
+
+        return servers
+    }
+
+    // The steps of the clones of the database instances, apart from the steps of the start.
+    static func serverStepOwner(key: String, workspace: String) -> String {
+        "\(processOwner(key: key, workspace: workspace))#servers"
+    }
+
+    static func serverTimeText(_ name: String, total: Duration, steps: [SetupStepTime]) -> String {
+        "The database servers of the workspace \(name) started after \(seconds(total))\(stepsText(steps))."
     }
 
     // The wait for each database server of the workspace, and the work in its databases: an empty
@@ -938,7 +983,7 @@ extension NexusEngine {
         let dump = workspace.databaseKind == .dump ? workspaceDumpSource(key: key, wordPress: written.wordPress) : nil
         let owner = Self.processOwner(key: key, workspace: workspace.name)
 
-        for (server, started) in zip(written.servers, data.servers) {
+        for (server, started) in zip(written.servers, try await data.servers.value) {
             guard let started else {
                 continue
             }
@@ -1167,7 +1212,8 @@ extension NexusEngine {
     // server without a clone has nil.
     struct StartedData {
         var written: WrittenEnv
-        let servers: [StartedServer?]
+        // The clone of each instance runs after the start (issue #25). The rest waits for it.
+        let servers: Task<[StartedServer?], any Error>
     }
 
     static func ownKeyValues(of sites: [Site]) -> [String: String] {

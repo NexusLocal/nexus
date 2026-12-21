@@ -53,13 +53,14 @@ extension NexusEngine {
         let isNewClone: Bool
     }
 
-    // The server of a workspace for one instance, in the start of a setup (issue #24): the clone of
-    // the instance and the start of the server. It does not wait until the server takes connections.
+    // The server of a workspace for one instance, in a task of the start of a setup (issues #24 and
+    // #25): the clone of the instance and the start of the server. It does not wait until the
+    // server takes connections.
     // A second setup keeps a finished clone, because that clone holds the data of the workspace. A
     // clone that did not end is no use, so it gets a new run. Returns nil when the instance has no
     // data and the application does not need it.
     func startServer(of tools: DatabaseTools, port: Int, databases: [WorkspaceDatabase], workspace: String, key: String) async throws -> StartedServer? {
-        let owner = Self.processOwner(key: key, workspace: workspace)
+        let owner = Self.serverStepOwner(key: key, workspace: workspace)
         var server = await record(workspace, key: key)?.servers.first { $0.instance == tools.id }
 
         if let known = server, !known.isComplete || !FileManager.default.fileExists(atPath: known.folder) {
@@ -200,7 +201,7 @@ extension NexusEngine {
             .appending(path: tools.id, directoryHint: .isDirectory)
             .path(percentEncoded: false)
         let started = WorkspaceDatabaseServer(instance: tools.id, folder: RealPath.trimmed(folder), port: port, account: try await account(of: tools))
-        let owner = Self.processOwner(key: key, workspace: workspace)
+        let owner = Self.serverStepOwner(key: key, workspace: workspace)
 
         // A removal can start as soon as the record names this clone, and it must wait for the clone.
         cloningServers.insert(started.folder)
@@ -252,10 +253,15 @@ extension NexusEngine {
     }
 
     // A stopped instance writes nothing, and it stays stopped. The queue keeps a start of that
-    // instance away from the clone.
+    // instance away from the clone. A removal can come during the wait for the turn. It waits for
+    // the setup, so a clone that nobody needs would only make it longer (issue #25).
     private func cloneInTurn(_ tools: DatabaseTools, to target: String, key: String, workspace: String, queued: ContinuousClock.Instant) async throws {
-        let owner = Self.processOwner(key: key, workspace: workspace)
+        let owner = Self.serverStepOwner(key: key, workspace: workspace)
         setupStepTimes[owner, default: []].append(SetupStepTime(step: "the wait for another clone of \(tools.id)", began: queued, time: .now - queued))
+
+        guard let worktree = await record(workspace, key: key)?.worktree, !setupStops(in: worktree) else {
+            throw CancellationError()
+        }
 
         // A spare is a clone of a running instance. So a stopped instance, which writes nothing,
         // needs none, and its clone below takes no freeze.

@@ -498,6 +498,59 @@ extension NexusEngineTests {
         }
     }
 
+    // A write lock of another connection keeps the freeze of the first workspace in its wait.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)))
+    func realAStartDoesNotWaitForTheFreezeOfAnotherAndARemovalInThatTimeMakesNoClone() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await committedLaravelApplication(in: root, ignoring: ".env\nvendor\n")
+        let port = freePortAboveNexus()
+        try write("DB_PORT=\(port)\nDB_DATABASE=shop\n", to: ".env", in: shop)
+        let logFile = root.appending(path: "activity.log")
+        let engine = try await engineWithDatabase(root: root, shop: shop, runtime: ("mysql", "8.4"), port: port, activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            _ = try await engine.start("mysql-8.4")
+            let client = try await databaseClient(engine, id: "mysql-8.4", port: port)
+            try await client.query("CREATE DATABASE shop; CREATE TABLE shop.items (id INT PRIMARY KEY)")
+            let flushes = try await flushCount(client)
+            let writer = try DatabaseSession(client)
+            defer { writer.close() }
+
+            try writer.send("LOCK TABLES shop.items WRITE;\nSELECT 'locked';")
+            try #require(await writer.lines(until: "locked", within: .seconds(10)) != nil)
+
+            try await addWorktrees(["one", "two"], in: root, of: shop)
+            await engine.reconcileWorkspaces()
+
+            let bothStarted = await eventually { await engine.setupRests == 2 }
+
+            try #require(bothStarted)
+            #expect(try String(contentsOf: logFile, encoding: .utf8).contains("The freeze of mysql-8.4") == false)
+
+            let kept = try #require(await records(engine, of: shop).first { $0.name == "one" })
+            let removed = try #require(await records(engine, of: shop).first { $0.name == "two" })
+            let removal = Task { await engine.handle(.removeWorkspace(host: "shop.test", name: "two", force: false)) }
+            let removalWaits = await eventually { await engine.setupStops(in: removed.worktree) }
+
+            try #require(removalWaits)
+            try writer.send("UNLOCK TABLES;")
+
+            #expect(await removal.value == .done(message: "The workspace two is removed."))
+            try await settle(engine)
+
+            let clones = try FileManager.default.contentsOfDirectory(atPath: await engine.paths.workspaceData.path(percentEncoded: false)).filter { !$0.hasPrefix("spare-") }
+
+            #expect(await records(engine, of: shop).map(\.state) == [.ready])
+            #expect(await records(engine, of: shop).map(\.name) == [kept.name])
+            #expect(clones.count == 1)
+            #expect(!FileManager.default.fileExists(atPath: removed.worktree))
+            #expect(try await flushCount(client) == flushes + 1)
+            #expect(await engine.spareCloneCounts == ["mysql-8.4": 2])
+        }
+    }
+
     @Test func theSetupsThatWaitForTheirRestKeepTheOrderOfIssue13() {
         let workspace = { (name: String, runState: WorkspaceRunState, awaitsSetup: Bool) in
             Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", runState: runState, awaitsSetup: awaitsSetup)
