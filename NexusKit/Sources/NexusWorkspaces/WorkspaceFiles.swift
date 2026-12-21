@@ -81,21 +81,15 @@ public enum WorkspaceFiles {
             try? manager.removeItem(atPath: clone + left.dropFirst(path.count))
         }
 
-        // The walk of a URL reads the type of many items in one call. The walk of a path reads each
-        // item by itself. That is slow in vendor or node_modules (issue #11). A URL can come back
-        // with /private for /tmp. So the last parts of the URL give the path in the clone.
-        let key = URLResourceKey.isSymbolicLinkKey
+        // A walk that reads each item by itself is slow in vendor or node_modules (issues #11 and
+        // #25). The entries of each folder give the type of its items.
+        var links: [String] = []
 
-        guard let items = manager.enumerator(at: URL(filePath: clone, directoryHint: .isDirectory), includingPropertiesForKeys: [key], options: [], errorHandler: { _, _ in true }) else {
-            return
+        FolderWalk.walk(clone, kinds: [.link]) { item, _, _ in
+            links.append(item)
         }
 
-        for case let url as URL in items {
-            guard (try? url.resourceValues(forKeys: [key]))?.isSymbolicLink == true else {
-                continue
-            }
-
-            let item = url.pathComponents.suffix(items.level).joined(separator: "/")
+        for item in links {
             let link = "\(clone)/\(item)"
 
             guard let destination = try? manager.destinationOfSymbolicLink(atPath: link) else {

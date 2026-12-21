@@ -30,7 +30,8 @@ public enum FileCloneError: Error, Equatable, CustomStringConvertible {
 public enum FileClone {
     // prepare gets the path of the part. A later setup keeps a clone with its final name, so what
     // must change in a clone changes before that name.
-    public static func clone(_ source: String, to target: String, preparing prepare: (String) throws -> Void = { _ in }) throws {
+    // placed runs at the moment the target has its name.
+    public static func clone(_ source: String, to target: String, preparing prepare: (String) throws -> Void = { _ in }, placed: () -> Void = {}) throws {
         let part = try partPath(of: target)
         defer { removeFolder(of: part) }
 
@@ -39,8 +40,12 @@ public enum FileClone {
         }
 
         try prepare(part)
-        keepFolderTimes(of: source, in: part)
         try move(part, to: target)
+        placed()
+
+        // The times matter only for the wait of the setup after the clone. So the program that
+        // waits for vendor/ gets it 0.3 s sooner (issue #25).
+        keepFolderTimes(of: source, in: target)
     }
 
     // clonefile gives each folder in a clone the time of the clone. A file keeps its time. The wait
@@ -57,26 +62,7 @@ public enum FileClone {
 
         copyTime(of: source, to: clone)
 
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-        let folder = URL(filePath: source, directoryHint: .isDirectory)
-
-        guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true }) else {
-            return
-        }
-
-        for case let url as URL in items {
-            if items.level >= FolderActivity.depth {
-                items.skipDescendants()
-            }
-
-            let values = try? url.resourceValues(forKeys: keys)
-
-            guard values?.isDirectory == true || values?.isSymbolicLink == true else {
-                continue
-            }
-
-            let item = url.pathComponents.suffix(items.level).joined(separator: "/")
-
+        FolderWalk.walk(source, maxDepth: FolderActivity.depth, kinds: [.folder, .link]) { item, _, _ in
             copyTime(of: "\(source)/\(item)", to: "\(clone)/\(item)")
         }
     }
