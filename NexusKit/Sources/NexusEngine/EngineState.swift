@@ -173,11 +173,13 @@ public struct WorktreeChange: Sendable, Equatable {
 // start again when nexusd starts.
 public actor EngineStateStore {
     private let file: URL
+    private let backup: URL
     private(set) var state: EngineState
 
     public init(paths: NexusPaths) {
         file = paths.config.appending(path: "state.json")
-        state = Self.load(from: file) ?? EngineState()
+        backup = paths.config.appending(path: "state.backup.json")
+        state = Self.load(from: file, backup: backup) ?? EngineState()
     }
 
     public func current() -> EngineState {
@@ -246,16 +248,25 @@ public actor EngineStateStore {
         return port
     }
 
+    // A save with a rename waits until a clonefile of a large folder on the disk ends. During the
+    // clone of a vendor/ that took 1 to 2.6 s, and a start of a workspace saves five times (issue
+    // #25). A write in place took a few milliseconds. A stop of nexusd during that write would cut
+    // the file off. So the backup gets the same bytes first, and a cut-off state.json gives the
+    // backup at the next start.
     private func save() throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(state).write(to: file, options: .atomic)
+        let data = try encoder.encode(state)
+
+        try data.write(to: backup)
+        try data.write(to: file)
     }
 
     // An unreadable file is kept next to the new one, so the next save does not destroy the
-    // ports and the services that it holds.
-    private static func load(from file: URL) -> EngineState? {
+    // ports and the services that it holds. A missing state.json gives a new state, also when the
+    // backup is there.
+    static func load(from file: URL, backup: URL) -> EngineState? {
         guard let data = try? Data(contentsOf: file) else {
             return nil
         }
@@ -266,6 +277,11 @@ public actor EngineStateStore {
 
         let copy = file.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date.now.timeIntervalSince1970)).json")
         try? FileManager.default.copyItem(at: file, to: copy)
-        return nil
+
+        guard let saved = try? Data(contentsOf: backup) else {
+            return nil
+        }
+
+        return try? JSONDecoder().decode(EngineState.self, from: saved)
     }
 }
