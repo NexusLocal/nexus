@@ -215,6 +215,12 @@ public struct NexusPaths: Sendable, Equatable {
         }
     }
 
+    // The answers of the configuration probe for the main checkouts, with the files that each one
+    // came from (issue #25).
+    public var shownConfigurations: URL {
+        data.appending(path: "configurations.json", directoryHint: .notDirectory)
+    }
+
     // The clones of the data folders of the instances (D66).
     public var workspaceData: URL {
         data.appending(path: "workspaces", directoryHint: .isDirectory)

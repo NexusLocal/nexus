@@ -40,6 +40,15 @@ public struct ConfigurationProbe: Sendable {
 
     private static let sections = ["database.", "session.", "cache.", "queue.", "broadcasting.", "reverb.", "mail."]
 
+    // nexusd keeps an answer of run on disk (issue #25). A new version of Nexus with another probe
+    // must not read an old answer. The script and the sections are part of this text. Raise the
+    // revision for each other change that gives another answer for the same files.
+    private static let revision = 1
+
+    public static var identity: String {
+        "revision \(revision)\n\(sections.joined(separator: " "))\n\(ProbeScript.source)"
+    }
+
     private let php: URL
     private let environment: [String: String]
     private let timeout: Duration

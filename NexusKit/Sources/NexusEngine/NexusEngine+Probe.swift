@@ -45,17 +45,73 @@ extension NexusEngine {
     }
 
     // The Site screen asks for the configuration each time it opens, and the start of each new
-    // workspace asks for the configuration of its main checkout. The probe starts PHP. So the answer
-    // stays until a file that the probe reads changes, or the PHP version of the site.
+    // workspace asks for the configuration of its main checkout. The probe starts PHP four times. So
+    // the answer stays until a file that the probe reads changes, the PHP package of the site or the
+    // probe itself. The answer also stays after a restart of nexusd. Without that, the first start
+    // after an update of Nexus ran the probe, and each new workspace after it waited 4 s (issue #25).
     func shownConfiguration(of site: Site, folder: String) async throws -> LaravelConfiguration {
-        let files = "\(site.usedPHP ?? "") \(Self.configurationDigest(of: folder, in: folder)) \(Self.digest(of: "composer.lock", in: folder) ?? "")"
+        let files = shownConfigurationFiles(of: site, folder: folder)
+
+        readShownConfigurationFile()
 
         if let shown = shownConfigurations[folder], shown.files == files {
             return shown.configuration
         }
 
         let configuration = try await configuration(of: site, folder: folder)
-        shownConfigurations[folder] = (files, configuration)
+        shownConfigurations[folder] = ShownConfiguration(files: files, configuration: configuration)
+        saveShownConfigurations()
         return configuration
     }
+
+    func shownConfigurationFiles(of site: Site, folder: String) -> String {
+        let php = site.usedPHP.flatMap { line in
+            Self.digest(of: InstalledRuntime.metadataFileName, in: paths.runtime("php", line: line).path(percentEncoded: false))
+        }
+        let probe = FileChecksum.sha256(of: Data(ConfigurationProbe.identity.utf8))
+
+        return "\(site.usedPHP ?? "") \(php ?? "") \(probe) \(Self.configurationDigest(of: folder, in: folder)) \(Self.digest(of: "composer.lock", in: folder) ?? "")"
+    }
+
+    // A folder that is gone needs no answer. A file that nexusd cannot read gives no answers, and
+    // each start then runs the probe as before.
+    private func readShownConfigurationFile() {
+        guard readsShownConfigurationFile else {
+            return
+        }
+
+        readsShownConfigurationFile = false
+
+        guard let data = try? Data(contentsOf: paths.shownConfigurations),
+              let saved = try? JSONDecoder().decode([String: ShownConfiguration].self, from: data) else {
+            return
+        }
+
+        let kept = saved.filter { folder, _ in FileManager.default.fileExists(atPath: folder) }
+        shownConfigurations = kept.merging(shownConfigurations) { _, current in current }
+    }
+
+    // A save can wait for the disk while a large clone runs. So it runs outside the start. The
+    // answers can hold passwords of the application, so only the user reads the file.
+    private func saveShownConfigurations() {
+        let answers = shownConfigurations
+        let file = paths.shownConfigurations
+
+        _ = shownConfigurationSaves.runWithoutFailure {
+            await Task.detached {
+                guard let data = try? JSONEncoder().encode(answers) else {
+                    return
+                }
+
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: file, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path(percentEncoded: false))
+            }.value
+        }
+    }
+}
+
+struct ShownConfiguration: Codable, Sendable {
+    let files: String
+    let configuration: LaravelConfiguration
 }

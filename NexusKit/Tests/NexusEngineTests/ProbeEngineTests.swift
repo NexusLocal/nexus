@@ -2,6 +2,7 @@ import Foundation
 import NexusCore
 import NexusIPC
 import NexusLaravel
+import NexusRuntime
 import Testing
 @testable import NexusEngine
 
@@ -132,6 +133,94 @@ extension NexusEngineTests {
         }
 
         return snapshot
+    }
+
+    private func savedAnswers(_ answers: [String: ShownConfiguration], in engine: NexusEngine) async throws {
+        try JSONEncoder().encode(answers).write(to: await engine.paths.shownConfigurations)
+    }
+
+    private func installedPHP(_ line: String, revision: Int, in engine: NexusEngine) async throws {
+        let folder = await engine.paths.runtime("php", line: line)
+        let runtime = InstalledRuntime(name: "php", line: line, version: "\(line).0", revision: revision, sha256: "", installedAt: .now, folder: folder)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(runtime).write(to: folder.appending(path: InstalledRuntime.metadataFileName))
+    }
+
+    @Test func anAnswerOnDiskServesTheFirstStartAfterARestartUntilAFileOfTheProbeChanges() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "shop", directoryHint: .isDirectory)
+        try laravelFiles(in: app)
+        try write("<?php", to: "vendor/autoload.php", in: app)
+        try write(Self.databaseConfig, to: "config/database.php", in: app)
+        let folder = RealPath.of(app)
+        let site = Site(host: "shop.test", folder: app, php: "8.5")
+        var state = EngineState()
+        state.sites = [site]
+        let engine = try makeSiteEngine(root: root, state: state, runtimes: [("php", "8.5")])
+        let saved = LaravelConfiguration(version: "1.2.3", settings: ["database.default": ConfigSetting(value: .text("main"))], databaseConnections: ["main"], redisConnections: [])
+        let files = await engine.shownConfigurationFiles(of: site, folder: folder)
+        let gone = root.appending(path: "gone").path(percentEncoded: false)
+
+        try await savedAnswers([folder: ShownConfiguration(files: files, configuration: saved), gone: ShownConfiguration(files: files, configuration: saved)], in: engine)
+
+        #expect(try await engine.shownConfiguration(of: site, folder: folder) == saved)
+        #expect(await engine.shownConfigurations.keys.sorted() == [folder])
+
+        try await installedPHP("8.5", revision: 2, in: engine)
+
+        #expect(await engine.shownConfigurationFiles(of: site, folder: folder) != files)
+
+        try write("<?php return [];", to: "config/database.php", in: app)
+
+        await #expect(throws: (any Error).self) {
+            try await engine.shownConfiguration(of: site, folder: folder)
+        }
+    }
+
+    @Test func aFileOfAnswersThatNexusdCannotReadGivesANewProbe() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "shop", directoryHint: .isDirectory)
+        try laravelFiles(in: app)
+        try write("<?php", to: "vendor/autoload.php", in: app)
+        let site = Site(host: "shop.test", folder: app, php: "8.5")
+        let engine = try makeSiteEngine(root: root, runtimes: [("php", "8.5")])
+
+        try Data("{".utf8).write(to: await engine.paths.shownConfigurations)
+
+        await #expect(throws: (any Error).self) {
+            try await engine.shownConfiguration(of: site, folder: RealPath.of(app))
+        }
+    }
+
+    @Test(.enabled(if: realProbeRuntimes != nil), .timeLimit(.minutes(1)))
+    func aRealProbeWritesItsAnswerForTheNextRunOfNexusdAndOnlyTheUserReadsIt() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root, runtimes: [("php", "8.5")])
+        let php = await engine.paths.runtime("php", line: "8.5")
+        try FileManager.default.createSymbolicLink(at: php.appending(path: "bin"), withDestinationURL: URL(filePath: Self.realProbeRuntimes!).appending(path: "php/8.5/bin"))
+        let app = root.appending(path: "shop", directoryHint: .isDirectory)
+        try write("", to: "artisan", in: app)
+        try write("DB_DATABASE=shop\n", to: ".env", in: app)
+        try write(Self.bootstrappers, to: "vendor/autoload.php", in: app)
+        try write(Self.bootstrapApp, to: "bootstrap/app.php", in: app)
+        try write(Self.databaseConfig, to: "config/database.php", in: app)
+        let site = Site(host: "shop.test", folder: app, php: "8.5")
+        let folder = RealPath.of(app)
+        let file = await engine.paths.shownConfigurations
+
+        let probed = try await engine.shownConfiguration(of: site, folder: folder)
+        let onlyForTheUser = await eventually {
+            (try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.posixPermissions] as? Int == 0o600
+        }
+        let answers = try JSONDecoder().decode([String: ShownConfiguration].self, from: Data(contentsOf: file))
+
+        #expect(onlyForTheUser)
+        #expect(answers[folder]?.configuration == probed)
+        #expect(answers[folder]?.files == (await engine.shownConfigurationFiles(of: site, folder: folder)))
     }
 
     static let bootstrappers = #"""

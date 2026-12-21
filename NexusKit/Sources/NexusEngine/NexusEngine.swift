@@ -388,9 +388,12 @@ public actor NexusEngine {
     // worktrees gives them no workspace, so the request makes it with the databases of its choice.
     var worktreesInCreation: Set<String> = []
     var updatingServices: Set<String> = []
-    // The configuration that the Site screen shows, for each folder, with the files that it came
-    // from. The setup of a workspace always runs the probe again.
-    var shownConfigurations: [String: (files: String, configuration: LaravelConfiguration)] = [:]
+    // The configuration of each main checkout, with the files that it came from. The Site screen
+    // and the start of a new workspace read it. The file of these answers loads at the first read,
+    // and each new answer goes to that file in the order of the answers (issue #25).
+    var shownConfigurations: [String: ShownConfiguration] = [:]
+    var readsShownConfigurationFile = true
+    var shownConfigurationSaves = SerialQueue()
     // The requests that nexusd works on now, the watch of the build of the app on disk, the new
     // build that nexusd starts after its work, and whether nexusd stops now for an update.
     var openRequests = 0
