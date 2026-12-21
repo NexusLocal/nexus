@@ -53,13 +53,16 @@ extension NexusEngine {
         let folders: FileFolders
         let git: URL
         let warnings: Task<[String], Never>
+        // The entries that this clone takes. A later clone of the same setup leaves them out.
+        var taken: Task<[String], Never>?
     }
 
     // The clone needs no database. So it runs while the database servers start (issue #11). The
     // installs wait for these servers, because a script of an install can use the database. The
     // setup copies each SQLite file of its plan itself with the changes in its write-ahead file. So
-    // the clone leaves out these files and each folder above them.
-    func startClone(into workspace: inout Workspace, key: String, installs: Bool, leavingOut files: [String] = []) async -> StartedClone? {
+    // the clone leaves out these files and each folder above them. With only, the clone takes only
+    // these entries. A clone after an earlier one leaves out the entries of that one.
+    func startClone(into workspace: inout Workspace, key: String, installs: Bool, leavingOut files: [String] = [], only: Set<String>? = nil, after earlier: StartedClone? = nil) async -> StartedClone? {
         guard let folders = await fileFolders(of: workspace, key: key), let git = await GitTool.executable() else {
             return nil
         }
@@ -72,8 +75,77 @@ extension NexusEngine {
         let copiedFiles = files.filter { RealPath.contains(folders.worktree, $0) }.map { String($0.dropFirst(folders.worktree.count + 1)) }
         let leftOut = replaced.map { "\($0.folder)/" } + copiedFiles
         let stops = setupStopCheck(for: workspace.worktree)
+        let placed = inPlaceLine(for: workspace)
+        let takenEarlier = earlier?.taken
+        let chosen = Task {
+            await self.chooseEntries(in: folders, git: git, leavingOut: leftOut + (await takenEarlier?.value ?? []), only: only, stops: stops)
+        }
+        let warnings = Task {
+            let choice = await chosen.value
 
-        return StartedClone(folders: folders, git: git, warnings: Task { await self.clone(in: folders, git: git, leavingOut: leftOut, stops: stops) })
+            return choice.warnings + (await Task.detached { Self.cloneEntries(choice.entries, in: folders, stops: stops, placed: placed) }.value)
+        }
+
+        return StartedClone(folders: folders, git: git, warnings: warnings, taken: Task { await chosen.value.entries })
+    }
+
+    // vendor/ and node_modules/ need no plan of the setup (issue #25). So their clone starts first,
+    // and an agent or php artisan in the worktree can start sooner. The plan can name a SQLite file
+    // in these folders. Its clone then goes, so that the setup copies the file itself.
+    func startCloneOfInstallFolders(into workspace: inout Workspace, key: String, installs: Bool) async -> StartedClone? {
+        await startClone(into: &workspace, key: key, installs: installs, only: Self.installFolderEntries)
+    }
+
+    func removeClonedCopies(of files: [String], madeBy clone: StartedClone?) async {
+        let installFolders = Self.installFolderEntries.map { "\(clone?.folders.worktree ?? "")/\(RealPath.trimmed($0))" }
+
+        // The list of the clone can wait for git. So the start waits only for a file that can be
+        // in an install folder.
+        guard let clone, files.contains(where: { file in installFolders.contains { RealPath.contains($0, file) } }) else {
+            return
+        }
+
+        let taken = await clone.taken?.value ?? []
+        let inTaken = files.filter { file in taken.contains { RealPath.contains("\(clone.folders.worktree)/\(RealPath.trimmed($0))", file) } }
+
+        guard !inTaken.isEmpty else {
+            return
+        }
+
+        _ = await clone.warnings.value
+
+        for file in inTaken {
+            for path in [file, "\(file)-wal", "\(file)-shm"] {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+        }
+    }
+
+    // The clone of the install folders and the clone of the rest, for the rest of the setup.
+    static func joined(_ first: StartedClone?, _ second: StartedClone?) -> StartedClone? {
+        guard let first, let second else {
+            return first ?? second
+        }
+
+        // A path that git does not ignore in the worktree gives its warning in both clones.
+        return StartedClone(folders: second.folders, git: second.git, warnings: Task {
+            var seen = Set<String>()
+            return (await first.warnings.value + second.warnings.value).filter { seen.insert($0).inserted }
+        })
+    }
+
+    private static let installFolderEntries = Set(installers.map { "\($0.folder)/" })
+
+    // One line in the activity log when the clone of vendor/ or node_modules/ is in place (issue
+    // #25). The clone runs outside the actor, so the line gets what it needs now.
+    private func inPlaceLine(for workspace: Workspace) -> @Sendable (String, Duration) -> Void {
+        let activity = activity
+        let name = workspace.name
+        let began = runningSetups[workspace.worktree]?.began
+
+        return { folder, took in
+            activity?.write("workspace", Self.inPlaceText(folder, workspace: name, afterBegin: began.map { .now - $0 }, took: took))
+        }
     }
 
     func cloneFiles(into workspace: inout Workspace, key: String, started: StartedClone? = nil, installs: Bool = true, beforeInstall: (inout Workspace) async -> Void) async {
@@ -124,7 +196,7 @@ extension NexusEngine {
             warnings.append(warning)
 
             if installer.replacesFolder {
-                warnings += await clone(in: folders, git: git, stops: stops)
+                warnings += await clone(in: folders, git: git, stops: stops, placed: inPlaceLine(for: workspace))
             }
         }
 
@@ -152,11 +224,20 @@ extension NexusEngine {
         }
     }
 
-    private func clone(in folders: FileFolders, git: URL, leavingOut leftOut: [String] = [], stops: @escaping @Sendable () -> Bool) async -> [String] {
+    private func clone(in folders: FileFolders, git: URL, stops: @escaping @Sendable () -> Bool, placed: @escaping @Sendable (String, Duration) -> Void) async -> [String] {
+        let choice = await chooseEntries(in: folders, git: git, leavingOut: [], only: nil, stops: stops)
+
+        return choice.warnings + (await Task.detached { Self.cloneEntries(choice.entries, in: folders, stops: stops, placed: placed) }.value)
+    }
+
+    // The entries that the clone takes, in the order of the clone. One task outside the actor then
+    // clones all entries. A wait for the actor after each entry made a list of hundreds of small
+    // files take a minute (issue #10).
+    private func chooseEntries(in folders: FileFolders, git: URL, leavingOut leftOut: [String], only: Set<String>?, stops: @Sendable () -> Bool) async -> (entries: [String], warnings: [String]) {
         do {
-            return try await cloneEntries(in: folders, git: git, leavingOut: leftOut, chosen: await chosenWorkspaceFiles(mainFolder: folders.main), stops: stops)
+            return try await entries(in: folders, git: git, leavingOut: leftOut, only: only, chosen: await chosenWorkspaceFiles(mainFolder: folders.main), stops: stops)
         } catch {
-            return ["Nexus cannot read which files git ignores: \(ErrorText.plain(error))"]
+            return ([], ["Nexus cannot read which files git ignores: \(ErrorText.plain(error))"])
         }
     }
 
@@ -291,7 +372,7 @@ extension NexusEngine {
         }
     }
 
-    private func cloneEntries(in folders: FileFolders, git: URL, leavingOut leftOut: [String], chosen: [String], stops: @escaping @Sendable () -> Bool) async throws -> [String] {
+    private func entries(in folders: FileFolders, git: URL, leavingOut leftOut: [String], only: Set<String>?, chosen: [String], stops: @Sendable () -> Bool) async throws -> (entries: [String], warnings: [String]) {
         let exists = { (path: String) in (try? FileManager.default.attributesOfItem(atPath: path)) != nil }
         let worktree = folders.worktree
         let ignoredInMain = try await GitTool.ignoredEntries(in: folders.main, git: git)
@@ -305,19 +386,16 @@ extension NexusEngine {
         }
         let automatic = isWordPress ? WorkspaceFiles.clonableForWordPress(ignoredInMain) : WorkspaceFiles.clonable(ignoredInMain)
         let entries = Self.distinct(automatic + WorkspaceFiles.chosen(ignoredInMain, paths: chosen))
+            .filter { entry in only?.contains(entry) ?? true }
             .filter { entry in !exists("\(worktree)/\(entry)") && !leftOut.contains { Self.holds(entry, $0) } && !holdsWorktree(entry) }
         let ignored = try await GitTool.ignored(entries.filter { !Self.isBehindLink($0, in: worktree) }, in: worktree, git: git)
         let warnings = Self.warning(for: entries.filter { !ignored.contains($0) })
 
         guard !watchingStopped, !stops() else {
-            return warnings
+            return ([], warnings)
         }
 
-        // One task outside the actor clones all entries. A wait for the actor after each entry made
-        // a list of hundreds of small files take a minute (issue #10).
-        let order = Self.cloneOrder(entries.filter(ignored.contains))
-
-        return warnings + (await Task.detached { Self.cloneEntries(order, in: folders, stops: stops) }.value)
+        return (Self.cloneOrder(entries.filter(ignored.contains)), warnings)
     }
 
     // A path that is left out also leaves out its write-ahead file and each folder above it.
@@ -351,7 +429,7 @@ extension NexusEngine {
     // A clone can take long, and git can remove or move the worktree in that time. A clone would
     // make that folder again. A clone during the delete of git also makes git stop (issue #12).
     // Another program can make a path during the clone. Its file or folder stays.
-    private static func cloneEntries(_ entries: [String], in folders: FileFolders, stops: @Sendable () -> Bool) -> [String] {
+    private static func cloneEntries(_ entries: [String], in folders: FileFolders, stops: @Sendable () -> Bool, placed: @Sendable (String, Duration) -> Void) -> [String] {
         var warnings: [String] = []
 
         for entry in entries {
@@ -359,8 +437,14 @@ extension NexusEngine {
                 return warnings
             }
 
+            let begin = ContinuousClock.now
+
             do {
-                try cloneEntry(entry, in: folders, stops: stops)
+                try cloneEntry(entry, in: folders, stops: stops) {
+                    if installFolderEntries.contains(entry) {
+                        placed(entry, .now - begin)
+                    }
+                }
             } catch is CancellationError {
                 return warnings
             } catch FileCloneError.targetExists, CocoaError.fileWriteFileExists {
@@ -397,19 +481,19 @@ extension NexusEngine {
 
     // A clone of a large folder takes a second. git can start to delete the worktree in that time.
     // So the clone checks for a stop again before it moves into the worktree (issue #12).
-    private static func cloneEntry(_ entry: String, in folders: FileFolders, stops: @Sendable () -> Bool) throws {
+    private static func cloneEntry(_ entry: String, in folders: FileFolders, stops: @Sendable () -> Bool, placed: () -> Void) throws {
         let path = RealPath.trimmed(entry)
         let source = "\(folders.main)/\(path)"
         let target = "\(folders.worktree)/\(path)"
 
         guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: source) else {
-            try FileClone.clone(source, to: target) { clone in
+            try FileClone.clone(source, to: target, preparing: { clone in
                 try WorkspaceFiles.repairClone(at: clone, of: path, mainFolder: folders.main, repository: folders.repository)
 
                 guard !stops() else {
                     throw CancellationError()
                 }
-            }
+            }, placed: placed)
             return
         }
 
@@ -421,6 +505,7 @@ extension NexusEngine {
 
         try FileManager.default.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: target, withDestinationPath: inWorktree)
+        placed()
     }
 
     // The clone of vendor or node_modules fits the lock file of the main checkout. The record names

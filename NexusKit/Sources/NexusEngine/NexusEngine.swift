@@ -151,13 +151,15 @@ public actor NexusEngine {
     var workspaceCommandRuns = 0
     // One choice of ports or Redis indexes at a time, from its read of the state to its write.
     var numberQueue = SerialQueue()
-    // One clone of the data folder of an instance at a time. The freeze of an instance changes two
-    // of its settings and puts them back, and a second freeze in that time would keep the wrong ones.
+    // One clone of the data folder of an instance at a time. The freeze of an instance changes four
+    // of its settings and puts them back. A second freeze in that time would keep the wrong ones.
     var instanceCloneQueues: [String: SerialQueue] = [:]
     // The spare clones of each instance, from the freeze of an earlier start (issue #24).
     var spareClones: [String: [SpareClone]] = [:]
+    // When Nexus added each new workspace, with the key of its site. A freeze reads it (issue #24).
+    var addedWorkspaces: [String: [AddedWorkspace]] = [:]
     // The time of each step of the start of a setup, with the owner of the workspace as the key.
-    var setupStepTimes: [String: [(step: String, time: Duration)]] = [:]
+    var setupStepTimes: [String: [SetupStepTime]] = [:]
     // A setup runs an install of Yarn now. Two of these installs at the same time break the cache
     // that they share.
     var yarnInstallRuns = false

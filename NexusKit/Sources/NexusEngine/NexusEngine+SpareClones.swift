@@ -9,6 +9,12 @@ struct SpareClone {
     let madeAt: ContinuousClock.Instant
 }
 
+// A new workspace and the moment that Nexus added its record.
+struct AddedWorkspace {
+    let name: String
+    let addedAt: ContinuousClock.Instant
+}
+
 // Spare clones (issue #24). The starts of new workspaces run one at a time, and each start of a
 // workspace with MySQL or MariaDB freezes the instance for its clone. The freeze waits until the
 // instance writes nothing. On a busy Mac that wait was about half of each start. So one freeze also
@@ -18,22 +24,52 @@ struct SpareClone {
 // it goes when it is older than spareCloneAge, at an update of its instance and at a start of
 // nexusd. No record names a spare. So a stop of nexusd leaves its folder, and the next start deletes
 // it.
+//
+// Agents often make several worktrees of one site within a minute. A workspace that comes right
+// after a freeze would need a freeze of its own. The first freeze of a group does not know that
+// more come. So a freeze makes one more spare when a workspace of the site came in the last minute,
+// also the workspace of the freeze itself. A clone of the folder takes some milliseconds, and a
+// spare that no start takes goes after spareCloneAge.
 extension NexusEngine {
     static let spareCloneAge: Duration = .seconds(30)
     static let mostSpareClones = 8
+    static let recentWorkspaceTime: Duration = .seconds(60)
     private static let sparePrefix = "spare-"
 
     // The new workspaces of this site that wait for a clone of this instance, without the workspace
-    // of this start. A workspace with a complete server of the instance needs no clone. A spare
-    // that exists counts as one clone already.
+    // of this start, and one more after a new workspace in the last minute. A workspace with a
+    // complete server of the instance needs no clone. A spare that exists counts as one clone
+    // already.
     func neededSpareClones(of instance: String, key: String, workspace: String) async -> Int {
         let waiting = (await stateStore.current().worktrees[key]?.workspaces ?? []).filter { record in
             record.name != workspace
                 && record.state == .preparing
                 && !record.servers.contains { $0.instance == instance && $0.isComplete }
         }
+        let forTheNext = workspaceCameRecently(key: key) ? 1 : 0
 
-        return min(Self.mostSpareClones, max(0, waiting.count - freshSpareClones(of: instance).count))
+        return min(Self.mostSpareClones, max(0, waiting.count + forTheNext - freshSpareClones(of: instance).count))
+    }
+
+    // The line of a start also names the time since the add (issue #25). A start can wait for
+    // minutes, for example during an update. So the list keeps an add for 10 minutes.
+    func noteAddedWorkspaces(_ added: [String: [Workspace]]) {
+        let now = ContinuousClock.now
+
+        for (key, workspaces) in added {
+            addedWorkspaces[key, default: []] += workspaces.map { AddedWorkspace(name: $0.name, addedAt: now) }
+        }
+
+        for (key, workspaces) in addedWorkspaces {
+            let kept = workspaces.filter { now - $0.addedAt <= .seconds(600) }
+            addedWorkspaces[key] = kept.isEmpty ? nil : kept
+        }
+    }
+
+    private func workspaceCameRecently(key: String) -> Bool {
+        let now = ContinuousClock.now
+
+        return (addedWorkspaces[key] ?? []).contains { now - $0.addedAt <= Self.recentWorkspaceTime }
     }
 
     // The folder of one more spare, or nil when the freeze made a spare for each workspace that

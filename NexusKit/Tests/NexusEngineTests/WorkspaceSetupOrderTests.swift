@@ -23,6 +23,10 @@ private extension NexusEngine {
     func keepSpareCloneOlderThanItsAge(_ folder: String, of instance: String) {
         spareClones[instance, default: []].append(SpareClone(folder: RealPath.trimmed(folder), madeAt: .now - NexusEngine.spareCloneAge - .seconds(1)))
     }
+
+    func noteWorkspaceAddedBeforeTheRecentTime(_ name: String, key: String) {
+        addedWorkspaces[key, default: []].append(AddedWorkspace(name: name, addedAt: .now - NexusEngine.recentWorkspaceTime - .seconds(1)))
+    }
 }
 
 // The setups of more workspaces at the same time (issue #24). The start of each setup runs one at
@@ -153,17 +157,36 @@ extension NexusEngineTests {
         }
     }
 
-    @Test func theLineOfAStartNamesTheTimeOfEachStepAndAddsAStepThatRanTwoTimes() {
-        let steps: [(step: String, time: Duration)] = [
-            ("the sync of the programs", .milliseconds(120)),
-            ("the configuration", .milliseconds(1420)),
-            ("git", .milliseconds(20)),
-            ("the freeze of mysql-8.4", .milliseconds(760)),
-            ("the sync of the programs", .milliseconds(180)),
+    @Test func theLineOfAStartNamesEachStepInTheOrderOfItsBegin() {
+        let begin = ContinuousClock.now
+        let step = { (name: String, began: Int, time: Int) in
+            SetupStepTime(step: name, began: begin + .milliseconds(began), time: .milliseconds(time))
+        }
+        let steps = [
+            step("the sync of the programs", 0, 120),
+            step("the configuration", 120, 1420),
+            step("the background processes", 1540, 300),
+            step("git", 1540, 60),
+            step("Redis", 1600, 90),
+            step("the sync of the programs", 2650, 180),
+            step("the freeze of mysql-8.4", 1890, 760),
+            step("the plan", 1540, 20),
         ]
 
-        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(2730), steps: steps) == "The start of the setup of the workspace fix took 2.7 s: the sync of the programs 0.3 s, the configuration 1.4 s, the freeze of mysql-8.4 0.8 s.")
-        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(30), steps: [("git", .milliseconds(20))]) == "The start of the setup of the workspace fix took 0.0 s.")
+        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(2830), steps: steps) == "The start of the setup of the workspace fix took 2.8 s: the sync of the programs 0.1 s, the configuration 1.4 s, the background processes 0.3 s, git 0.1 s, Redis 0.1 s, the freeze of mysql-8.4 0.8 s, the sync of the programs 0.2 s.")
+        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(30), steps: [step("git", 0, 20)]) == "The start of the setup of the workspace fix took 0.0 s.")
+        #expect(NexusEngine.startTimeText("fix", total: .milliseconds(30), steps: [], afterAdd: .milliseconds(4310)) == "The start of the setup of the workspace fix took 0.0 s. It began 4.3 s after Nexus added the workspace.")
+    }
+
+    @Test func theLineOfAnInstallFolderInPlaceNamesTheTimeSinceTheBeginOfTheSetup() {
+        #expect(NexusEngine.inPlaceText("vendor/", workspace: "fix", afterBegin: .milliseconds(6240), took: .milliseconds(1730)) == "The clone of vendor/ of the workspace fix is in place, 6.2 s after the begin of its setup. The clone took 1.7 s.")
+        #expect(NexusEngine.inPlaceText("node_modules/", workspace: "fix", afterBegin: nil, took: .milliseconds(20)) == "The clone of node_modules/ of the workspace fix is in place. The clone took 0.0 s.")
+    }
+
+    @Test func theLineAtTheEndOfAFreezeNamesItsSpareClones() {
+        #expect(NexusEngine.freezeEndText("mysql-8.4", workspace: "fix", spares: 0) == "The freeze of mysql-8.4 for the workspace fix ended.")
+        #expect(NexusEngine.freezeEndText("mysql-8.4", workspace: "fix", spares: 1) == "The freeze of mysql-8.4 for the workspace fix ended. It made 1 spare clone.")
+        #expect(NexusEngine.freezeEndText("mariadb-11.4", workspace: "fix", spares: 3) == "The freeze of mariadb-11.4 for the workspace fix ended. It made 3 spare clones.")
     }
 
     @Test func eachNewWorkspaceWritesTheLineOfItsStart() async throws {
@@ -181,6 +204,9 @@ extension NexusEngineTests {
 
             #expect(log.contains("The start of the setup of the workspace one took "))
             #expect(log.contains("The start of the setup of the workspace two took "))
+            #expect(log.contains("after Nexus added the workspace."))
+            #expect(log.contains("The clone of vendor/ of the workspace one is in place, "))
+            #expect(log.contains("The clone of vendor/ of the workspace two is in place, "))
             #expect(await engine.setupStepTimes.isEmpty)
         }
     }
@@ -276,6 +302,29 @@ extension NexusEngineTests {
 
         #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 2)
         #expect(await engine.neededSpareClones(of: "mariadb-11.4", key: "/w", workspace: "start") == 3)
+    }
+
+    @Test func aFreezeMakesOneMoreSpareOnlyAfterANewWorkspaceOfItsSiteInTheLastMinute() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = { (name: String) in
+            Workspace(name: name, worktree: "/w/\(name)", folder: "/w/\(name)", state: .preparing)
+        }
+        var state = EngineState()
+        state.worktrees["/w"] = SiteWorktrees(workspaces: [workspace("start")])
+        state.worktrees["/old"] = SiteWorktrees(workspaces: [workspace("changed")])
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 0)
+
+        await engine.noteWorkspaceAddedBeforeTheRecentTime("changed", key: "/old")
+
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/old", workspace: "changed") == 0)
+
+        await engine.noteAddedWorkspaces(["/w": [workspace("start")]])
+
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/w", workspace: "start") == 1)
+        #expect(await engine.neededSpareClones(of: "mysql-8.4", key: "/old", workspace: "changed") == 0)
     }
 
     @Test func aFreezeAsksForASpareAgainForAWorkspaceThatNexusAddsDuringTheFreeze() async throws {
@@ -390,8 +439,9 @@ extension NexusEngineTests {
 
             #expect(workspaces.map(\.state) == [.ready, .ready, .ready])
             #expect(try await flushCount(client) == flushes + 1)
-            #expect(log.contains("the freeze of mysql-8.4 with 2 spare clones"))
-            #expect(await engine.spareCloneCounts.isEmpty)
+            #expect(log.contains("the freeze of mysql-8.4 with 3 spare clones"))
+            #expect(log.contains("The freeze of mysql-8.4 for the workspace one ended. It made 3 spare clones."))
+            #expect(await engine.spareCloneCounts == ["mysql-8.4": 1])
 
             for workspace in workspaces {
                 let server = try #require(workspace.servers.first { $0.instance == "mysql-8.4" })
@@ -443,8 +493,8 @@ extension NexusEngineTests {
 
             #expect(await records(engine, of: shop).map(\.state) == [.ready, .ready, .ready])
             #expect(try await flushCount(client) == flushes + 1)
-            #expect(log.contains("the freeze of mysql-8.4 with 2 spare clones"))
-            #expect(await engine.spareCloneCounts.isEmpty)
+            #expect(log.contains("the freeze of mysql-8.4 with 3 spare clones"))
+            #expect(await engine.spareCloneCounts == ["mysql-8.4": 1])
         }
     }
 

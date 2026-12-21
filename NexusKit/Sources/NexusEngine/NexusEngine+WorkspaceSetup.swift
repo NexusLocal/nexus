@@ -45,6 +45,8 @@ struct RunningSetup {
     let name: String
     // A removal asks the setup of its worktree to stop (issue #12).
     let stop: SetupStop
+    // The begin of the start. The line of an install folder in place counts from it (issue #25).
+    let began: ContinuousClock.Instant
     // The task of the start, and then the task of the rest. A removal cancels it.
     var task: Task<Void, Never>?
     // The setup had its start and waits for a place for its rest. It runs nothing in that time, so a
@@ -63,6 +65,13 @@ struct StartedSetup {
     var data: NexusEngine.StartedData?
     var clone: NexusEngine.StartedClone?
     var failure: (any Error)?
+}
+
+// One step of the start of a setup, for the line of that start in the activity log.
+struct SetupStepTime {
+    let step: String
+    let began: ContinuousClock.Instant
+    let time: Duration
 }
 
 // The setup of a workspace, after git adds its worktree. A workspace that Nexus cannot isolate keeps
@@ -116,7 +125,7 @@ extension NexusEngine {
         let begin = ContinuousClock.now
         let owner = Self.processOwner(key: next.key, workspace: next.workspace.name)
 
-        runningSetups[worktree] = RunningSetup(key: next.key, name: next.workspace.name, stop: stop)
+        runningSetups[worktree] = RunningSetup(key: next.key, name: next.workspace.name, stop: stop, began: begin)
         openSetups += 1
         setupStepTimes[owner] = nil
 
@@ -159,35 +168,52 @@ extension NexusEngine {
     private func runStart(of workspace: Workspace, key: String, stop: SetupStop, startProblem: String?, begin: ContinuousClock.Instant) async {
         let started = await startSetUp(workspace, key: key, stop: stop, startProblem: startProblem)
 
-        activity?.write("workspace", Self.startTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: Self.processOwner(key: key, workspace: workspace.name)) ?? []))
+        let afterAdd = addedWorkspaces[key]?.last { $0.name == workspace.name }.map { begin - $0.addedAt }
+
+        activity?.write("workspace", Self.startTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: Self.processOwner(key: key, workspace: workspace.name)) ?? [], afterAdd: afterAdd))
         runningSetups[workspace.worktree]?.waits = true
         waitingSetups.append(started)
     }
 
     // The starts run one at a time, so a slow step delays each new workspace after it (issue #24).
-    // The activity log names the time of each step, also of a step that ran two times. A step below
-    // 0.05 s is left out.
+    // The activity log names the time of each step.
     func timed<Result>(_ step: String, owner: String, _ work: () async throws -> Result) async rethrows -> Result {
         let begin = ContinuousClock.now
-        defer { setupStepTimes[owner, default: []].append((step, .now - begin)) }
+        defer { setupStepTimes[owner, default: []].append(SetupStepTime(step: step, began: begin, time: .now - begin)) }
 
         return try await work()
     }
 
-    static func startTimeText(_ name: String, total: Duration, steps: [(step: String, time: Duration)]) -> String {
-        var sums: [(step: String, time: Duration)] = []
+    // The steps come in the order of their begin, so the line shows what came after the freeze. A
+    // step that ran two times shows two times. Steps that ran at the same time keep the order of
+    // their end. A step below 0.05 s is left out. Before the start, Nexus applies the new sites and
+    // syncs the programs (issue #25). afterAdd is the time from the add of the record to the begin
+    // of the start.
+    static func startTimeText(_ name: String, total: Duration, steps: [SetupStepTime], afterAdd: Duration? = nil) -> String {
+        let shown = steps.enumerated()
+            .sorted { ($0.element.began, $0.offset) < ($1.element.began, $1.offset) }
+            .map(\.element)
+            .filter { $0.time >= .milliseconds(50) }
+            .map { "\($0.step) \(seconds($0.time))" }
+        let began = afterAdd.map { " It began \(seconds($0)) after Nexus added the workspace." } ?? ""
 
-        for (step, time) in steps {
-            if let index = sums.firstIndex(where: { $0.step == step }) {
-                sums[index].time += time
-            } else {
-                sums.append((step, time))
-            }
-        }
+        return "The start of the setup of the workspace \(name) took \(seconds(total))\(shown.isEmpty ? "" : ": \(shown.joined(separator: ", "))").\(began)"
+    }
 
-        let shown = sums.filter { $0.time >= .milliseconds(50) }.map { "\($0.step) \(seconds($0.time))" }
+    // The activity log has the time of this line (issue #25). An agent in the worktree can use
+    // vendor/ from that moment. The setup is Ready later.
+    static func inPlaceText(_ folder: String, workspace: String, afterBegin: Duration?, took: Duration) -> String {
+        let after = afterBegin.map { ", \(seconds($0)) after the begin of its setup" } ?? ""
 
-        return "The start of the setup of the workspace \(name) took \(seconds(total))\(shown.isEmpty ? "" : ": \(shown.joined(separator: ", "))")."
+        return "The clone of \(folder) of the workspace \(workspace) is in place\(after). The clone took \(seconds(took))."
+    }
+
+    // The activity log has the time of this line. So it shows if a workspace came before or after
+    // the end of a freeze.
+    static func freezeEndText(_ instance: String, workspace: String, spares: Int) -> String {
+        let made = spares == 0 ? "" : " It made \(spares) spare \(spares == 1 ? "clone" : "clones")."
+
+        return "The freeze of \(instance) for the workspace \(workspace) ended.\(made)"
     }
 
     private static func seconds(_ time: Duration) -> String {
@@ -720,13 +746,17 @@ extension NexusEngine {
         // file, for example while the user runs composer install. Two installs at the same time in
         // one folder break vendor.
         let installs = workspace.configurationDigest == nil
-        await chooseDatabaseKind(of: &workspace, key: key)
+        let owner = Self.processOwner(key: key, workspace: workspace.name)
+        await timed("the choice of the database", owner: owner) { await chooseDatabaseKind(of: &workspace, key: key) }
 
         // The setup reads the main checkout after this line. So a fix there during the setup counts.
         if let folders = await fileFolders(of: workspace, key: key) {
-            workspace.mainConfigurationDigest = Self.configurationDigest(of: folders.application, in: folders.applicationRoot)
+            workspace.mainConfigurationDigest = await timed("the digest of the main checkout", owner: owner) {
+                Self.configurationDigest(of: folders.application, in: folders.applicationRoot)
+            }
         }
 
+        var installFolders: StartedClone?
         var clone: StartedClone?
         var data: StartedData?
         var failure: (any Error)?
@@ -736,19 +766,22 @@ extension NexusEngine {
                 throw RuntimeError.unsupported(startProblem)
             }
 
+            installFolders = await timed("the start of the clone of vendor", owner: owner) { await startCloneOfInstallFolders(into: &workspace, key: key, installs: installs) }
+
             data = try await writeEnvAndStartData(of: &workspace, key: key) { workspace, copiedFiles in
-                clone = await self.startClone(into: &workspace, key: key, installs: installs, leavingOut: copiedFiles)
+                await self.removeClonedCopies(of: copiedFiles, madeBy: installFolders)
+                clone = await self.startClone(into: &workspace, key: key, installs: installs, leavingOut: copiedFiles, after: installFolders)
             }
 
             // A workspace without a .env gets its files too.
             if data == nil {
-                clone = await startClone(into: &workspace, key: key, installs: installs)
+                clone = await startClone(into: &workspace, key: key, installs: installs, after: installFolders)
             }
         } catch {
             failure = error
         }
 
-        return StartedSetup(key: key, workspace: workspace, stop: stop, installs: installs, data: data, clone: clone, failure: failure)
+        return StartedSetup(key: key, workspace: workspace, stop: stop, installs: installs, data: data, clone: Self.joined(installFolders, clone), failure: failure)
     }
 
     // The rest of a setup (issue #24): the wait for the database server and for the clone of the
@@ -860,8 +893,13 @@ extension NexusEngine {
             return nil
         }
 
-        workspace.configurationDigest = Self.configurationDigest(of: written.folder, in: workspace.worktree)
-        await beforeServers(&workspace, written.sqliteFiles.map(\.to))
+        let owner = Self.processOwner(key: key, workspace: workspace.name)
+        let worktree = workspace.worktree
+
+        workspace.configurationDigest = await timed("the digest of the worktree", owner: owner) {
+            Self.configurationDigest(of: written.folder, in: worktree)
+        }
+        await timed("the start of the clone of the files", owner: owner) { await beforeServers(&workspace, written.sqliteFiles.map(\.to)) }
         let emptying = workspace.databaseKind?.startsEmpty == true
 
         // Only a server with the main database loads the dump, for example not a SQLite file.
@@ -1255,8 +1293,10 @@ extension NexusEngine {
             throw CancellationError()
         }
 
-        try Data(EnvRewrite.apply(to: text, hosts: hosts, keys: keys).utf8).write(to: URL(filePath: target), options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: Self.permissions(of: source)], ofItemAtPath: target)
+        try await timed("the write of the .env", owner: owner) {
+            try Data(EnvRewrite.apply(to: text, hosts: hosts, keys: keys).utf8).write(to: URL(filePath: target), options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: Self.permissions(of: source)], ofItemAtPath: target)
+        }
 
         await emptyRedisIndexes(earlierRedisIndexes.subtracting(workspace.redisIndexesOnInstances).filter { !plan.mainRedisIndexes.contains($0.index) })
 

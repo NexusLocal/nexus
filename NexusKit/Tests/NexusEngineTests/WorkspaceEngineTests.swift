@@ -4579,6 +4579,44 @@ extension NexusEngineTests {
         await engine.shutdown()
     }
 
+    // The clone of vendor/ starts before the plan of the setup (issue #25). A SQLite file of the
+    // plan in vendor/ then gets the copy of the setup and not the clone of vendor/.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
+    func aRealSQLiteFileInVendorGetsTheEmptyDatabaseOfTheSetupAndNotTheCloneOfVendor() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await committedLaravelApplication(in: root, ignoring: ".env\nvendor\n")
+        try writeFile(#"""
+        <?php
+        return ['default' => 'main', 'connections' => ['main' => ['driver' => 'sqlite', 'database' => env('DB_DATABASE')]]];
+        """#, to: "config/database.php", in: shop)
+        try await git("add", "-A", in: shop)
+        try await git("commit", "-q", "-m", "sqlite", in: shop)
+        try writeFile("from the main checkout", to: "vendor/data/marker.txt", in: shop)
+        let main = "\(RealPath.of(shop.appending(path: "vendor/data")))/database.sqlite"
+        try await sqlite(main, "CREATE TABLE orders(id);", "INSERT INTO orders VALUES (1);")
+        try writeFile("DB_DATABASE=\(main)\n", to: ".env", in: shop)
+        var state = EngineState()
+        state.sites = [Site(host: "shop.test", folder: shop, php: "8.5", workspaceDatabases: .empty)]
+        let engine = try makeSiteEngine(root: root, state: state)
+        try await linkRealRuntimes(in: engine.paths)
+        let worktree = root.appending(path: "fix", directoryHint: .isDirectory)
+
+        try await whileRunning(engine) {
+            try await settle(engine)
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+
+            let copy = worktree.appending(path: "vendor/data/database.sqlite").path(percentEncoded: false)
+
+            #expect(await workspaces(engine).map(\.state) == [.ready])
+            #expect(text(of: worktree.appending(path: "vendor/data/marker.txt")) == "from the main checkout")
+            #expect(FileManager.default.fileExists(atPath: copy))
+            #expect(try await sqlite(copy, ".tables") == "")
+            #expect(try await sqlite(main, "SELECT COUNT(*) FROM orders;") == "1")
+        }
+    }
+
     @discardableResult
     private func sqlite(_ file: String, _ commands: String...) async throws -> String {
         try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/sqlite3"), arguments: [file] + commands)).trimmed

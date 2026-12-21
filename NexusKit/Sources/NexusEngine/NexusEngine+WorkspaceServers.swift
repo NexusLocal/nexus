@@ -85,10 +85,12 @@ extension NexusEngine {
             return nil
         }
 
-        try await updateRecord(of: workspace, key: key) { record in
-            let others = record.databases.filter { $0.instance != tools.id }
+        try await timed(Self.recordSaveStep, owner: owner) {
+            try await updateRecord(of: workspace, key: key) { record in
+                let others = record.databases.filter { $0.instance != tools.id }
 
-            record.databases = others + databases.map { WorkspaceDatabaseCopy(instance: tools.id, name: $0.name) }
+                record.databases = others + databases.map { WorkspaceDatabaseCopy(instance: tools.id, name: $0.name) }
+            }
         }
 
         await timed("the sync of the programs", owner: owner) { await syncBackgroundProcesses().value }
@@ -173,7 +175,11 @@ extension NexusEngine {
     // A new clone without the database of the application holds no work of the user, and a retry
     // after an import must get a new clone with that database. An older clone can hold that work in
     // its other databases, so it stays. A removal then writes its dump.
+    // A spare clone of the instance can be from the same moment as the clone that goes, for example
+    // from before an import. So the spares of the instance go too, and the new clone needs a freeze.
     private func discard(_ server: WorkspaceDatabaseServer, workspace: String, key: String) async throws {
+        discardSpareClones(of: server.instance)
+
         try await updateRecord(of: workspace, key: key) { record in
             record.servers.removeAll { $0 == server }
             record.databases.removeAll { $0.instance == server.instance }
@@ -194,13 +200,16 @@ extension NexusEngine {
             .appending(path: tools.id, directoryHint: .isDirectory)
             .path(percentEncoded: false)
         let started = WorkspaceDatabaseServer(instance: tools.id, folder: RealPath.trimmed(folder), port: port, account: try await account(of: tools))
+        let owner = Self.processOwner(key: key, workspace: workspace)
 
         // A removal can start as soon as the record names this clone, and it must wait for the clone.
         cloningServers.insert(started.folder)
         defer { cloningServers.remove(started.folder) }
 
-        try await updateRecord(of: workspace, key: key) { record in
-            record.servers.append(started)
+        try await timed(Self.recordSaveStep, owner: owner) {
+            try await updateRecord(of: workspace, key: key) { record in
+                record.servers.append(started)
+            }
         }
 
         // Without a record, nothing would ever remove this clone.
@@ -219,12 +228,16 @@ extension NexusEngine {
 
         finished.isComplete = true
 
-        try await updateRecord(of: workspace, key: key) { [finished] record in
-            record.servers = record.servers.map { $0 == started ? finished : $0 }
+        try await timed(Self.recordSaveStep, owner: owner) { [finished] in
+            try await updateRecord(of: workspace, key: key) { record in
+                record.servers = record.servers.map { $0 == started ? finished : $0 }
+            }
         }
 
         return finished
     }
+
+    static let recordSaveStep = "the save of the record"
 
     // One clone of an instance at a time (issue #24). The freeze of MySQL and MariaDB changes four
     // settings of the instance and puts the old values back after the clone. A second freeze in that
@@ -242,7 +255,7 @@ extension NexusEngine {
     // instance away from the clone.
     private func cloneInTurn(_ tools: DatabaseTools, to target: String, key: String, workspace: String, queued: ContinuousClock.Instant) async throws {
         let owner = Self.processOwner(key: key, workspace: workspace)
-        setupStepTimes[owner, default: []].append(("the wait for another clone of \(tools.id)", .now - queued))
+        setupStepTimes[owner, default: []].append(SetupStepTime(step: "the wait for another clone of \(tools.id)", began: queued, time: .now - queued))
 
         // A spare is a clone of a running instance. So a stopped instance, which writes nothing,
         // needs none, and its clone below takes no freeze.
@@ -283,7 +296,8 @@ extension NexusEngine {
         }.take()
         let withSpares = made.isEmpty ? "" : " with \(made.count) spare \(made.count == 1 ? "clone" : "clones")"
 
-        setupStepTimes[owner, default: []].append(("the freeze of \(tools.id)\(withSpares)", .now - freeze))
+        setupStepTimes[owner, default: []].append(SetupStepTime(step: "the freeze of \(tools.id)\(withSpares)", began: freeze, time: .now - freeze))
+        activity?.write("workspace", Self.freezeEndText(tools.id, workspace: workspace, spares: made.count))
         keepSpareClones(made, of: tools.id)
     }
 
