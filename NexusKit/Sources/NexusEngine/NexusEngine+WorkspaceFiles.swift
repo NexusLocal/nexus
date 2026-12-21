@@ -77,13 +77,14 @@ extension NexusEngine {
         let stops = setupStopCheck(for: workspace.worktree)
         let placed = inPlaceLine(for: workspace)
         let takenEarlier = earlier?.taken
+        let queue = installFolderQueue
         let chosen = Task {
             await self.chooseEntries(in: folders, git: git, leavingOut: leftOut + (await takenEarlier?.value ?? []), only: only, stops: stops)
         }
         let warnings = Task {
             let choice = await chosen.value
 
-            return choice.warnings + (await Task.detached { Self.cloneEntries(choice.entries, in: folders, stops: stops, placed: placed) }.value)
+            return choice.warnings + (await Task.detached { await Self.cloneEntries(choice.entries, in: folders, queue: queue, stops: stops, placed: placed) }.value)
         }
 
         return StartedClone(folders: folders, git: git, warnings: warnings, taken: Task { await chosen.value.entries })
@@ -226,8 +227,9 @@ extension NexusEngine {
 
     private func clone(in folders: FileFolders, git: URL, stops: @escaping @Sendable () -> Bool, placed: @escaping @Sendable (String, Duration) -> Void) async -> [String] {
         let choice = await chooseEntries(in: folders, git: git, leavingOut: [], only: nil, stops: stops)
+        let queue = installFolderQueue
 
-        return choice.warnings + (await Task.detached { Self.cloneEntries(choice.entries, in: folders, stops: stops, placed: placed) }.value)
+        return choice.warnings + (await Task.detached { await Self.cloneEntries(choice.entries, in: folders, queue: queue, stops: stops, placed: placed) }.value)
     }
 
     // The entries that the clone takes, in the order of the clone. One task outside the actor then
@@ -428,22 +430,37 @@ extension NexusEngine {
 
     // A clone can take long, and git can remove or move the worktree in that time. A clone would
     // make that folder again. A clone during the delete of git also makes git stop (issue #12).
-    // Another program can make a path during the clone. Its file or folder stays.
-    private static func cloneEntries(_ entries: [String], in folders: FileFolders, stops: @Sendable () -> Bool, placed: @Sendable (String, Duration) -> Void) -> [String] {
+    // Another program can make a path during the clone. Its file or folder stays. The clone of an
+    // install folder waits for its turn in the queue of this Mac (issue #25).
+    private static func cloneEntries(_ entries: [String], in folders: FileFolders, queue: InstallFolderQueue, stops: @escaping @Sendable () -> Bool, placed: @escaping @Sendable (String, Duration) -> Void) async -> [String] {
         var warnings: [String] = []
+        let canClone = { FileManager.default.fileExists(atPath: folders.worktree) && !stops() }
 
         for entry in entries {
-            guard FileManager.default.fileExists(atPath: folders.worktree), !stops() else {
+            guard canClone() else {
                 return warnings
             }
 
-            let begin = ContinuousClock.now
+            let clone = {
+                let begin = ContinuousClock.now
 
-            do {
+                // A removal can come during the wait for the turn.
+                guard canClone() else {
+                    throw CancellationError()
+                }
+
                 try cloneEntry(entry, in: folders, stops: stops) {
                     if installFolderEntries.contains(entry) {
                         placed(entry, .now - begin)
                     }
+                }
+            }
+
+            do {
+                if installFolderEntries.contains(entry) {
+                    try await queue.run(rank: entry == "vendor/" ? 0 : 1, clone)
+                } else {
+                    try clone()
                 }
             } catch is CancellationError {
                 return warnings

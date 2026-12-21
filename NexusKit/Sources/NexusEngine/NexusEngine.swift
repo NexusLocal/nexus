@@ -158,6 +158,8 @@ public actor NexusEngine {
     var spareClones: [String: [SpareClone]] = [:]
     // When Nexus added each new workspace, with the key of its site. A freeze reads it (issue #24).
     var addedWorkspaces: [String: [AddedWorkspace]] = [:]
+    // The clones of vendor/ and node_modules/ of all workspaces, one at a time (issue #25).
+    let installFolderQueue = InstallFolderQueue()
     // The time of each step of the start of a setup, with the owner of the workspace as the key.
     var setupStepTimes: [String: [SetupStepTime]] = [:]
     // A setup runs an install of Yarn now. Two of these installs at the same time break the cache
