@@ -35,7 +35,7 @@ public enum FileClone {
         let part = try partPath(of: target)
         defer { removeFolder(of: part) }
 
-        guard clonefile(source, part, 0) == 0 || copyfile(source, part, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE)) == 0 else {
+        guard cloneInPieces(source, to: part) else {
             throw FileCloneError.failed(path: source, reason: String(cString: strerror(errno)))
         }
 
@@ -46,6 +46,37 @@ public enum FileClone {
         // The times matter only for the wait of the setup after the clone. So the program that
         // waits for vendor/ gets it 0.3 s sooner (issue #25).
         keepFolderTimes(of: source, in: target)
+    }
+
+    // A clonefile of a large folder holds a lock of the disk until it ends. Each rename on the disk
+    // waits for it, also a save of a file of nexusd or the move of another clone into its worktree.
+    // With a vendor/ of 59,000 items that wait took 1.4 to 2.0 s. With one clonefile for each entry
+    // of the folder it took at most 0.2 s (issue #25). The first php artisan in a new worktree also
+    // renames its cache files, so it waited for the clones of the other workspaces. A link stays a
+    // link, as in a clone of the whole folder.
+    private static func cloneInPieces(_ source: String, to part: String) -> Bool {
+        var info = stat()
+
+        guard lstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, let entries = try? FileManager.default.contentsOfDirectory(atPath: source) else {
+            return cloneItem(source, to: part)
+        }
+
+        guard mkdir(part, info.st_mode & 0o7777) == 0, copyfile(source, part, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else {
+            return false
+        }
+
+        return entries.allSatisfy { entry in
+            cloneItem("\(source)/\(entry)", to: "\(part)/\(entry)", followsLink: false)
+        }
+    }
+
+    // A link as the source itself gives a clone of its target, as before. A link inside a folder
+    // stays a link.
+    private static func cloneItem(_ source: String, to target: String, followsLink: Bool = true) -> Bool {
+        let noFollow = followsLink ? 0 : COPYFILE_NOFOLLOW
+
+        return clonefile(source, target, followsLink ? 0 : UInt32(CLONE_NOFOLLOW)) == 0
+            || copyfile(source, target, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | noFollow)) == 0
     }
 
     // clonefile gives each folder in a clone the time of the clone. A file keeps its time. The wait

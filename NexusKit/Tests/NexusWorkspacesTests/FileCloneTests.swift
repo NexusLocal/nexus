@@ -25,6 +25,28 @@ struct FileCloneTests {
         #expect(try String(contentsOf: target, encoding: .utf8) == "changed")
     }
 
+    @Test func aCloneOfAFolderHasEachEntryAndKeepsItsLinksAsLinks() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        let source = root.appending(path: "node_modules", directoryHint: .isDirectory)
+        let target = root.appending(path: "fix/node_modules", directoryHint: .isDirectory)
+        try manager.createDirectory(at: source.appending(path: ".pnpm/vite@7/node_modules/vite"), withIntermediateDirectories: true)
+        try Data("vite".utf8).write(to: source.appending(path: ".pnpm/vite@7/node_modules/vite/index.js"))
+        try Data("{}".utf8).write(to: source.appending(path: ".modules.yaml"))
+        try manager.createSymbolicLink(atPath: source.appending(path: "vite").path(percentEncoded: false), withDestinationPath: ".pnpm/vite@7/node_modules/vite")
+        try manager.setAttributes([.posixPermissions: 0o750], ofItemAtPath: source.path(percentEncoded: false))
+
+        try FileClone.clone(source.path(percentEncoded: false), to: target.path(percentEncoded: false))
+
+        let cloned = target.path(percentEncoded: false)
+
+        #expect(try manager.contentsOfDirectory(atPath: cloned).sorted() == [".modules.yaml", ".pnpm", "vite"])
+        #expect(try manager.destinationOfSymbolicLink(atPath: "\(cloned)/vite") == ".pnpm/vite@7/node_modules/vite")
+        #expect(try String(contentsOfFile: "\(cloned)/vite/index.js", encoding: .utf8) == "vite")
+        #expect(try manager.attributesOfItem(atPath: cloned)[.posixPermissions] as? Int == 0o750)
+    }
+
     private func sqlite(_ file: String, _ commands: String...) async throws -> String {
         try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/sqlite3"), arguments: [file] + commands)).trimmed
     }
