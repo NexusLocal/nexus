@@ -25,7 +25,8 @@ struct FileCloneTests {
         #expect(try String(contentsOf: target, encoding: .utf8) == "changed")
     }
 
-    @Test func aCloneOfAFolderHasEachEntryAndKeepsItsLinksAsLinks() throws {
+    @Test(arguments: [true, false])
+    func aCloneOfAFolderHasEachEntryAndKeepsItsLinksAsLinks(inPieces: Bool) throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = FileManager.default
@@ -37,7 +38,7 @@ struct FileCloneTests {
         try manager.createSymbolicLink(atPath: source.appending(path: "vite").path(percentEncoded: false), withDestinationPath: ".pnpm/vite@7/node_modules/vite")
         try manager.setAttributes([.posixPermissions: 0o750], ofItemAtPath: source.path(percentEncoded: false))
 
-        try FileClone.clone(source.path(percentEncoded: false), to: target.path(percentEncoded: false))
+        try FileClone.clone(source.path(percentEncoded: false), to: target.path(percentEncoded: false), inPieces: inPieces)
 
         let cloned = target.path(percentEncoded: false)
 

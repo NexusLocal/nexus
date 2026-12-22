@@ -31,11 +31,15 @@ public enum FileClone {
     // prepare gets the path of the part. A later setup keeps a clone with its final name, so what
     // must change in a clone changes before that name.
     // placed runs at the moment the target has its name.
-    public static func clone(_ source: String, to target: String, preparing prepare: (String) throws -> Void = { _ in }, placed: () -> Void = {}) throws {
+    // One clonefile of a folder is one moment of all its files. A database server can write a
+    // little during its freeze, so the clone of its data folder must be one moment, or the server
+    // gets files of two moments and must repair them at its start. Only the files of a worktree,
+    // such as vendor/, get the clone in pieces (issue #25).
+    public static func clone(_ source: String, to target: String, inPieces: Bool = false, preparing prepare: (String) throws -> Void = { _ in }, placed: () -> Void = {}) throws {
         let part = try partPath(of: target)
         defer { removeFolder(of: part) }
 
-        guard cloneInPieces(source, to: part) else {
+        guard inPieces ? cloneInPieces(source, to: part) : cloneItem(source, to: part) else {
             throw FileCloneError.failed(path: source, reason: String(cString: strerror(errno)))
         }
 

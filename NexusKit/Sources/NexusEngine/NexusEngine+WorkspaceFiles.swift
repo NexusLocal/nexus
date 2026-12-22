@@ -504,7 +504,7 @@ extension NexusEngine {
         let target = "\(folders.worktree)/\(path)"
 
         guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: source) else {
-            try FileClone.clone(source, to: target, preparing: { clone in
+            try FileClone.clone(source, to: target, inPieces: true, preparing: { clone in
                 try WorkspaceFiles.repairClone(at: clone, of: path, mainFolder: folders.main, repository: folders.repository)
 
                 guard !stops() else {
