@@ -166,7 +166,8 @@ extension NexusEngine {
         let git = fileClone.git
         let installers = Self.installers(in: folders.worktree)
         let stops = setupStopCheck(for: workspace.worktree)
-        var warnings = await fileClone.warnings.value
+        let owner = Self.restStepOwner(key: key, workspace: workspace.name)
+        var warnings = await timed("the wait for the clone of the files", owner: owner) { await fileClone.warnings.value }
 
         // Another program can write vendor or node_modules of the worktree at the same time, for
         // example a script that copies them and runs composer install. The probe and the install
@@ -180,11 +181,15 @@ extension NexusEngine {
         for installer in installers where !stops() {
             // The install before this one can give the packages that an earlier probe needed.
             if Self.newLockFile(of: installer, in: folders, workspace: workspace) != nil {
-                await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
+                await timed(Self.quietWaitStep, owner: owner) {
+                    await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
+                }
                 await beforeInstall(&workspace)
             }
 
-            let installed = await install(installer, folders: folders, git: git, workspace: workspace, key: key, runs: installs)
+            let installed = await timed("the install in \(installer.folder)/", owner: owner) {
+                await install(installer, folders: folders, git: git, workspace: workspace, key: key, runs: installs)
+            }
 
             if installed.ran {
                 ownInstalls["\(folders.worktree)/\(installer.folder)"] = .now
@@ -197,15 +202,24 @@ extension NexusEngine {
             warnings.append(warning)
 
             if installer.replacesFolder {
-                warnings += await clone(in: folders, git: git, stops: stops, placed: inPlaceLine(for: workspace))
+                let placed = inPlaceLine(for: workspace)
+                warnings += await timed("the clone of the files after the install", owner: owner) {
+                    await clone(in: folders, git: git, stops: stops, placed: placed)
+                }
             }
         }
 
-        await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
-        await waitForAutoload(in: folders.worktree, stops: stops)
+        await timed(Self.quietWaitStep, owner: owner) {
+            await FolderActivity.waitUntilQuiet(installFolders, quiet: workspaceFolderQuiet, after: ownInstalls)
+        }
+        await timed("the wait for vendor/autoload.php", owner: owner) {
+            await waitForAutoload(in: folders.worktree, stops: stops)
+        }
 
         workspace.warnings = warnings
     }
+
+    static let quietWaitStep = "the wait until no other program writes in vendor/ or node_modules/"
 
     // A git hook or a script can run composer install in a new worktree. Then vendor exists before
     // the clone, so Nexus keeps it. Composer resolves and downloads first, and it writes

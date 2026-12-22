@@ -791,10 +791,17 @@ extension NexusEngine {
 
     // The rest of a setup (issue #24): the wait for the database server and for the clone of the
     // files, the installs, the check of the configuration and the commands of the site.
+    // The rest gets a line of its own with its steps in the activity log, as the start has (issue
+    // #25).
     private func finishSetUp(_ started: StartedSetup) async -> Workspace {
         var workspace = started.workspace
         let key = started.key
         let installs = started.installs
+        let begin = ContinuousClock.now
+        let owner = Self.restStepOwner(key: key, workspace: workspace.name)
+        defer {
+            activity?.write("workspace", Self.restTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []))
+        }
 
         do {
             if let failure = started.failure {
@@ -814,7 +821,9 @@ extension NexusEngine {
             // check, because Bedrock has WordPress itself in its packages.
             await cloneFiles(into: &workspace, key: key, started: started.clone, installs: installs) { workspace in
                 if let written, written.wordPress == nil {
-                    try? await checkConfiguration(of: written, in: &workspace, key: key)
+                    try? await timed("the check of the configuration before the install", owner: owner) {
+                        try await checkConfiguration(of: written, in: &workspace, key: key)
+                    }
                 }
             }
 
@@ -824,10 +833,14 @@ extension NexusEngine {
 
             if let written {
                 await rewriteChosenEnvFiles(written, in: &workspace)
-                try await checkConfiguration(of: written, in: &workspace, key: key)
+                try await timed("the check of the configuration", owner: owner) {
+                    try await checkConfiguration(of: written, in: &workspace, key: key)
+                }
             }
 
-            await runCommands(of: &workspace, database: written?.database, key: key)
+            await timed("the commands of the site", owner: owner) {
+                await runCommands(of: &workspace, database: written?.database, key: key)
+            }
 
             // A command or an install that failed gives a warning, and it runs again in the next setup.
             // So a change that it makes must not start that setup, because the setups would then not
@@ -836,8 +849,10 @@ extension NexusEngine {
                !workspace.warnings.isEmpty,
                workspace.state == .preparing,
                Self.configurationDigest(of: written.folder, in: workspace.worktree) != workspace.configurationDigest,
-               let rewritten = try await writeEnvAndCopyData(of: &workspace, key: key) {
-                try await checkConfiguration(of: rewritten, in: &workspace, key: key)
+               let rewritten = try await timed("the second write of the .env", owner: owner, { try await writeEnvAndCopyData(of: &workspace, key: key) }) {
+                try await timed("the second check of the configuration", owner: owner) {
+                    try await checkConfiguration(of: rewritten, in: &workspace, key: key)
+                }
             }
 
             workspace.warnings += (written?.warnings ?? []).filter { !workspace.warnings.contains($0) }
@@ -971,6 +986,16 @@ extension NexusEngine {
         "The database servers of the workspace \(name) started after \(seconds(total))\(stepsText(steps))."
     }
 
+    // The steps of the rest of a setup, apart from the steps of its start (issue #25). Up to
+    // setupLimit rests run at the same time.
+    static func restStepOwner(key: String, workspace: String) -> String {
+        "\(processOwner(key: key, workspace: workspace))#rest"
+    }
+
+    static func restTimeText(_ name: String, total: Duration, steps: [SetupStepTime]) -> String {
+        "The rest of the setup of the workspace \(name) took \(seconds(total))\(stepsText(steps))."
+    }
+
     // The wait for each database server of the workspace, and the work in its databases: an empty
     // database, the load of the dump or the check that the database of the application is there.
     private func finishData(_ data: StartedData?, of workspace: inout Workspace, key: String) async throws -> WrittenEnv? {
@@ -982,13 +1007,19 @@ extension NexusEngine {
         let emptying = workspace.databaseKind?.startsEmpty == true
         let dump = workspace.databaseKind == .dump ? workspaceDumpSource(key: key, wordPress: written.wordPress) : nil
         let owner = Self.processOwner(key: key, workspace: workspace.name)
+        let restOwner = Self.restStepOwner(key: key, workspace: workspace.name)
+        let servers = try await timed("the wait for the start of the database servers", owner: restOwner) { try await data.servers.value }
 
-        for (server, started) in zip(written.servers, try await data.servers.value) {
+        for (server, started) in zip(written.servers, servers) {
             guard let started else {
                 continue
             }
 
-            if let links = try await finishServer(started, of: server.tools, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key, emptying: emptying, dump: dump, owner: owner) {
+            let links = try await timed("the wait for \(server.tools.id)", owner: restOwner) {
+                try await finishServer(started, of: server.tools, databases: written.databases.filter { $0.port == server.mainPort }, workspace: workspace.name, key: key, emptying: emptying, dump: dump, owner: owner)
+            }
+
+            if let links {
                 workspace.links = links
             }
         }

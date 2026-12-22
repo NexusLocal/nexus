@@ -211,6 +211,38 @@ extension NexusEngineTests {
         }
     }
 
+    @Test func theLineOfARestNamesItsSteps() {
+        let begin = ContinuousClock.now
+        let steps = [
+            SetupStepTime(step: "the wait for mysql-8.4", began: begin, time: .milliseconds(2140)),
+            SetupStepTime(step: "the commands of the site", began: begin + .seconds(3), time: .milliseconds(48_200)),
+            SetupStepTime(step: "the wait for vendor/autoload.php", began: begin + .seconds(2), time: .milliseconds(10)),
+        ]
+
+        #expect(NexusEngine.restTimeText("fix", total: .milliseconds(51_700), steps: steps) == "The rest of the setup of the workspace fix took 51.7 s: the wait for mysql-8.4 2.1 s, the commands of the site 48.2 s.")
+        #expect(NexusEngine.restTimeText("fix", total: .milliseconds(30), steps: []) == "The rest of the setup of the workspace fix took 0.0 s.")
+    }
+
+    @Test func eachSetupWritesTheLineOfItsRestWithItsSteps() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await siteWithVendor(in: root)
+        let logFile = root.appending(path: "activity.log")
+        let engine = try await setupEngine(root: root, shop: shop, commands: ["sleep 0.3"], activity: ActivityLog(file: logFile, source: "nexusd"))
+
+        try await whileRunning(engine) {
+            try await addWorktrees(["one", "two"], in: root, of: shop)
+            try await settle(engine)
+
+            let lines = try String(contentsOf: logFile, encoding: .utf8).components(separatedBy: "\n")
+            let rest = { (name: String) in lines.first { $0.contains("The rest of the setup of the workspace \(name) took ") } }
+
+            #expect(rest("one")?.contains("the commands of the site 0.") == true)
+            #expect(rest("two")?.contains("the commands of the site 0.") == true)
+            #expect(await engine.setupStepTimes.isEmpty)
+        }
+    }
+
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)))
     func realNewWorkspacesShareOneProbeOfTheMainCheckoutUntilItsConfigurationChanges() async throws {
         let root = shortTemporaryRoot()
