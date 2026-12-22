@@ -531,13 +531,13 @@ extension NexusEngineTests {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let (shop, engine, _) = try await readyWorkspace(in: root)
-        let config = await engine.paths.config.path(percentEncoded: false)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: config) }
+        let state = await engine.paths.config.appending(path: "state.json").path(percentEncoded: false)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: state) }
 
         try await whileRunning(engine) {
-            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: config)
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: state)
             let answer = await engine.handle(.stopWorkspace(host: "shop.test", name: "fix"))
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: config)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: state)
             try await settle(engine)
 
             guard case .failure(let message) = answer else {
