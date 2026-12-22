@@ -273,6 +273,26 @@ struct MCPServerTests {
         #expect(output.value.map { $0["id"] } == [5, 4])
     }
 
+    @Test func aLineThatIsNoMessageAfterAHeldRequestGoesToTheNewBuildToo() async throws {
+        let program = try TestProgram()
+        defer { program.removeFolder() }
+        let output = Shared<[JSONValue]>([])
+        let server = MCPServer(handler: FakeHandler(), name: "nexus", version: "0.6.5") { data in output.change { $0.append(Self.message(data)) } }
+        let input = MCPInput(unread: Data(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"slow"}}"#.utf8 + [0x0A]))
+        let started = Shared<[MCPResume]>([])
+        let restart = try newBuild(program, started: started)
+        let serving = Task { await server.serve(input, restart: restart) }
+
+        try? await Task.sleep(for: .milliseconds(50))
+        try program.replace()
+        input.add(Array("\(Self.ping)\n{\"jsonrpc\":".utf8))
+        input.add([])
+        await serving.value
+
+        #expect(started.value == [MCPResume(agent: nil, input: Data("\(Self.ping)\n{\"jsonrpc\":\n".utf8))])
+        #expect(output.value.first?["id"] == 5)
+    }
+
     @Test func theCheckWaitsAShortTimeForAMissingFile() async throws {
         let program = try TestProgram()
         defer { program.removeFolder() }

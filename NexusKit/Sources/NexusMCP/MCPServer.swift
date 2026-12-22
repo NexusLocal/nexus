@@ -166,7 +166,9 @@ public actor MCPServer {
     // the open requests still get their answer. The longest one waits 50 seconds for a mail. A new
     // build starts between two messages, after the answer of each running request. So the agent
     // sees no break. In that wait each new request waits for the new build. A notification does
-    // not wait, because a cancel must reach a request that runs.
+    // not wait, because a cancel must reach a request that runs. A line that is no message also
+    // waits, so the new build answers each line after the first held request in the order of the
+    // client.
     public func serve(_ input: MCPInput, restart: MCPRestart? = nil) async {
         self.input = input
         self.restart = restart
@@ -186,7 +188,7 @@ public actor MCPServer {
                 waitsForNewBuild = await restart.isNeeded()
             }
 
-            guard message.isRequest, waitsForNewBuild else {
+            guard waitsForNewBuild, message.isRequest || message.isUnreadable else {
                 input.release()
                 await receive(message)
                 continue
@@ -253,6 +255,14 @@ public actor MCPServer {
             }
 
             return fields["method"]?.string != nil && fields["id"] != nil
+        }
+
+        var isUnreadable: Bool {
+            guard case .unreadable = self else {
+                return false
+            }
+
+            return true
         }
 
         var requestID: MCPRequestID? {
