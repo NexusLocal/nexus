@@ -118,6 +118,7 @@ enum AppPreference {
     static let checkPackageUpdates = "checkPackageUpdates"
     static let installPackageUpdates = "installPackageUpdates"
     static let nexusdRestartBuild = "nexusdRestartBuild"
+    static let nexusdRegistrationBuild = "nexusdRegistrationBuild"
     static let terminalApp = "terminalApp"
     static let editorApp = CodeEditors.preferenceKey
     static let addedTerminals = "addedTerminals"
@@ -317,6 +318,7 @@ final class AppModel {
     // Read once at the launch. A later read could see the nexusd file of a newer build.
     private static let appIdentity = NexusVersion.identity()
     private var versionCheck = NexusdVersionCheck(appBuild: appIdentity, lastRestartBuild: UserDefaults.standard.string(forKey: AppPreference.nexusdRestartBuild))
+    @ObservationIgnored private var nexusdPriorityChecked = false
     // Grows after each change to a WordPress site. The Mail section then checks the site again.
     var wordPressChanges = 0
     // The message whose details a window shows (owner, 2026-11-07).
@@ -1226,11 +1228,51 @@ final class AppModel {
             return
         }
 
-        guard versionCheck.takeRestart(tasksRun: !tasks.isEmpty || checkingPackages || !startingDownloads.isEmpty, at: now) else {
+        guard versionCheck.takeRestart(tasksRun: nexusdWorks, at: now) else {
+            registerNexusdWithLowPriorityAgain()
             return
         }
 
         runRestartForNewBuild(from: .window)
+    }
+
+    private var nexusdWorks: Bool {
+        !tasks.isEmpty || checkingPackages || !startingDownloads.isEmpty
+    }
+
+    // Nexus up to 1.5.9 registered nexusd with a low CPU priority (issue #25). A new registration
+    // stops and starts nexusd with its services. So it waits for the new nexusd and the end of its
+    // tasks, and it runs one time for each build of the app, also over more launches of the app.
+    private func registerNexusdWithLowPriorityAgain() {
+        guard isLive, !nexusdPriorityChecked, versionCheck.nexusdHasAppBuild, !nexusdWorks else {
+            return
+        }
+
+        nexusdPriorityChecked = true
+
+        guard UserDefaults.standard.string(forKey: AppPreference.nexusdRegistrationBuild) != Self.appIdentity else {
+            return
+        }
+
+        Task {
+            guard await LaunchdJob.hasLowPriority(label: NexusIdentifiers.daemon) else {
+                return
+            }
+
+            guard versionCheck.nexusdHasAppBuild, !nexusdWorks else {
+                nexusdPriorityChecked = false
+                return
+            }
+
+            UserDefaults.standard.set(Self.appIdentity, forKey: AppPreference.nexusdRegistrationBuild)
+            ActivityTracker.log.write("background", "Nexus registers nexusd again, because macOS runs it with a low priority")
+
+            do {
+                try await BackgroundServiceRegistration.daemon().registerAgain()
+            } catch {
+                failure = ActionFailure(title: "Nexus did not start its background service again", message: ErrorText.plain(error), place: .window)
+            }
+        }
     }
 
     // Groups first, then the sites outside a group, then the folders of projects (D58). nexusd

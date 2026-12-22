@@ -61,6 +61,24 @@ public struct LaunchdJob: Sendable, Equatable {
         return labels
     }
 
+    // launchd gives a job without a ProcessType a lower CPU priority than an app, 20 and not 31.
+    // Each program that the job starts gets the same priority. So MySQL and PHP waited for the other
+    // programs on a busy Mac (issue #25). launchd keeps the settings from the registration of the
+    // job. So an update of the app alone does not change them.
+    public static func hasLowPriority(label: String) async -> Bool {
+        guard let job = try? await CommandRunner.run(Command(executable: URL(filePath: "/bin/launchctl"), arguments: ["print", "gui/\(getuid())/\(label)"])) else {
+            return false
+        }
+
+        return hasLowPriority(job: job.standardOutput)
+    }
+
+    // launchctl print gives "spawn type = daemon (3)" for such a job, and "interactive (4)" for a job
+    // with the priority of an app.
+    static func hasLowPriority(job: String) -> Bool {
+        job.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("spawn type = daemon") }
+    }
+
     // The brew of the Homebrew folder that holds the program. macOS gives no path for a program
     // whose file Homebrew removed at an update, so then each Homebrew folder counts. Without a
     // brew, launchctl takes the job away until the next login.

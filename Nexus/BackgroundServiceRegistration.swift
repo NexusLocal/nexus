@@ -116,6 +116,14 @@ final class BackgroundServiceRegistration {
         status = service.status
     }
 
+    // unregister() waits until the old process ended. A register before that end can fail. After a
+    // failure the service is off, and registerIfNeeded turns it on at the next open of the window.
+    func registerAgain() async throws {
+        try await service.unregister()
+        try service.register()
+        status = service.status
+    }
+
     #if DEBUG
     // The launch record of the Nexus Dev nexusd can hold the code hash of the build that macOS
     // registered. After the next build macOS then refuses each start of nexusd ("needs LWCR

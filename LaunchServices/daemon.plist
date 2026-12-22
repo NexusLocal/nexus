@@ -19,6 +19,8 @@
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>ExitTimeOut</key>
 	<integer>50</integer>
 </dict>

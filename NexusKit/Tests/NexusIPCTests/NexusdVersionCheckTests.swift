@@ -32,6 +32,23 @@ struct NexusdVersionCheckTests {
         #expect(!started)
     }
 
+    @Test func onlyAConnectedNexusdCanHaveTheBuildOfTheApp() {
+        var check = NexusdVersionCheck(appBuild: "12")
+
+        let beforeTheFirstEvent = check.nexusdHasAppBuild
+        check.received(build: "11")
+        let older = check.nexusdHasAppBuild
+        check.received(build: "12")
+        let same = check.nexusdHasAppBuild
+        check.connectionEnded()
+        let withoutConnection = check.nexusdHasAppBuild
+
+        #expect(!beforeTheFirstEvent)
+        #expect(!older)
+        #expect(same)
+        #expect(!withoutConnection)
+    }
+
     @Test func theAppDoesNotWaitWithoutAConnection() {
         var check = NexusdVersionCheck(appBuild: "12")
 

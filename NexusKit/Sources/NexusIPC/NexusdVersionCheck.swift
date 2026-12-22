@@ -27,6 +27,8 @@ public struct NexusdVersionCheck: Sendable, Equatable {
     // of its connection can show that the restart did not help.
     private var restartEnded: Bool
     public private(set) var restartRuns = false
+    // False without a connection, because the next nexusd can have another build.
+    public private(set) var nexusdHasAppBuild = false
 
     public init(appBuild: String, lastRestartBuild: String? = nil) {
         self.appBuild = appBuild
@@ -56,10 +58,12 @@ public struct NexusdVersionCheck: Sendable, Equatable {
         restartEnded = restarted
         restartRuns = false
         nexusdIsOlder = false
+        nexusdHasAppBuild = false
     }
 
     public mutating func received(build: String?, updateBuild: String? = nil, at now: Date = .now) {
         nexusdIsOld = build != appBuild
+        nexusdHasAppBuild = !nexusdIsOld
         nexusdIsOlder = NexusVersion.isOlder(build, than: appBuild)
         nexusdStartsThisBuild = updateBuild == appBuild
         olderSince = nexusdIsOlder ? olderSince ?? now : nil

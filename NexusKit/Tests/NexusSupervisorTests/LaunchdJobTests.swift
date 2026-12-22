@@ -64,4 +64,23 @@ struct LaunchdJobTests {
         #expect(none == nil)
         #expect(other?.homebrewFormula == nil)
     }
+
+    @Test(arguments: [("daemon (3)", true), ("interactive (4)", false), ("adaptive (6)", false), ("app (1)", false)])
+    func onlyAJobThatMacOSStartsAsADaemonHasALowPriority(type: String, isLow: Bool) {
+        let job = "gui/501/nl.roodfruit.nexus.daemon = {\n\tstate = running\n\n\tspawn type = \(type)\n\tjetsamproperties category = daemon\n}\n"
+
+        #expect(LaunchdJob.hasLowPriority(job: job) == isLow)
+    }
+
+    @Test func aJobThatLaunchdDoesNotKnowHasNoLowPriority() async {
+        #expect(await !LaunchdJob.hasLowPriority(label: "nl.roodfruit.nexus.tests.none"))
+    }
+
+    @Test func theJobOfNexusdGetsThePriorityOfAnApp() throws {
+        let repository = (0 ..< 4).reduce(URL(filePath: #filePath)) { folder, _ in folder.deletingLastPathComponent() }
+        let file = try Data(contentsOf: repository.appending(path: "LaunchServices/daemon.plist"))
+        let job = try #require(try PropertyListSerialization.propertyList(from: file, format: nil) as? [String: Any])
+
+        #expect(job["ProcessType"] as? String == "Interactive")
+    }
 }
