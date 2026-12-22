@@ -133,18 +133,44 @@ extension NexusEngineTests {
             let tasks = EventRecorder { $0.tasks }
             tasks.record(await engine.events())
 
-            func copying(_ copy: String) -> (TaskList) -> Bool {
-                { list in list.tasks.contains { $0.work == .copyDatabase(database: "nexus_source", instance: id, name: copy) && $0.completed > 0 } }
+            // The estimate of the size runs next to the copy. So the first parts of the copy can come
+            // before the total.
+            func estimated(_ copy: String) -> (TaskList) -> Bool {
+                { list in
+                    list.tasks.contains { task in
+                        task.work == .copyDatabase(database: "nexus_source", instance: id, name: copy)
+                            && task.completed > 0
+                            && (task.total ?? 0) > 0
+                            && task.tableCount == 1
+                            && (!tools.kind.usesMySQLProtocol || task.table == "items")
+                    }
+                }
+            }
+
+            func runs(_ copy: String) -> (TaskList) -> Bool {
+                { list in list.tasks.contains { $0.work == .copyDatabase(database: "nexus_source", instance: id, name: copy) } }
             }
 
             let copied = await engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "nexus_source", instance: id, name: "nexus_copy")))
-            let progress = await tasks.next(where: copying("nexus_copy"))?.tasks.first
+            let progress = await tasks.next(where: estimated("nexus_copy"))?.tasks.first
+
+            // A copy of 300,000 rows can end before the stop. A lock of the table holds the dump of
+            // the source until the stop.
+            let lock = try DatabaseSession(client)
+            defer { lock.close() }
+            try lock.send(tools.kind.usesMySQLProtocol
+                ? "LOCK TABLES nexus_source.items WRITE;\nSELECT 'locked';"
+                : "\\c nexus_source\nBEGIN;\nLOCK TABLE items IN ACCESS EXCLUSIVE MODE;\nSELECT 'locked';")
+            try #require(await lock.lines(until: "locked", within: .seconds(10)) != nil)
 
             let stoppedCopy = Task { await engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "nexus_source", instance: id, name: "nexus_stopped"))) }
-            let running = await tasks.next(where: copying("nexus_stopped"))?.tasks.first
+            let running = await tasks.next(where: runs("nexus_stopped"))?.tasks.first
+            let created = try await eventually { try await client.exists("nexus_stopped") }
+            try #require(created)
             let second = await engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "nexus_source", instance: id, name: "nexus_stopped", replace: true)))
             let stop = await engine.handle(.stopTask(id: running?.id ?? ""))
             let stopped = await stoppedCopy.value
+            lock.close()
             let after = await engine.handle(.databaseSizes(instance: id))
 
             guard case .databaseSizes(let sources) = listed, case .databaseSizes(let databases) = after else {
