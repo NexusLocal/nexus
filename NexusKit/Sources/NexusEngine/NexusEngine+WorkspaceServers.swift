@@ -225,6 +225,14 @@ extension NexusEngine {
             try await moveReplicaSet(ofClone: started.folder, tools: tools, to: port)
         }
 
+        if tools.kind == .mysql, let worktree = await record(workspace, key: key)?.worktree {
+            let stops = setupStopCheck(for: worktree)
+
+            await timed("the read of the table files of \(tools.id)", owner: owner) {
+                _ = await TableFiles.readFirstPages(in: started.folder, stops: stops)
+            }
+        }
+
         var finished = started
 
         finished.isComplete = true
