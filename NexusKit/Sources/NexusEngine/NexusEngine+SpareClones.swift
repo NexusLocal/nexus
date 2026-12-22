@@ -85,7 +85,7 @@ extension NexusEngine {
 
     func spareCloneFolder(of instance: String) -> String {
         paths.workspaceData
-            .appending(path: "\(Self.sparePrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
+            .appending(path: "\(Self.sparePrefix)\(UUID().uuidString).\(Self.noIndexExtension)", directoryHint: .isDirectory)
             .appending(path: instance, directoryHint: .isDirectory)
             .path(percentEncoded: false)
     }

@@ -197,7 +197,7 @@ extension NexusEngine {
         }
 
         let folder = paths.workspaceData
-            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            .appending(path: "\(UUID().uuidString).\(Self.noIndexExtension)", directoryHint: .isDirectory)
             .appending(path: tools.id, directoryHint: .isDirectory)
             .path(percentEncoded: false)
         let started = WorkspaceDatabaseServer(instance: tools.id, folder: RealPath.trimmed(folder), port: port, account: try await account(of: tools))
@@ -376,6 +376,11 @@ extension NexusEngine {
     }
 
     private static let deletingExtension = "deleting"
+
+    // Spotlight skips a folder whose name ends in .noindex, also everything in it. A clone of a data
+    // folder gave Spotlight about 145,000 file calls on the Mac of the reporter of issue #25. A file
+    // .metadata_never_index in the folder did not keep Spotlight out on macOS 27 (2026-12-22).
+    static let noIndexExtension = "noindex"
 
     private static func deletingFolder(of server: WorkspaceDatabaseServer) -> String {
         "\(cloneFolder(of: server)).\(deletingExtension)"

@@ -442,6 +442,7 @@ extension NexusEngineTests {
 
         await engine.removeClonesOfEarlierRun()
 
+        #expect(spareRoot(of: spare).hasSuffix(".noindex"))
         #expect(await eventually { !pathExists(spareRoot(of: spare)) })
         #expect(exists(clone))
     }
@@ -478,6 +479,7 @@ extension NexusEngineTests {
             for workspace in workspaces {
                 let server = try #require(workspace.servers.first { $0.instance == "mysql-8.4" })
 
+                #expect(spareRoot(of: server.folder).hasSuffix(".noindex"))
                 #expect(try await databaseClient(engine, id: "mysql-8.4", port: server.port).exists("shop"))
             }
         }
