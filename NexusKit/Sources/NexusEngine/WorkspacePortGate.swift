@@ -30,7 +30,7 @@ public actor WorkspacePortGate: WorkspaceServerGate {
     private var reported: Set<Int> = []
     private var ended = false
 
-    public init(activity: ActivityLog? = nil, readyTimeout: Duration = ServiceCatalog.databaseStartTimeout) {
+    public init(activity: ActivityLog? = nil, readyTimeout: Duration = ServiceCatalog.workspaceServerStartTimeout) {
         self.activity = activity
         self.readyTimeout = readyTimeout
     }

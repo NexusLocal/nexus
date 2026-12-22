@@ -324,7 +324,7 @@ extension NexusEngine {
             throw RuntimeError.unsupported(problem)
         }
 
-        let deadline = ContinuousClock.now + ServiceCatalog.databaseStartTimeout
+        let deadline = ContinuousClock.now + ServiceCatalog.workspaceServerStartTimeout
         var accepts = PortInspector.acceptsConnections(port)
 
         while !accepts, ContinuousClock.now < deadline {

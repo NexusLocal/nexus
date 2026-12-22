@@ -31,6 +31,10 @@ public struct ServiceCatalog: Sendable {
     public static let smtpStandardPort = 1025
     public static let standardInboxMails = 1000
     public static let databaseStartTimeout: Duration = .seconds(30)
+    // A server of a new workspace starts from a clone, while the other new workspaces clone and
+    // start too. On a busy Mac MySQL took 16 to 30 s and more until it took connections, and each
+    // workspace then ended Not isolated after 30 s (issue #25).
+    public static let workspaceServerStartTimeout: Duration = .seconds(60)
     // A stop of nexusd first waits for the background processes, 10 seconds at most. ExitTimeOut in
     // the launchd plist of nexusd must stay longer than these two times together, or launchd kills
     // a database while it writes its data to disk.
