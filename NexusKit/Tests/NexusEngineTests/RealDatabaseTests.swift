@@ -170,6 +170,18 @@ extension NexusEngineTests {
             let second = await engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "nexus_source", instance: id, name: "nexus_stopped", replace: true)))
             let stop = await engine.handle(.stopTask(id: running?.id ?? ""))
             let stopped = await stoppedCopy.value
+
+            // A stop at the begin of a copy can come during the create of its database.
+            var early: [NexusResponse] = []
+
+            for number in 1...3 {
+                let name = "nexus_early_\(number)"
+                let copy = Task { await engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "nexus_source", instance: id, name: name))) }
+                let begun = await tasks.next(where: runs(name))?.tasks.first
+                _ = await engine.handle(.stopTask(id: begun?.id ?? ""))
+                early.append(await copy.value)
+            }
+
             lock.close()
             let after = await engine.handle(.databaseSizes(instance: id))
 
@@ -185,6 +197,7 @@ extension NexusEngineTests {
             #expect(second == .failure(message: "A copy into nexus_stopped on \(id) runs already. Wait until it ends, or stop it."))
             #expect(stop == .done(message: "The task stops."))
             #expect(stopped == .stopped(message: "The copy of nexus_source stopped. \(id) has no database nexus_stopped."))
+            #expect(early == (1...3).map { .stopped(message: "The copy of nexus_source stopped. \(id) has no database nexus_early_\($0).") })
             #expect(databases.map(\.name) == ["nexus_copy", "nexus_source"])
         }
     }

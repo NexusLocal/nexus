@@ -408,6 +408,33 @@ struct DatabaseCopier {
         try await query(.target, sql)
     }
 
+    // A stop during the create ends its client, but the server still makes the database. A drop at
+    // once found nothing, and PostgreSQL then made the empty database after it. So the drop waits
+    // until the server runs no create with this statement, for at most 30 s. The server can show
+    // the statement a moment after it got it, so the first check comes after 0.2 s.
+    private func dropAfterTheCreate(_ name: String, create: String) async {
+        let deadline = ContinuousClock.now + .seconds(30)
+
+        try? await Task.sleep(for: .milliseconds(200))
+
+        while ContinuousClock.now < deadline, (try? await createRuns(create)) == true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+
+        if (try? await exists(name)) == true {
+            try? await drop(name)
+        }
+    }
+
+    private func createRuns(_ create: String) async throws -> Bool {
+        let statement = "'\(create.replacing("'", with: "''"))'"
+        let sql = kind.usesMySQLProtocol
+            ? "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO = \(statement)"
+            : "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query = \(statement)"
+
+        return try await query(.target, sql) != "0"
+    }
+
     // Returns the number of tables and views in the copy. A copy that fails or stops is dropped,
     // so no half database stays behind. The drop runs in a task of its own, because a stopped
     // task stops each program that it starts. A create that fails drops nothing, because the
@@ -427,8 +454,10 @@ struct DatabaseCopier {
 
             try await CommandRunner.pipe(dumpCommand(database), into: restoreCommand(name, filter: filter), observer: dumpObserver(progress))
         } catch {
-            if created || error is CancellationError {
+            if created {
                 await Task { try? await drop(name) }.value
+            } else if error is CancellationError {
+                await Task { await dropAfterTheCreate(name, create: create) }.value
             }
 
             throw error
