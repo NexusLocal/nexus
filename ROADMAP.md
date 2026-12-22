@@ -5,7 +5,14 @@ the work starts.
 
 ## Planned
 
-Nothing for now. See [Ideas](#ideas) to send a wish.
+1. **Install with Homebrew:** install Nexus with one command, for example in a script that sets up a
+   new Mac.
+2. **HTTP calls in the dump viewer:** the requests that your application sends to other servers,
+   with their status and their time.
+3. **Export a database and restore points:** save a database as a file, and go back to an earlier
+   moment.
+
+See [Ideas](#ideas) to send a wish.
 
 ## Done recently
 
