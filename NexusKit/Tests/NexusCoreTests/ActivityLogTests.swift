@@ -73,4 +73,11 @@ struct ActivityLogTests {
         #expect(!text.contains("\n"))
         #expect(text.count == 500)
     }
+
+    @Test func aLineWithTheStepsOfASetupKeepsUpTo2000Characters() {
+        let steps = String(repeating: "the install in vendor/ 84.2 s, ", count: 60)
+
+        #expect(ActivityLog.hidingSecrets(in: steps, longest: ActivityLog.longestStepsText) == String(steps.prefix(2_000)))
+        #expect(ActivityLog.hidingSecrets(in: String(steps.prefix(900)), longest: ActivityLog.longestStepsText).count == 900)
+    }
 }

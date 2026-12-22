@@ -170,7 +170,7 @@ extension NexusEngine {
 
         let afterAdd = addedWorkspaces[key]?.last { $0.name == workspace.name }.map { begin - $0.addedAt }
 
-        activity?.write("workspace", Self.startTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: Self.processOwner(key: key, workspace: workspace.name)) ?? [], afterAdd: afterAdd))
+        activity?.write("workspace", Self.startTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: Self.processOwner(key: key, workspace: workspace.name)) ?? [], afterAdd: afterAdd), longest: ActivityLog.longestStepsText)
         runningSetups[workspace.worktree]?.waits = true
         waitingSetups.append(started)
     }
@@ -800,7 +800,7 @@ extension NexusEngine {
         let begin = ContinuousClock.now
         let owner = Self.restStepOwner(key: key, workspace: workspace.name)
         defer {
-            activity?.write("workspace", Self.restTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []))
+            activity?.write("workspace", Self.restTimeText(workspace.name, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []), longest: ActivityLog.longestStepsText)
         }
 
         do {
@@ -965,7 +965,7 @@ extension NexusEngine {
         let begin = ContinuousClock.now
         let owner = Self.serverStepOwner(key: key, workspace: workspace)
         defer {
-            activity?.write("workspace", Self.serverTimeText(workspace, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []))
+            activity?.write("workspace", Self.serverTimeText(workspace, total: .now - begin, steps: setupStepTimes.removeValue(forKey: owner) ?? []), longest: ActivityLog.longestStepsText)
         }
 
         var servers: [StartedServer?] = []

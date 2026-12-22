@@ -6,7 +6,10 @@ import Foundation
 // lines of the two programs do not mix. Two files of at most the limit stay on disk.
 public final class ActivityLog: Sendable {
     public static let sizeLimit = 5_000_000
-    private static let longestText = 500
+    public static let longestText = 500
+    // A line with the steps of a setup of Nexus itself. With installs it was longer than 500
+    // characters, and its last steps went missing (issue #25).
+    public static let longestStepsText = 2_000
 
     private let file: URL
     private let source: String
@@ -19,8 +22,8 @@ public final class ActivityLog: Sendable {
         self.limit = limit
     }
 
-    public func write(_ kind: String, _ text: String) {
-        let line = Self.line(date: .now, source: source, kind: kind, text: text)
+    public func write(_ kind: String, _ text: String, longest: Int = ActivityLog.longestText) {
+        let line = Self.line(date: .now, source: source, kind: kind, text: text, longest: longest)
 
         queue.async { [file, limit] in
             Self.append(line, to: file, limit: limit)
@@ -31,14 +34,14 @@ public final class ActivityLog: Sendable {
         queue.sync {}
     }
 
-    static func line(date: Date, source: String, kind: String, text: String) -> String {
+    static func line(date: Date, source: String, kind: String, text: String, longest: Int = longestText) -> String {
         let time = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .current))
-        return "\(time) \(source) \(kind): \(hidingSecrets(in: text))\n"
+        return "\(time) \(source) \(kind): \(hidingSecrets(in: text, longest: longest))\n"
     }
 
     // The requests hold no secrets, but an error of another program can repeat one.
-    static func hidingSecrets(in text: String) -> String {
-        String(withoutSecrets(text.replacingOccurrences(of: "\n", with: " ")).prefix(longestText))
+    static func hidingSecrets(in text: String, longest: Int = longestText) -> String {
+        String(withoutSecrets(text.replacingOccurrences(of: "\n", with: " ")).prefix(longest))
     }
 
     // Keeps the lines, for the full output of a program in errors.log and in a report. A value ends
