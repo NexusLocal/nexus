@@ -134,9 +134,10 @@ struct DumpTextTests {
     }
 
     @Test func theSettingsShowOnEachLine() {
-        #expect(DumpText.lines(of: DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: true, pageMode: .always, commands: true)) == [
+        #expect(DumpText.lines(of: DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: true, catchHTTP: true, pageMode: .always, commands: true)) == [
             "Catch dumps       off",
             "Catch queries     on",
+            "Catch HTTP calls  on",
             "Catch log lines   off",
             "Catch queue jobs  on",
             "Page              always (All requests)",
@@ -181,7 +182,7 @@ struct DumpTextTests {
         let duplicates = (1...3).map { seq in CaughtDump(requestID: "r1", seq: seq, time: Self.started, kind: .query, file: "/w/a.php", line: seq, text: "select 1", milliseconds: 120) }
         let posts = (4...8).map { seq in CaughtDump(requestID: "r1", seq: seq, time: Self.started, kind: .query, file: "/w/b.php", line: 9, text: "SELECT * FROM wp_posts WHERE ID = \(seq % 7)", milliseconds: 0.2) }
         let copy = CaughtDump(requestID: "r1", seq: 9, time: Self.started, kind: .query, file: "/w/c.php", line: 3, text: "SELECT * FROM wp_posts WHERE ID = 4", milliseconds: 0.2)
-        let tags = QueryTags(duplicates + posts + [copy])
+        let tags = EntryTags(duplicates + posts + [copy])
 
         #expect(tags.texts(of: duplicates[0]) == ["duplicate · 3×", "slow"])
         #expect(tags.texts(of: posts[0]) == ["N+1 · 5×"])
@@ -244,10 +245,134 @@ struct DumpTextTests {
         #expect(DumpText.notes(of: withoutQueries.state, place: nil).isEmpty)
         #expect(block.message.hasPrefix("The wp-config.php of blog.test sets SAVEQUERIES to false."))
     }
+
+    private static let posix = Locale(identifier: "en_US_POSIX")
+    private static let service = "/w/shop/app/Services/PaymentService.php"
+
+    private static func call(_ seq: Int = 1, method: String = "GET", _ address: String = "https://api.example/rates", milliseconds: Double? = 90, detail: String? = "200", data: HTTPCallData? = nil) throws -> CaughtDump {
+        let tree = try data.map { data in String(decoding: try JSONEncoder().encode(data), as: UTF8.self) }
+        return CaughtDump(requestID: "r1", seq: seq, time: started, kind: .http, file: service, line: 57, label: method, text: address, treeJSON: tree, milliseconds: milliseconds, detail: detail)
+    }
+
+    private static func failedPayment(body: String) throws -> CaughtDump {
+        try call(method: "POST", "https://payments.example/v2/payments", milliseconds: 312.4, detail: "422", data: HTTPCallData(
+            requestHeaders: [HTTPCallData.Header(name: "Accept", value: "application/json"), HTTPCallData.Header(name: "Authorization", value: nil)],
+            requestBody: #"{"amount":"0.00"}"#,
+            requestBytes: 17,
+            reason: "Unprocessable Content",
+            type: "application/json",
+            bytes: 71,
+            body: body
+        ))
+    }
+
+    @Test func aRequestCountsItsHTTPCallsWithTheirTime() {
+        var request = Self.request("checkout")
+        request.queryCount = 2
+        request.queryMilliseconds = 3
+        request.httpCount = 5
+        request.httpMilliseconds = 1900
+        request.logCount = 1
+        request.droppedCalls = 12
+
+        #expect(DumpText.details(of: request, locale: Self.posix) == ["  1 dump · 2 queries in 3 ms · 5 HTTP calls in 1.9 s · 1 log line", "  Nexus did not keep 12 more calls."])
+    }
+
+    @Test func anHTTPCallShowsOnOneLineWithItsTags() throws {
+        let calls = [try Self.call(1, milliseconds: 90), try Self.call(2, milliseconds: 1400), try Self.call(3, method: "POST", "https://blog.example/ping", milliseconds: nil, detail: "not awaited")]
+        let tags = EntryTags(calls)
+
+        #expect(calls.flatMap { call in DumpText.lines(of: call, tags: tags, locale: Self.posix) } == [
+            "  http  90 ms  duplicate · 2×  GET https://api.example/rates  200  at \(Self.service):57",
+            "  http  1.4 s  duplicate · 2×  slow  GET https://api.example/rates  200  at \(Self.service):57",
+            "  http  POST https://blog.example/ping  not awaited  at \(Self.service):57",
+        ])
+        #expect(tags.markNames(of: calls[1]) == ["duplicate", "slow"])
+        #expect(tags.markNames(of: calls[2]).isEmpty)
+    }
+
+    @Test func aFailedCallAlsoShowsItsAnswerOrItsError() throws {
+        let refused = try Self.failedPayment(body: #"{"error":"The amount is too low."}"#)
+        let noAnswer = try Self.call(milliseconds: 30_000, detail: "no answer", data: HTTPCallData(error: "cURL error 28: Operation timed out"))
+        let empty = try Self.call(detail: "500", data: HTTPCallData(bytes: 0))
+        let withoutData = try Self.call(detail: "500")
+
+        #expect(DumpText.lines(of: refused, tags: EntryTags([refused]), locale: Self.posix) == [
+            "  http  312 ms  failed  POST https://payments.example/v2/payments  422  at \(Self.service):57",
+            #"    {"error":"The amount is too low."}"#,
+        ])
+        #expect(DumpText.lines(of: noAnswer, tags: EntryTags([noAnswer]), locale: Self.posix) == [
+            "  http  30.0 s  failed  slow  GET https://api.example/rates  no answer  at \(Self.service):57",
+            "    cURL error 28: Operation timed out",
+        ])
+        #expect(DumpText.lines(of: empty, tags: EntryTags([empty]), locale: Self.posix).last == "    [This answer has no data.]")
+        #expect(DumpText.lines(of: withoutData, tags: EntryTags([withoutData]), locale: Self.posix).count == 1)
+    }
+
+    @Test(arguments: [(2000, false), (2001, true)])
+    func aFailedCallShowsAtMostTheFirst2000CharactersOfItsAnswer(length: Int, isCut: Bool) throws {
+        let call = try Self.failedPayment(body: String(repeating: "é", count: length))
+
+        let lines = DumpText.lines(of: call, tags: EntryTags([call]))
+
+        #expect(lines[1] == "    " + String(repeating: "é", count: 2000))
+        #expect(lines.dropFirst(2) == (isCut ? ["    [The text stops here after 2,000 characters.]"] : []))
+    }
+
+    @Test func theFullFormOfACallShowsItsHeadersAndItsBodies() throws {
+        let call = try Self.failedPayment(body: #"{"error":"The amount is too low."}"#)
+
+        #expect(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full, locale: Self.posix) == [
+            "  http  312 ms  failed  POST https://payments.example/v2/payments  422  at \(Self.service):57",
+            "    Request headers",
+            "      Accept: application/json",
+            "      Authorization: Hidden by Nexus",
+            "    Data",
+            "      {",
+            #"        "amount": "0.00""#,
+            "      }",
+            "    Answer  422 Unprocessable Content · application/json · 71 bytes",
+            "    Answer data",
+            "      {",
+            #"        "error": "The amount is too low.""#,
+            "      }",
+        ])
+    }
+
+    @Test func theFullFormSaysWhyAPartIsMissing() throws {
+        let streamed = try Self.call(data: HTTPCallData(type: "text/event-stream", streamed: true))
+        let noAnswer = try Self.call(detail: "no answer", data: HTTPCallData(error: "Could not resolve host"))
+        let notAwaited = try Self.call(milliseconds: nil, detail: "not awaited", data: HTTPCallData())
+        let broken = CaughtDump(requestID: "r1", seq: 1, time: Self.started, kind: .http, label: "GET", text: "https://api.example/", treeJSON: #"{"requestHeaders":[["#, detail: "200")
+
+        func detail(of call: CaughtDump) -> [String] {
+            Array(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full, locale: Self.posix).dropFirst())
+        }
+
+        #expect(detail(of: streamed) == ["    Data", "      [This call has no data.]", "    Answer  200 · text/event-stream", "    Answer data", "      [\(HTTPCallText.streamedAnswer)]"])
+        #expect(detail(of: noAnswer) == ["    Data", "      [This call has no data.]", "    Answer  no answer · Could not resolve host"])
+        #expect(detail(of: notAwaited) == ["    Data", "      [This call has no data.]", "    Answer  not awaited", "      [\(HTTPCallText.notAwaited)]"])
+        #expect(detail(of: broken) == ["    [\(HTTPCallText.noDetail)]"])
+    }
+
+    @Test func theJSONLineOfACallHoldsItsMarksAndItsTree() throws {
+        let call = try Self.failedPayment(body: "{}")
+        let tags = EntryTags([call])
+
+        let line = try DumpText.json(request: Self.request("r1"), dump: call, marks: tags.markNames(of: call))
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let caught = try #require(object["dump"] as? [String: Any])
+
+        #expect(object["marks"] as? [String] == ["failed"])
+        #expect(caught["kind"] as? String == "http")
+        #expect(caught["label"] as? String == "POST")
+        #expect(caught["detail"] as? String == "422")
+        #expect(caught["tree"] as? String == call.treeJSON)
+    }
 }
 
 private extension DumpText {
     static func lines(of entry: CaughtDump) -> [String] {
-        lines(of: entry, tags: QueryTags([entry]))
+        lines(of: entry, tags: EntryTags([entry]))
     }
 }

@@ -248,6 +248,36 @@ struct NexusToolboxTests {
         #expect(missing.text.hasPrefix("Nexus has no request gone."))
     }
 
+    @Test func readDumpsShowsTheHeadersAndTheBodiesOfACallOnlyForOneRequest() async throws {
+        let data = HTTPCallData(requestHeaders: [HTTPCallData.Header(name: "Authorization", value: nil)], requestBody: "amount=0.00", bytes: 3000, body: String(repeating: "a", count: 3000))
+        let failed = CaughtDump(requestID: "checkout", seq: 1, time: Self.started, kind: .http, file: "/w/shop/app/Services/PaymentService.php", line: 57, label: "POST", text: "https://payments.example/v2/payments", treeJSON: String(decoding: try JSONEncoder().encode(data), as: UTF8.self), milliseconds: 312, detail: "500")
+        var request = Self.caught("checkout", dumps: 0)
+        request.httpCount = 1
+        request.httpMilliseconds = 312
+        let nexus = FakeNexus(caught: [request], entries: [failed])
+
+        let list = await toolbox(nexus, level: .read).call("read_dumps", arguments: [:], agent: nil)
+        let one = await toolbox(nexus, level: .read).call("read_dumps", arguments: ["request": "checkout"], agent: nil)
+
+        #expect(list.text.contains("  request checkout · 1 HTTP call in 312 ms\n  http  312 ms  failed  POST https://payments.example/v2/payments  500  at /w/shop/app/Services/PaymentService.php:57\n"))
+        #expect(list.text.hasSuffix("\n    \(String(repeating: "a", count: 2000))\n    [The text stops here after 2,000 characters.]"))
+        #expect(!list.text.contains("Authorization"))
+        #expect(one.text.contains("      Authorization: Hidden by Nexus\n    Data\n      amount=0.00\n    Answer  500 · 3 KB\n    Answer data\n      \(String(repeating: "a", count: 3000))"))
+    }
+
+    @Test func readDumpsKeepsItsLimitForTheBodiesOfOneRequest() async throws {
+        let data = HTTPCallData(body: String(repeating: "a", count: NexusToolbox.dumpTextLimit + 10))
+        let call = CaughtDump(requestID: "checkout", seq: 1, time: Self.started, kind: .http, label: "GET", text: "https://api.example/", treeJSON: String(decoding: try JSONEncoder().encode(data), as: UTF8.self), milliseconds: 20, detail: "200")
+        var request = Self.caught("checkout", dumps: 0)
+        request.httpCount = 1
+        let nexus = FakeNexus(caught: [request], entries: [call])
+
+        let result = await toolbox(nexus, level: .read).call("read_dumps", arguments: ["request": "checkout"], agent: nil)
+
+        #expect(result.text.hasSuffix("[The text of this request stops here, because it is too long.]"))
+        #expect(result.text.count < NexusToolbox.dumpTextLimit + 200)
+    }
+
     @Test func readDumpsOutsideTheSitesReadsAllPlacesAndSaysWhenThereAreNone() async {
         let nexus = FakeNexus()
 

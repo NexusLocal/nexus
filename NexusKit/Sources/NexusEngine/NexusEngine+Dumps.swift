@@ -204,8 +204,8 @@ extension NexusEngine {
         return poolNamesDumpStub(line: line)
     }
 
-    // The stub needs one of the four switches (dumps, queries, log lines, queue jobs) and the
-    // library. dumps.d also needs "Commands and queue workers". The result names the stub for the
+    // The stub needs one of the five switches (dumps, queries, HTTP calls, log lines, queue jobs) and
+    // the library. dumps.d also needs "Commands and queue workers". The result names the stub for the
     // pool of PHP-FPM. An error of the dump viewer never stops PHP. PHP then runs without the dump
     // viewer.
     func writeDumpFiles(line: String, state: EngineState, keepingStub: Bool) -> (stub: URL?, stubChanged: Bool) {
@@ -259,7 +259,7 @@ extension NexusEngine {
         return RealPath.of(URL(filePath: RealPath.trimmed(file))) == RealPath.of(dumpStub(line: line)) ? nil : file
     }
 
-    // writeDumpFiles writes dumps.d only while one of the four switches and "Commands and queue
+    // writeDumpFiles writes dumps.d only while one of the five switches and "Commands and queue
     // workers" are on and the library is installed.
     func commandDumpsFolder(line: String) -> String? {
         let folder = paths.phpConfigFolder(line: line).appending(path: PHPConfig.dumpsFolderName)

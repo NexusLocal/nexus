@@ -1069,6 +1069,85 @@ final class DumpStoreTests {
         #expect(loaded.queryMilliseconds == 1.5)
     }
 
+    private func call(_ id: String, seq: Int, milliseconds: Double? = 90, detail: String = "200", tree: String? = #"{"reason":"OK"}"#) -> CaughtDump {
+        CaughtDump(requestID: id, seq: seq, time: started.addingTimeInterval(Double(seq)), kind: .http, file: "/Users/tim/Sites/shop/app/Services/Rates.php", line: 12, label: "GET", text: "https://api.example/rates", treeJSON: tree, milliseconds: milliseconds, detail: detail)
+    }
+
+    @Test func theStoreKeepsTheCountAndTheTimeOfTheHTTPCallsUpToDate() throws {
+        let store = loadedStore()
+        store.add(entries("a1", [call("a1", seq: 1, milliseconds: 312.4), query("a1", seq: 2, text: "select 1"), call("a1", seq: 3, milliseconds: 0.1), call("a1", seq: 4, milliseconds: nil, detail: "not awaited")]))
+        let before = try #require(store.list().first)
+        _ = store.takeChanges()
+
+        store.remove(dump: 1)
+        let after = try #require(store.list().first)
+        let change = store.takeChanges()
+        let loaded = try #require(reloaded().list().first)
+
+        #expect(before.httpCount == 3)
+        #expect(before.httpMilliseconds == 312.5)
+        #expect(before.queryMilliseconds == 1)
+        #expect(before.marks.isEmpty)
+        #expect(after.httpCount == 2)
+        #expect(after.httpMilliseconds == 0.1)
+        #expect(change.removedDumps == [1])
+        #expect(loaded == after)
+        #expect(store.dumps(request: "a1", kinds: [.http]).map(\.seq) == [3, 4])
+    }
+
+    @Test func aRequestGoesWithItsLastHTTPCall() {
+        let store = loadedStore()
+        store.add(entries("a1", [call("a1", seq: 1)]))
+        store.add(end("a1", status: 200))
+
+        store.remove(dump: 1)
+
+        #expect(store.list().isEmpty)
+        #expect(reloaded().list().isEmpty)
+    }
+
+    @Test func aRequestWithMoreThan200CallsHasTheFirst200AndTheNumberOfTheOthers() throws {
+        let store = loadedStore()
+        let calls = (1...200).map { seq in call("a1", seq: seq, milliseconds: 10) }
+
+        for start in stride(from: 0, to: 200, by: 50) {
+            store.add(entries("a1", Array(calls[start..<(start + 50)])))
+        }
+
+        store.add(.end(request: envelope("a1"), status: 200, exitCode: nil, duration: 3, droppedCalls: 12))
+
+        let request = try #require(store.list().first)
+        let loaded = reloaded()
+        #expect(request.httpCount == 200)
+        #expect(request.httpMilliseconds == 2000)
+        #expect(request.droppedCalls == 12)
+        #expect(request.droppedQueries == 0)
+        #expect(loaded.list().first == request)
+        #expect(loaded.dumps(request: "a1").count == 200)
+    }
+
+    @Test func aCallWithABrokenTreeStaysWithItsText() throws {
+        let store = loadedStore()
+
+        store.add(entries("a1", [call("a1", seq: 1, tree: #"{"requestHeaders":[["#)]))
+
+        let kept = try #require(reloaded().dumps(request: "a1").first)
+        #expect(kept.treeJSON == #"{"requestHeaders":[["#)
+        #expect(kept.decodedCall() == nil)
+        #expect(kept.detail == "200")
+    }
+
+    @Test func theBodiesOfTheCallsCountForTheLimitOfTheFile() {
+        let store = loadedStore()
+
+        for number in 1...12 {
+            store.add(entries("r\(number)", [call("r\(number)", seq: 1, tree: megabyte)]))
+        }
+
+        #expect(store.list().count == 10)
+        #expect(store.list().first?.id == "r12")
+    }
+
     @Test func theQueriesOfAllEventsOfARequestMakeItsMarks() throws {
         let store = loadedStore()
         let first = (1...3).map { seq in query("a1", seq: seq, text: "select * from `users` where `id` = \(seq)") }

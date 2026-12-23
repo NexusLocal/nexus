@@ -6,12 +6,12 @@ import NexusMCP
 import Testing
 @testable import NexusCommands
 
-// The tags of the entries that a test shows, as KnownQueries gives them when the batch holds all
+// The tags of the entries that a test shows, as KnownEntries gives them when the batch holds all
 // queries of each request.
 private extension DumpPrinter {
     @discardableResult
     mutating func show(_ entries: [CaughtDump], of request: DumpedRequest, now: Date) -> Bool {
-        show(entries, of: request, now: now, tags: QueryTags(entries))
+        show(entries, of: request, now: now, tags: EntryTags(entries))
     }
 
     @discardableResult
@@ -23,8 +23,8 @@ private extension DumpPrinter {
         show(batch, now: now, tags: Self.tags(of: batch))
     }
 
-    static func tags(of batch: DumpBatch) -> [String: QueryTags] {
-        Dictionary(uniqueKeysWithValues: batch.requests.map { request in (request.id, QueryTags(batch.dumps.filter { $0.requestID == request.id })) })
+    static func tags(of batch: DumpBatch) -> [String: EntryTags] {
+        Dictionary(uniqueKeysWithValues: batch.requests.map { request in (request.id, EntryTags(batch.dumps.filter { $0.requestID == request.id })) })
     }
 }
 
@@ -152,10 +152,12 @@ struct DumpsCommandTests {
     }
 
     @Test func theNewSwitchesParse() throws {
-        let settings = try #require(try parse(["dumps", "settings", "--catch-queries", "on", "--catch-logs", "off", "--catch-jobs", "on"]) as? DumpsCommand.Settings)
+        let settings = try #require(try parse(["dumps", "settings", "--catch-queries", "on", "--catch-http", "on", "--catch-logs", "off", "--catch-jobs", "on"]) as? DumpsCommand.Settings)
         let none = try #require(try parse(["dumps", "settings"]) as? DumpsCommand.Settings)
 
         #expect(settings.catchQueries == .on)
+        #expect(settings.catchHTTP == .on)
+        #expect(none.catchHTTP == nil)
         #expect(settings.catchLogs == .off)
         #expect(settings.catchJobs == .on)
         #expect(settings.catchDumps == nil)
@@ -164,7 +166,7 @@ struct DumpsCommandTests {
         #expect(none.catchJobs == nil)
     }
 
-    @Test(arguments: [["dumps", "settings", "--catch-queries", "yes"], ["dumps", "settings", "--catch-jobs"]])
+    @Test(arguments: [["dumps", "settings", "--catch-queries", "yes"], ["dumps", "settings", "--catch-http", "1"], ["dumps", "settings", "--catch-jobs"]])
     func aWrongSwitchIsRefused(_ arguments: [String]) {
         #expect(throws: (any Error).self) { try parse(arguments) }
     }
@@ -223,7 +225,7 @@ struct DumpsCommandTests {
         request.queryCount = 6
         let all = Self.productQueries(1...6)
         let latest = DumpBatch(dumps: Array(all.suffix(2)), requests: [request], cursor: Self.cursor(6), olderCounts: ["checkout": 4])
-        var queries = KnownQueries()
+        var queries = KnownEntries()
         var reads: [String] = []
 
         let tags = await queries.tags(for: latest) { id, after in
@@ -241,7 +243,7 @@ struct DumpsCommandTests {
         var request = Self.request("checkout")
         request.queryCount = 5
         let batch = DumpBatch(dumps: Self.productQueries(1...5) + [Self.dump(6, of: "other")], requests: [request, Self.request("other")], cursor: Self.cursor(6))
-        var queries = KnownQueries()
+        var queries = KnownEntries()
         var reads: [String] = []
 
         let tags = await queries.tags(for: batch) { id, _ in
@@ -258,7 +260,7 @@ struct DumpsCommandTests {
         var request = Self.request("checkout")
         request.queryCount = 5
         let all = Self.productQueries(1...7)
-        var queries = KnownQueries()
+        var queries = KnownEntries()
         var reads: [String] = []
         let read: (String, Int) async throws -> [CaughtDump] = { id, after in
             reads.append("\(id) after \(after)")
@@ -282,7 +284,7 @@ struct DumpsCommandTests {
         var request = Self.request("checkout")
         request.queryCount = 5
         let all = Self.productQueries(1...5)
-        var queries = KnownQueries()
+        var queries = KnownEntries()
         var reads: [String] = []
         let read: (String, Int) async throws -> [CaughtDump] = { id, _ in
             reads.append(id)
@@ -297,6 +299,44 @@ struct DumpsCommandTests {
         #expect(before["checkout"]?.texts(of: all[0]) == ["N+1 · 5×"])
         #expect(after["checkout"]?.texts(of: all[0]) == [])
         #expect(reads.isEmpty)
+    }
+
+    private static func call(_ seq: Int, milliseconds: Double = 90) -> CaughtDump {
+        CaughtDump(requestID: "checkout", seq: seq, time: started, kind: .http, file: "/w/shop/app/Services/Rates.php", line: 12, label: "GET", text: "https://api.example/rates", treeJSON: #"{"reason":"OK","body":"{}"}"#, milliseconds: milliseconds, detail: "200", number: seq)
+    }
+
+    @Test func theTagsOfAnHTTPCallCountAllCallsOfItsRequest() async {
+        var request = Self.request("checkout")
+        request.queryCount = 1
+        request.httpCount = 3
+        let all = [Self.call(1), Self.query(2, "select 1"), Self.call(3), Self.call(4, milliseconds: 1200)]
+        let latest = DumpBatch(dumps: [all[3]], requests: [request], cursor: Self.cursor(4), olderCounts: ["checkout": 3])
+        var known = KnownEntries()
+        var reads: [String] = []
+
+        let tags = await known.tags(for: latest) { id, after in
+            reads.append("\(id) after \(after)")
+            return all
+        }
+
+        #expect(reads == ["checkout after 0"])
+        #expect(tags["checkout"]?.texts(of: all[3]) == ["duplicate · 3×", "slow"])
+    }
+
+    @Test func anHTTPCallShowsItsAnswerOnlyInTheJSON() throws {
+        let text = Output()
+        let json = Output()
+        var textPrinter = printer(into: text)
+        var jsonPrinter = printer(json: true, into: json)
+
+        textPrinter.show([Self.call(1)], of: Self.request("checkout"), now: Self.now)
+        jsonPrinter.show([Self.call(1), Self.call(2)], of: Self.request("checkout"), now: Self.now)
+
+        let first = try #require(json.lines.first)
+        let line = try #require(try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
+        #expect(text.lines.last == "  http  90 ms  GET https://api.example/rates  200  at /w/shop/app/Services/Rates.php:12")
+        #expect(line["marks"] as? [String] == ["duplicate"])
+        #expect((line["dump"] as? [String: Any])?["tree"] as? String == #"{"reason":"OK","body":"{}"}"#)
     }
 
     @Test func jsonGivesEachEntryWithTheMarksOfAQuery() throws {

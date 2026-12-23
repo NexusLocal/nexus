@@ -104,9 +104,9 @@ public enum NexusTools {
         NexusToolSpec(
             name: "read_dumps",
             title: "Read dumps",
-            summary: "The dumps, queries, log lines and queue jobs of the newest requests of a site.",
+            summary: "The dumps, queries, HTTP calls, log lines and queue jobs of the newest requests of a site.",
             level: .read,
-            description: "The newest requests of a site that Nexus caught from PHP, oldest first. Each request shows its dump() and dd() values, its queries with the time, the tags N+1, duplicate and slow and the line in the code, its log lines with their context, and its queue jobs. Call this after you open a page or run a command, to see what the code dumped, which queries it ran and what it logged. Queries and queue jobs show only when the user turned them on in Nexus.",
+            description: "The newest requests of a site that Nexus caught from PHP, oldest first. Each request shows its dump() and dd() values, its queries with the time, the tags N+1, duplicate and slow and the line in the code, its HTTP calls to other servers, its log lines with their context, and its queue jobs. Call this after you open a page or run a command, to see what the code dumped, which queries it ran, which servers it called and what it logged. An HTTP call shows its time, the tags failed, duplicate and slow, the method, the address, the status and the line in the code. A failed call also shows the start of its answer or its error. With request, each call shows its headers and bodies. Nexus hides the secrets in them. Nexus catches the calls of the Http client of Laravel and of the WordPress functions such as wp_remote_get(). A call of a package with its own client does not show. Queries, HTTP calls and queue jobs show only when the user turned them on in Nexus.",
             properties: [
                 "site": dumpSite,
                 "request": ["type": "string", "description": "The id of one request, from the line `request <id>` of an earlier result or from the `From` line of a job."],
@@ -119,7 +119,7 @@ public enum NexusTools {
             title: "Read link requests",
             summary: "The requests through the public link of a site with their headers and bodies.",
             level: .read,
-            description: "The newest requests through the open public link of a site, oldest first. Each request shows its headers and its body, and the status, the headers and the size of its answer. Nexus hides the values of Cookie and Authorization. Use it to check a webhook. The line `request <id>` gives the id for read_dumps. read_dumps shows the dumps, queries and log lines of the same request. Nexus keeps the requests only when the user turned on Keep a list of the requests for the link.",
+            description: "The newest requests through the open public link of a site, oldest first. Each request shows its headers and its body, and the status, the headers and the size of its answer. Nexus hides the values of Cookie and Authorization. Use it to check a webhook. The line `request <id>` gives the id for read_dumps. read_dumps shows the dumps, queries, HTTP calls and log lines of the same request. Nexus keeps the requests only when the user turned on Keep a list of the requests for the link.",
             properties: [
                 "site": site,
                 "request": ["type": "string", "description": "The id of one request, from the line `request <id>` of an earlier result."],

@@ -74,20 +74,20 @@ public struct DumpEnvelope: Decodable, Sendable, Equatable {
     }
 }
 
-// entries holds queries, log lines and job rows, in one line for each group that PHP sends. The
-// end of a job of a worker has its outcome. droppedQueries counts the queries after the first 500
-// of a request.
+// entries holds queries, log lines, job rows and HTTP calls, in one line for each group that PHP
+// sends. The end of a job of a worker has its outcome. droppedQueries counts the queries after the
+// first 500 of a request. droppedCalls counts the HTTP calls after the first 200.
 public enum DumpEvent: Sendable, Equatable {
     case dump(request: DumpEnvelope, dump: CaughtDump)
     case entries(request: DumpEnvelope, entries: [CaughtDump])
-    case end(request: DumpEnvelope, status: Int?, exitCode: Int?, duration: TimeInterval?, outcome: JobRun.Outcome? = nil, droppedQueries: Int? = nil)
+    case end(request: DumpEnvelope, status: Int?, exitCode: Int?, duration: TimeInterval?, outcome: JobRun.Outcome? = nil, droppedQueries: Int? = nil, droppedCalls: Int? = nil)
     case blocked(request: DumpEnvelope, reason: DumpBlock.Reason, detail: String?)
 
     public var request: DumpEnvelope {
         switch self {
         case .dump(let request, _): request
         case .entries(let request, _): request
-        case .end(let request, _, _, _, _, _): request
+        case .end(let request, _, _, _, _, _, _): request
         case .blocked(let request, _, _): request
         }
     }
@@ -149,6 +149,7 @@ private struct WireEvent: Decodable {
         case duration
         case outcome
         case droppedQueries
+        case droppedCalls
         case reason
         case detail
     }
@@ -191,7 +192,8 @@ private struct WireEvent: Decodable {
                 exitCode: try container.decodeIfPresent(Int.self, forKey: .exit),
                 duration: try container.decodeIfPresent(Double.self, forKey: .duration),
                 outcome: (try? container.decodeIfPresent(JobRun.Outcome.self, forKey: .outcome)) ?? nil,
-                droppedQueries: try container.decodeIfPresent(Int.self, forKey: .droppedQueries)
+                droppedQueries: try container.decodeIfPresent(Int.self, forKey: .droppedQueries),
+                droppedCalls: try container.decodeIfPresent(Int.self, forKey: .droppedCalls)
             )
         case "blocked":
             event = .blocked(

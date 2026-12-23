@@ -19,13 +19,15 @@ public enum DumpPage {
         return filled(page + "</script>\n</body>\n</html>\n", token: token, nonce: nonce, title: title)
     }
 
-    // The part of the script that uses no page: the marks of the queries and the texts. The tests
-    // run it in JavaScriptCore and compare it with QueryMarks and DumpText.
+    // The part of the script that uses no page: the marks of the queries and the HTTP calls, and the
+    // texts. The tests run it in JavaScriptCore and compare it with QueryMarks, HTTPCallMarks and
+    // DumpText.
     static var logicScript: String {
         filled(PageParts.logic + logic, token: "", nonce: "", title: "")
     }
 
-    // The marks use the limits of QueryMarks. So the page and the app mark the same queries.
+    // The marks use the limits of QueryMarks and HTTPCallMarks. So the page and the app mark the same
+    // entries.
     private static func filled(_ text: String, token: String, nonce: String, title: String) -> String {
         let values = [
             "{{TOKEN}}": token,
@@ -38,6 +40,8 @@ public enum DumpPage {
             "{{SLOW_MILLISECONDS}}": String(QueryMarks.slowMilliseconds),
             "{{DUPLICATE_COUNT}}": String(QueryMarks.duplicateCount),
             "{{N_PLUS_ONE_COUNT}}": String(QueryMarks.nPlusOneCount),
+            "{{SLOW_CALL_MILLISECONDS}}": String(HTTPCallMarks.slowMilliseconds),
+            "{{DUPLICATE_CALL_COUNT}}": String(HTTPCallMarks.duplicateCount),
         ]
 
         return values.reduce(text) { page, value in
@@ -119,6 +123,26 @@ public enum DumpPage {
     .link-data.only { flex: 1; max-height: none; border-bottom: 0; }
     .header-line { white-space: pre-wrap; overflow-wrap: anywhere; }
     .header-name { color: var(--secondary); }
+    .hidden-value { font-style: italic; color: var(--secondary); }
+    .call-line {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      width: 100%;
+      padding: 1px 0;
+      border: 0;
+      background: none;
+      font: inherit;
+      text-align: left;
+      cursor: default;
+    }
+    .call-address { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .call-status { flex: none; font-weight: 600; color: var(--secondary); }
+    .call-status.green { color: var(--green-text); }
+    .call-status.orange { color: var(--orange-text); }
+    .call-status.red { color: var(--red-text); }
+    .call-detail { margin: 10px 0 0 16px; }
+    .call-detail .head-value { white-space: normal; overflow-wrap: anywhere; }
     dialog {
       width: 360px;
       padding: 20px;
@@ -161,7 +185,7 @@ public enum DumpPage {
     </main>
     <dialog id="confirm">
       <h2 id="confirm-title"></h2>
-      <p>This removes their dumps, queries, log lines and jobs. You cannot get them back.</p>
+      <p>This removes their dumps, queries, HTTP calls, log lines and jobs. You cannot get them back.</p>
       <div class="buttons">
         <button class="control" id="confirm-cancel" type="button">Cancel</button>
         <button class="control danger" id="confirm-clear" type="button">Clear</button>
@@ -173,13 +197,15 @@ public enum DumpPage {
     """#
 
     private static let logic = #"""
-    // The texts and the marks of the queries. They follow DumpText and QueryMarks in Swift, as the
-    // app and nexus dumps show them. This part uses no page.
+    // The texts and the marks of the queries and the HTTP calls. They follow DumpText, QueryMarks and
+    // HTTPCallMarks in Swift, as the app and nexus dumps show them. This part uses no page.
 
     const slowMilliseconds = {{SLOW_MILLISECONDS}};
     const duplicateCount = {{DUPLICATE_COUNT}};
     const nPlusOneCount = {{N_PLUS_ONE_COUNT}};
-    const kinds = ["dump", "query", "log", "job"];
+    const slowCallMilliseconds = {{SLOW_CALL_MILLISECONDS}};
+    const duplicateCallCount = {{DUPLICATE_CALL_COUNT}};
+    const kinds = ["dump", "query", "http", "log", "job"];
     const errorLevels = new Set(["error", "critical", "alert", "emergency"]);
     const phpErrorDetails = new Set(["PHP error", "PHP fatal error"]);
 
@@ -257,7 +283,7 @@ public enum DumpPage {
       switch (block.reason) {
         case "var_dumper_format": return settings.catchDumps === true;
         case "savequeries": return settings.catchQueries === true;
-        default: return [settings.catchDumps, settings.catchQueries, settings.catchLogs, settings.catchJobs].includes(true);
+        default: return [settings.catchDumps, settings.catchQueries, settings.catchLogs, settings.catchJobs, settings.catchHTTP].includes(true);
       }
     }
 
@@ -284,6 +310,7 @@ public enum DumpPage {
       switch (kind) {
         case "dump": return request.dumpCount ?? 0;
         case "query": return request.queryCount ?? 0;
+        case "http": return request.httpCount ?? 0;
         case "log": return request.logCount ?? 0;
         default: return request.jobCount ?? 0;
       }
@@ -292,7 +319,7 @@ public enum DumpPage {
     // At most two counts, so the status and the time fit in the row of the list. The tabs show the
     // other counts.
     function countTexts(request) {
-      const nouns = { dump: ["dump", "dumps"], query: ["query", "queries"], log: ["log line", "log lines"] };
+      const nouns = { dump: ["dump", "dumps"], query: ["query", "queries"], http: ["HTTP call", "HTTP calls"], log: ["log line", "log lines"] };
       return Object.keys(nouns).filter((kind) => kindCount(request, kind) > 0).slice(0, 2).map((kind) => count(kindCount(request, kind), ...nouns[kind]));
     }
 
@@ -501,6 +528,11 @@ public enum DumpPage {
 
     function droppedText(number) {
       return `Nexus did not keep ${count(number, "more query", "more queries")}.`;
+    }
+
+    // DumpEntryText.droppedCalls.
+    function droppedCallsText(number) {
+      return `Nexus did not keep ${count(number, "more call")}.`;
     }
 
     // DumpEntryText.text: a tree as text in the way of CliDumper, for the copy button of a log line.
@@ -749,6 +781,167 @@ public enum DumpPage {
       });
     }
 
+    // HTTPCallStatus: the status as a number, or null for a call without an answer.
+    function callStatus(call) {
+      return /^[0-9]+$/.test(call.detail ?? "") ? Number(call.detail) : null;
+    }
+
+    function callFailed(call) {
+      return call.detail === "no answer" || callStatus(call) >= 400;
+    }
+
+    // HTTPCallStatus.tone: the color of the status.
+    function callTone(call) {
+      const status = callStatus(call);
+
+      if (call.detail === "no answer" || status >= 500) {
+        return "red";
+      }
+
+      if (status >= 400) {
+        return "orange";
+      }
+
+      return status >= 200 && status < 300 ? "green" : "gray";
+    }
+
+    // HTTPCallMarks: failed, duplicate (the same address with GET two times or more) and slow. Gives
+    // the marks by the id of the call. A call without marks has no key.
+    function callMarks(entries) {
+      const calls = entries.filter((entry) => entry.kind === "http");
+      const addressCounts = new Map();
+
+      for (const call of calls.filter((call) => call.label === "GET")) {
+        addressCounts.set(call.text, (addressCounts.get(call.text) ?? 0) + 1);
+      }
+
+      const marks = new Map();
+
+      for (const call of calls) {
+        const own = [];
+
+        if (callFailed(call)) {
+          own.push("failed");
+        }
+
+        if (call.label === "GET" && addressCounts.get(call.text) >= duplicateCallCount) {
+          own.push("duplicate");
+        }
+
+        if ((call.ms ?? 0) >= slowCallMilliseconds) {
+          own.push("slow");
+        }
+
+        if (own.length > 0) {
+          marks.set(entryID(call), own);
+        }
+      }
+
+      return marks;
+    }
+
+    // The rows of the HTTP calls tab, as HTTPCallRow.rows of the app. The duplicate calls of one
+    // address show as one row at the place of the first of them. shown is the call whose status the
+    // row shows: the first failed call, or else the first call. milliseconds is null when no call of
+    // the row has a time.
+    function callRows(entries) {
+      const calls = entries.filter((entry) => entry.kind === "http");
+      const marks = callMarks(calls);
+      const marksOf = (call) => marks.get(entryID(call)) ?? [];
+      const groups = new Map();
+      const rows = [];
+
+      for (const call of calls) {
+        if (marksOf(call).includes("duplicate") && groups.has(call.text)) {
+          groups.get(call.text).push(call);
+          continue;
+        }
+
+        const row = [call];
+        rows.push(row);
+
+        if (marksOf(call).includes("duplicate")) {
+          groups.set(call.text, row);
+        }
+      }
+
+      return rows.map((row) => {
+        const has = (mark) => row.some((call) => marksOf(call).includes(mark));
+        const times = row.map((call) => call.ms).filter((time) => time != null);
+        const tags = [has("failed") ? "failed" : null, has("duplicate") ? `duplicate · ${row.length}×` : null, has("slow") ? "slow" : null].filter(Boolean);
+        const milliseconds = times.length === 0 ? null : times.reduce((total, time) => total + time, 0);
+        return { calls: row, tags, slow: has("slow"), shown: row.find(callFailed) ?? row[0], milliseconds };
+      });
+    }
+
+    // HTTPCallData: the headers and the bodies of a call. A key with a value of another type counts as
+    // left out. null when the text of the call is missing or broken.
+    function callData(call) {
+      const data = parsedTree(call.tree);
+
+      if (data === null || typeof data !== "object" || Array.isArray(data)) {
+        return null;
+      }
+
+      const valueOf = (key, type) => typeof data[key] === type ? data[key] : null;
+      const isPair = (header) => Array.isArray(header) && typeof header[0] === "string" && (header[1] == null || typeof header[1] === "string");
+      const headers = data.requestHeaders;
+
+      return {
+        requestHeaders: Array.isArray(headers) && headers.every(isPair) ? headers.map(([name, value]) => ({ name, value: value ?? null })) : [],
+        requestBody: valueOf("requestBody", "string"),
+        requestBytes: valueOf("requestBytes", "number"),
+        requestCut: data.requestCut === true,
+        reason: valueOf("reason", "string"),
+        type: valueOf("type", "string"),
+        bytes: valueOf("bytes", "number"),
+        body: valueOf("body", "string"),
+        cut: data.cut === true,
+        streamed: data.streamed === true,
+        error: valueOf("error", "string"),
+      };
+    }
+
+    // HTTPCallText.answerLines: the lines of the section "Answer", each with its key and its value. A
+    // failed connection shows its reason.
+    function callAnswerLines(call, data, locale = undefined) {
+      const lines = [
+        ["Status", call.detail ? [call.detail, data?.reason].filter(Boolean).join(" ") : null],
+        ["Reason", data?.error],
+        ["Type", data?.type],
+        ["Size", data?.bytes == null ? null : sizeText(data.bytes, locale)],
+      ];
+
+      return lines.filter(([, value]) => value);
+    }
+
+    // HTTPCallText.showsAnswerData.
+    function callHasAnswer(call) {
+      return call.detail !== "no answer" && call.detail !== "not awaited";
+    }
+
+    // HTTPCallText.dataNote and HTTPCallText.answerNote: the note under a body, or null when the body
+    // shows in full.
+    function callDataNote(data, locale = undefined) {
+      return callBodyNote(data.requestBody, data.requestBytes, data.requestCut, "This call has no data.", locale);
+    }
+
+    function callAnswerNote(data, locale = undefined) {
+      if (data.streamed) {
+        return "Nexus does not read a streamed answer, because your application would then lose its text. The time is the time until the answer began.";
+      }
+
+      return callBodyNote(data.body, data.bytes, data.cut, "This answer has no data.", locale);
+    }
+
+    function callBodyNote(body, bytes, cut, without, locale) {
+      if (body) {
+        return bodyNote(body, bytes, cut, locale);
+      }
+
+      return bytes > 0 ? `Nexus did not keep this body of ${sizeText(bytes, locale)}, because it is not plain text.` : without;
+    }
+
     """#
 
     private static let interface = #"""
@@ -874,7 +1067,7 @@ public enum DumpPage {
     // nexusd gives each setting, also the defaults of a setting that its file does not have.
     function catchesAnything() {
       const settings = state.list?.settings ?? {};
-      return settings.catchDumps || settings.catchQueries || settings.catchLogs || settings.catchJobs;
+      return settings.catchDumps || settings.catchQueries || settings.catchLogs || settings.catchJobs || settings.catchHTTP;
     }
 
     // The list of a public link shows also without a Catch switch. The option of the link decides
@@ -1075,7 +1268,7 @@ public enum DumpPage {
 
     function emptyText() {
       if (!showsList()) {
-        return "Turn on Catch dumps, Catch queries, Catch log lines or Catch queue jobs in Nexus to see them here.";
+        return "Turn on Catch dumps, Catch queries, Catch HTTP calls, Catch log lines or Catch queue jobs in Nexus to see them here.";
       }
 
       if (state.list && !state.list.loaded) {
@@ -1366,7 +1559,7 @@ public enum DumpPage {
       }
 
       const selected = currentTab(request);
-      const names = { dump: "Dumps", query: "Queries", log: "Log lines", job: "Jobs" };
+      const names = { dump: "Dumps", query: "Queries", http: "HTTP calls", log: "Log lines", job: "Jobs" };
       const tabs = element("div", "segmented");
       tabs.setAttribute("role", "tablist");
 
@@ -1384,9 +1577,10 @@ public enum DumpPage {
       }
 
       const parts = [tabs];
+      const totals = { query: request.queryMilliseconds ?? 0, http: request.httpMilliseconds ?? 0 };
 
-      if (selected === "query") {
-        parts.push(element("span", "tabs-total", `${millisecondsText(request.queryMilliseconds ?? 0)} in total`));
+      if (totals[selected] != null) {
+        parts.push(element("span", "tabs-total", `${millisecondsText(totals[selected])} in total`));
       }
 
       bar.replaceChildren(...parts);
@@ -1559,7 +1753,7 @@ public enum DumpPage {
       renderLinkData(request, container);
       const tab = currentTab(request);
       const runs = tab === "job" ? state.dumps.filter((entry) => entry.kind === "job").map((row) => runSignature(ranRequest(row))) : [];
-      const shown = JSON.stringify([request.id, state.dumpsVersion, tab, request.droppedQueries ?? 0, state.loading, state.loadProblem, runs]);
+      const shown = JSON.stringify([request.id, state.dumpsVersion, tab, request.droppedQueries ?? 0, request.droppedCalls ?? 0, state.loading, state.loadProblem, runs]);
 
       if (shown === state.shownEntries && container.childElementCount > 0) {
         return;
@@ -1604,7 +1798,8 @@ public enum DumpPage {
     }
 
     // The boxes of one tab, each with a key that changes when its box must change. The Queries tab
-    // ends with the number of queries that PHP did not keep.
+    // ends with the number of queries that PHP did not keep, and the HTTP calls tab with the number of
+    // calls.
     function tabItems(tab, request) {
       const entries = state.dumps.filter((entry) => entryKind(entry) === tab);
       const numbersOf = (list) => list.map((entry) => entry.number);
@@ -1619,6 +1814,19 @@ public enum DumpPage {
 
           if (rows.length > 0 && request.droppedQueries > 0) {
             rows.push({ key: `dropped ${request.droppedQueries}`, numbers: [], make: () => element("p", "note", droppedText(request.droppedQueries)) });
+          }
+
+          return rows;
+        }
+        case "http": {
+          const rows = callRows(entries).map((row) => ({
+            key: `http ${row.tags.join("|")} ${numbersOf(row.calls).join(",")}`,
+            numbers: numbersOf(row.calls),
+            make: (projectFolder) => callBox(row, projectFolder),
+          }));
+
+          if (rows.length > 0 && request.droppedCalls > 0) {
+            rows.push({ key: `dropped calls ${request.droppedCalls}`, numbers: [], make: () => element("p", "note", droppedCallsText(request.droppedCalls)) });
           }
 
           return rows;
@@ -1670,7 +1878,8 @@ public enum DumpPage {
       if (detail) {
         const headers = element("div", "entry");
         headers.append(element("div", "section-title", "Request headers"), headerBox(detail.requestHeaders ?? []));
-        nodes.push(headers, bodySection(detail));
+        const note = bodyNote(detail.requestBody, detail.requestBodyBytes, detail.requestBodyCut);
+        nodes.push(headers, bodySection("Data", detail.requestBody, note, "Copy the body of this request"));
       }
 
       answer.append(element("div", "section-title", "Answer"));
@@ -1700,12 +1909,14 @@ public enum DumpPage {
       return nodes;
     }
 
+    // A header of an HTTP call without a value is a header that PHP hid.
     function headerBox(headers) {
       const box = element("div", "box");
 
       for (const header of headers) {
         const line = element("div", "header-line");
-        line.append(element("span", "header-name", `${header.name}: `), element("span", null, header.value));
+        const value = header.value == null ? element("span", "hidden-value", "Hidden by Nexus") : element("span", null, header.value);
+        line.append(element("span", "header-name", `${header.name}: `), value);
         box.append(line);
       }
 
@@ -1713,22 +1924,20 @@ public enum DumpPage {
     }
 
     // The copy gives the body as nexusd sent it, without the indents.
-    function bodySection(detail) {
+    function bodySection(title, body, note, copyHelp) {
       const section = element("div", "entry");
       const head = element("div", "source");
-      head.append(element("span", "section-title", "Data"), element("span", "spacer"));
+      head.append(element("span", "section-title", title), element("span", "spacer"));
 
-      if (detail.requestBody) {
-        head.append(copyButton(detail.requestBody, "Copy the body of this request", "Nexus copied the body."));
+      if (body) {
+        head.append(copyButton(body, copyHelp, "Nexus copied the body."));
       }
 
       section.append(head);
 
-      if (detail.requestBody) {
-        section.append(textBox(shownBody(detail.requestBody)));
+      if (body) {
+        section.append(textBox(shownBody(body)));
       }
-
-      const note = bodyNote(detail.requestBody, detail.requestBodyBytes, detail.requestBodyCut);
 
       if (note) {
         section.append(element("div", "note", note));
@@ -1847,6 +2056,117 @@ public enum DumpPage {
       wrapper.append(line, members);
       showQueries(false);
       return wrapper;
+    }
+
+    // One HTTP call, or the calls to the same address as one row. The box opens to show the call, or
+    // each call of the row.
+    function callBox(row, projectFolder) {
+      const first = row.calls[0];
+      const box = element("div", "entry");
+      const source = element("div", "source");
+      source.append(icon("file"), fileLink(first, projectFolder), element("span", "spacer"));
+
+      for (const tag of row.tags) {
+        source.append(element("span", tag.startsWith("duplicate") ? "tag warning" : "tag red mono", tag));
+      }
+
+      if (row.milliseconds !== null) {
+        source.append(element("span", row.slow ? "time slow" : "time", millisecondsText(row.milliseconds)));
+      }
+
+      source.append(copyButton(first.text, "Copy the address of this call", "Nexus copied the address."));
+
+      const line = [element("span", "method", first.label ?? ""), element("span", "call-address", first.text), callStatusText(row.shown)];
+      const members = () => row.calls.map((call, index) => callMember(call, index + 1, first, projectFolder));
+      box.append(source, openBox(line, row.calls.length === 1 ? () => callParts(first) : members));
+
+      if (first.truncated) {
+        box.append(element("div", "note", "Nexus shortened the address, because it is very large."));
+      }
+
+      return box;
+    }
+
+    // A call of a row with more calls. A call from another line of the code shows its line.
+    function callMember(call, number, first, projectFolder) {
+      const member = element("div", "entry");
+      const slow = (call.ms ?? 0) >= slowCallMilliseconds;
+
+      if (call.file !== first.file || call.line !== first.line) {
+        const source = element("div", "source");
+        source.append(icon("file"), fileLink(call, projectFolder));
+        member.append(source);
+      }
+
+      const time = element("span", slow ? "time slow" : "time", call.ms == null ? "" : millisecondsText(call.ms));
+      member.append(openBox([element("span", "call-address", `Call ${number}`), time, callStatusText(call)], () => callParts(call)));
+      return member;
+    }
+
+    function callStatusText(call) {
+      return element("span", `call-status ${callTone(call)}`, call.detail ?? "");
+    }
+
+    // A box with a line that opens. The parts under the line are made at the first click.
+    function openBox(line, makeParts) {
+      const wrapper = element("div");
+      const box = element("div", "box");
+      const button = element("button", "call-line");
+      const chevron = element("span", "chevron", "›");
+      const detail = element("div", "call-detail");
+      button.type = "button";
+      button.setAttribute("aria-expanded", "false");
+      chevron.setAttribute("aria-hidden", "true");
+      detail.hidden = true;
+      button.append(chevron, ...line);
+      button.addEventListener("click", () => {
+        if (detail.childElementCount === 0) {
+          detail.append(...makeParts());
+        }
+
+        detail.hidden = !detail.hidden;
+        chevron.classList.toggle("open", !detail.hidden);
+        button.setAttribute("aria-expanded", String(!detail.hidden));
+      });
+      box.append(button);
+      wrapper.append(box, detail);
+      return wrapper;
+    }
+
+    // The sections Request headers, Data, Answer and Answer data. A call whose text is broken shows
+    // only its status.
+    function callParts(call) {
+      const data = callData(call);
+      const nodes = [];
+
+      if (data?.requestHeaders.length > 0) {
+        const headers = element("div", "entry");
+        headers.append(element("div", "section-title", "Request headers"), headerBox(data.requestHeaders));
+        nodes.push(headers);
+      }
+
+      if (data) {
+        nodes.push(bodySection("Data", data.requestBody, callDataNote(data), "Copy the data of this call"));
+      }
+
+      const answer = element("div", "entry");
+      answer.append(element("div", "section-title", "Answer"), ...callAnswerLines(call, data).map(([key, value]) => headLine(key, value)));
+
+      if (call.detail === "not awaited") {
+        answer.append(element("div", "note", "The site did not wait for the answer. So Nexus has no status and no time of this call."));
+      }
+
+      nodes.push(answer);
+
+      if (!data) {
+        nodes.push(element("p", "note", "Nexus has no headers and no data of this call."));
+      }
+
+      if (data && callHasAnswer(call)) {
+        nodes.push(bodySection("Answer data", data.body, callAnswerNote(data), "Copy the data of this answer"));
+      }
+
+      return nodes;
     }
 
     // The level, the message and the time, then the file and the channel, then the context.

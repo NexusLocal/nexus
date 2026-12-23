@@ -1,18 +1,19 @@
 import Foundation
 
 // The texts of a request and its entries on the Dumps screen (docs/dump-viewer-part2.md). The web
-// page, nexus dumps and the MCP tool can use the same texts. So all name a request, a query, a log
-// line and a job the same way.
+// page, nexus dumps and the MCP tool can use the same texts. So all name a request, a query, an HTTP
+// call, a log line and a job the same way.
 public enum DumpEntryText {
-    // "3 dumps · 24 queries · 200 · 184 ms". At most two counts that are not zero show, the dumps
-    // first, then the queries, then the log lines. So the status and the time fit in the row of the
-    // list. The tabs of the request show the other counts. A job of a worker starts with its
-    // outcome: "done · 4 queries · 220 ms". A failed job names its try there, because its tag says
-    // that it failed.
+    // "3 dumps · 24 queries · 200 · 184 ms". At most two counts that are not zero show, in the order
+    // of the tabs: the dumps, the queries, the HTTP calls and the log lines. So the status and the
+    // time fit in the row of the list. The tabs of the request show the other counts. A job of a
+    // worker starts with its outcome: "done · 4 queries · 220 ms". A failed job names its try there,
+    // because its tag says that it failed.
     public static func summary(of request: DumpedRequest, locale: Locale = .current) -> String {
         let counts = [
             (request.dumpCount, "dump", "dumps"),
             (request.queryCount, "query", "queries"),
+            (request.httpCount, "HTTP call", "HTTP calls"),
             (request.logCount, "log line", "log lines"),
         ]
         .filter { count in count.0 > 0 }
@@ -93,6 +94,11 @@ public enum DumpEntryText {
         "\(milliseconds(request.queryMilliseconds, locale: locale)) in total"
     }
 
+    // The summary of the HTTP calls tab: "1.9 s in total".
+    public static func callTotal(of request: DumpedRequest, locale: Locale = .current) -> String {
+        "\(milliseconds(request.httpMilliseconds, locale: locale)) in total"
+    }
+
     // The tag of a group of queries: "N+1 · 12×" or "duplicate · 2×".
     public static func groupTag(_ kind: QueryRowKind, count: Int) -> String? {
         switch kind {
@@ -112,6 +118,11 @@ public enum DumpEntryText {
     // The last line of the Queries tab when PHP kept only the first 500 queries.
     public static func droppedQueries(_ count: Int) -> String {
         "Nexus did not keep \(Count.text(count, "more query", plural: "more queries"))."
+    }
+
+    // The last line of the HTTP calls tab when PHP kept only the first 200 calls.
+    public static func droppedCalls(_ count: Int) -> String {
+        "Nexus did not keep \(Count.text(count, "more call"))."
     }
 
     // The tag of a log line or a job row. Red for error and higher and for a sync job that failed,
@@ -215,6 +226,7 @@ public enum DumpTagTone: Sendable, Equatable {
 public enum DumpEntryTab: String, CaseIterable, Sendable {
     case dumps
     case queries
+    case httpCalls
     case logs
     case jobs
 
@@ -222,6 +234,7 @@ public enum DumpEntryTab: String, CaseIterable, Sendable {
         switch kind {
         case .dump, .dd: self = .dumps
         case .query: self = .queries
+        case .http: self = .httpCalls
         case .log: self = .logs
         case .job: self = .jobs
         }
@@ -238,16 +251,18 @@ public enum DumpEntryTab: String, CaseIterable, Sendable {
         switch self {
         case .dumps: request.dumpCount
         case .queries: request.queryCount
+        case .httpCalls: request.httpCount
         case .logs: request.logCount
         case .jobs: request.jobCount
         }
     }
 
-    // "Dumps (3)", "Queries (24)", "Log lines (1)" or "Jobs (2)".
+    // "Dumps (3)", "Queries (24)", "HTTP calls (5)", "Log lines (1)" or "Jobs (2)".
     public func title(in request: DumpedRequest) -> String {
         let name = switch self {
         case .dumps: "Dumps"
         case .queries: "Queries"
+        case .httpCalls: "HTTP calls"
         case .logs: "Log lines"
         case .jobs: "Jobs"
         }

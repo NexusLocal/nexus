@@ -161,8 +161,9 @@ public enum PHPConfig {
         """
     }
 
-    // The stub holds the settings of the dump viewer and one require of the library. The four
+    // The stub holds the settings of the dump viewer and one require of the library. The five
     // switches say which kinds PHP sends. An older stub has no switches. PHP then sends only dumps.
+    // A stub without the key http sends no HTTP calls.
     public static func dumpStub(settings: DumpSettings, socket: URL, folder: URL, library: URL, userPrepend: String?) throws -> String {
         let prepend = try userPrepend.map(phpString) ?? "null"
 
@@ -182,6 +183,7 @@ public enum PHPConfig {
                 'queries' => \(phpBool(settings.catchQueries)),
                 'logs' => \(phpBool(settings.catchLogs)),
                 'jobs' => \(phpBool(settings.catchJobs)),
+                'http' => \(phpBool(settings.catchHTTP)),
                 'userPrepend' => \(prepend),
             ];
 

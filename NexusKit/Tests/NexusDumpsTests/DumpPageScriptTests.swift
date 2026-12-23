@@ -141,6 +141,104 @@ struct DumpPageScriptTests {
         #expect(try run("millisecondsText(value, 'en-US')", with: milliseconds, in: try page()) == DumpEntryText.milliseconds(milliseconds, locale: Self.english))
     }
 
+    private static func call(_ seq: Int, method: String = "GET", _ address: String = "https://api.example/rates", milliseconds: Double? = 90, detail: String? = "200", tree: String? = nil) -> CaughtDump {
+        CaughtDump(requestID: "r1", seq: seq, time: started, kind: .http, file: "/w/shop/app/Services/Rates.php", line: 12, label: method, text: address, treeJSON: tree, milliseconds: milliseconds, detail: detail, number: seq)
+    }
+
+    private static let calls = [
+        call(1),
+        call(2, method: "POST", "https://payments.example/v2/payments", milliseconds: 312.4, detail: "422"),
+        call(3, milliseconds: 1200, detail: "503"),
+        call(4, method: "POST", "https://payments.example/v2/payments", milliseconds: 999.9, detail: "201"),
+        call(5, "https://slow.example/", milliseconds: 1000, detail: "302"),
+        call(6, "https://gone.example/", milliseconds: 30_000, detail: "no answer"),
+        call(7, method: "POST", "https://blog.example/ping", milliseconds: nil, detail: "not awaited"),
+        call(8, "https://odd.example/", detail: "4e2"),
+        call(9, "https://odd.example/none", detail: nil),
+        query(10, "select 1", milliseconds: 5000),
+    ]
+
+    @Test func theMarksOfACallAreTheMarksOfHTTPCallMarks() throws {
+        let marks = try run("JSON.stringify(Object.fromEntries(callMarks(value)))", with: Self.calls, in: try page())
+
+        let decoded = try JSONDecoder().decode([String: [String]].self, from: Data(marks.utf8))
+
+        #expect(decoded == HTTPCallMarks(Self.calls).entries.mapValues { marks in marks.sorted().map(\.rawValue) })
+        #expect(decoded["r1-1"] == ["duplicate"])
+        #expect(decoded["r1-3"] == ["failed", "duplicate", "slow"])
+        #expect(decoded["r1-4"] == nil)
+        #expect(decoded["r1-6"] == ["failed", "slow"])
+    }
+
+    @Test func theColorOfAStatusIsTheColorOfTheApp() throws {
+        let names: [HTTPStatusTone: String] = [.success: "green", .warning: "orange", .error: "red", .neutral: "gray"]
+        let context = try page()
+
+        for call in Self.calls where call.kind == .http {
+            #expect(try run("callTone(value)", with: call, in: context) == names[HTTPCallStatus(call.detail).tone])
+        }
+    }
+
+    @Test func theHTTPCallsTabHasTheRowsOfTheApp() throws {
+        let rows = try run("JSON.stringify(callRows(value).map((row) => [row.calls.map((call) => call.seq), row.tags, row.shown.detail ?? null, row.milliseconds === null ? null : millisecondsText(row.milliseconds, 'en-US')]))", with: Self.calls, in: try page())
+
+        let decoded = try #require(try JSONSerialization.jsonObject(with: Data(rows.utf8)) as? [[Any]])
+        let app = HTTPCallRow.rows(of: Self.calls, marks: HTTPCallMarks(Self.calls)) { call in call }
+
+        #expect(decoded.map { row in row[0] as? [Int] } == app.map { row in row.entries.map(\.seq) })
+        #expect(decoded.map { row in row[1] as? [String] } == app.map { row in row.tags.map(\.text) })
+        #expect(decoded.map { row in row[2] as? String } == app.map { row in row.status.text })
+        #expect(decoded.map { row in row[3] as? String } == app.map { row in row.milliseconds.map { milliseconds in DumpEntryText.milliseconds(milliseconds, locale: Self.english) } })
+        #expect(decoded[0][0] as? [Int] == [1, 3])
+        #expect(decoded[0][1] as? [String] == ["failed", "duplicate · 2×", "slow"])
+        #expect(decoded[0][2] as? String == "503")
+    }
+
+    @Test(arguments: [
+        (#"{"requestHeaders":[["Accept","*/*"],["Authorization",null]],"requestBody":"a=1","requestBytes":3,"reason":"OK","type":"application/json","bytes":70000,"body":"{","cut":true}"#, "200"),
+        (#"{"requestBytes":12000,"type":"image/png","bytes":3400000}"#, "200"),
+        (#"{"type":"text/event-stream","streamed":true}"#, "200"),
+        (#"{"error":"cURL error 6: Could not resolve host"}"#, "no answer"),
+        (#"{"requestHeaders":{"Accept":"*/*"},"bytes":"many","cut":1,"body":""}"#, "404"),
+        (#"{"requestHeaders":[["Accept",12]]}"#, "not awaited"),
+        ("{}", "204"),
+        ("[]", "200"),
+        ("null", "200"),
+        (#"{"requestHeaders":[["#, "500"),
+        (nil, "200"),
+        ("{}", nil),
+    ] as [(String?, String?)])
+    func anOpenedCallShowsThePartsOfTheApp(tree: String?, detail: String?) throws {
+        let call = Self.call(1, detail: detail, tree: tree)
+        let status = HTTPCallStatus(detail)
+        let context = try page()
+
+        let data = call.decodedCall()
+        let lines = HTTPCallText.answerLines(status: status, data: data, locale: Self.english).map { line in "\(line.key)=\(line.value)" }
+        let headers = data?.requestHeaders.map { header in "\(header.name)=\(header.value ?? "null")" }
+
+        #expect(try run("callAnswerLines(value, callData(value), 'en-US').map((line) => line.join('=')).join('|')", with: call, in: context) == lines.joined(separator: "|"))
+        #expect(try run("callHasAnswer(value)", with: call, in: context) == String(HTTPCallText.showsAnswerData(status: status)))
+        #expect(try run("String(callData(value)?.requestHeaders.map((header) => `${header.name}=${header.value}`).join('|') ?? null)", with: call, in: context) == headers?.joined(separator: "|") ?? "null")
+
+        guard let data else {
+            #expect(try run("callData(value) === null", with: call, in: context) == "true")
+            return
+        }
+
+        #expect(try run("String(callDataNote(callData(value), 'en-US'))", with: call, in: context) == HTTPCallText.dataNote(data, locale: Self.english) ?? "null")
+        #expect(try run("String(callAnswerNote(callData(value), 'en-US'))", with: call, in: context) == HTTPCallText.answerNote(data, locale: Self.english) ?? "null")
+        #expect(try run("String(callData(value).body)", with: call, in: context) == data.body ?? "null")
+    }
+
+    @Test func thePageUsesTheTextsOfAnOpenedCallOfTheApp() {
+        let html = DumpPage.html(token: "t", nonce: "n", title: "Nexus Dumps")
+
+        for text in [HTTPCallText.requestHeadersTitle, HTTPCallText.dataTitle, HTTPCallText.answerTitle, HTTPCallText.answerDataTitle, HTTPCallText.notAwaited, HTTPCallText.noDetail, HTTPCallText.shortenedAddress, HTTPCallText.copyAddressHelp, HTTPCallText.copyDataHelp, HTTPCallText.copyAnswerHelp, LinkRequestText.hiddenValue] {
+            #expect(html.contains("\"\(text)\""), "\(text)")
+        }
+    }
+
     @Test func theInfoLineIsTheInfoLineOfTheApp() throws {
         let requests = [
             DumpedRequest(id: "r1", kind: .http, method: "GET", target: "/checkout", started: Self.started, status: 200, duration: 0.184, dumpCount: 3, queryCount: 24, logCount: 2, jobCount: 2),
@@ -152,6 +250,8 @@ struct DumpPageScriptTests {
             DumpedRequest(id: "j4", kind: .job, target: "woocommerce_cleanup_draft_orders", started: Self.started, dumpCount: 1, job: JobRun(system: .action, name: "woocommerce_cleanup_draft_orders")),
             DumpedRequest(id: "j5", kind: .job, target: "wp_scheduled_delete", started: Self.started, duration: 0.3, job: JobRun(system: .cron, name: "wp_scheduled_delete", outcome: .failed)),
             DumpedRequest(id: "j6", kind: .job, target: "App\\Jobs\\Import", started: Self.started, job: JobRun(system: .laravel, name: "App\\Jobs\\Import", attempt: 2, outcome: .failed)),
+            DumpedRequest(id: "h1", kind: .http, method: "GET", target: "/rates", started: Self.started, status: 200, duration: 1.9, logCount: 3, httpCount: 1),
+            DumpedRequest(id: "h2", kind: .http, method: "GET", target: "/rates", started: Self.started, status: 200, duration: 1.9, queryCount: 2, logCount: 3, httpCount: 5),
         ]
         let context = try page()
 
@@ -184,6 +284,8 @@ struct DumpPageScriptTests {
         #expect(jobs[3].ranInRequest)
 
         #expect(try run("droppedText(value)", with: 1204, in: context) == DumpEntryText.droppedQueries(1204))
+        #expect(try run("droppedCallsText(value)", with: 12, in: context) == DumpEntryText.droppedCalls(12))
+        #expect(try run("droppedCallsText(value)", with: 1, in: context) == DumpEntryText.droppedCalls(1))
         #expect(try run("nPlusOneHint(5, false)", with: 0, in: context) == DumpEntryText.nPlusOneNote(count: 5, isLaravel: false))
     }
 
@@ -209,6 +311,7 @@ struct DumpPageScriptTests {
         DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: false, pageMode: .automatic, commands: true),
         DumpSettings(catchDumps: false, catchQueries: false, catchLogs: false, catchJobs: true, pageMode: .automatic, commands: true),
         DumpSettings(catchDumps: false, catchQueries: false, catchLogs: false, catchJobs: false, pageMode: .automatic, commands: true),
+        DumpSettings(catchHTTP: true),
     ])
     func aBlockShowsOnlyWhileAKindThatItStopsIsOn(settings: DumpSettings) throws {
         let context = try page()
@@ -275,13 +378,14 @@ struct DumpPageScriptTests {
     @Test func theTabsOfARequestOfALinkAreTheTabsOfTheApp() throws {
         let context = try page()
         let link = PublicLinkRequest(host: "shop.test", visitor: nil, size: 34, contentType: "application/json")
-        let names: [DumpEntryTab: String] = [.dumps: "dump", .queries: "query", .logs: "log", .jobs: "job"]
+        let names: [DumpEntryTab: String] = [.dumps: "dump", .queries: "query", .httpCalls: "http", .logs: "log", .jobs: "job"]
         let requests = [
             DumpedRequest(id: "l1", kind: .http, method: "POST", target: "/webhooks", started: Self.started, dumpCount: 1, publicLink: link),
             DumpedRequest(id: "l2", kind: .http, method: "POST", target: "/webhooks", started: Self.started, publicLink: link),
             DumpedRequest(id: "l3", kind: .http, method: "POST", target: "/webhooks", started: Self.started, queryCount: 2, publicLink: link),
             DumpedRequest(id: "r1", kind: .http, method: "GET", target: "/", started: Self.started, dumpCount: 1),
             DumpedRequest(id: "r2", kind: .http, method: "GET", target: "/", started: Self.started, dumpCount: 1, queryCount: 2),
+            DumpedRequest(id: "r3", kind: .http, method: "GET", target: "/", started: Self.started, queryCount: 2, logCount: 1, httpCount: 5),
         ]
 
         for request in requests {

@@ -343,6 +343,17 @@ struct CaughtDumpsTests {
         #expect(!CaughtDump.Kind.query.isDump)
         #expect(!CaughtDump.Kind.log.isDump)
         #expect(!CaughtDump.Kind.job.isDump)
+        #expect(!CaughtDump.Kind.http.isDump)
+    }
+
+    @Test func aRequestKeepsTheCountTheTimeAndTheDroppedCallsOfItsHTTPCalls() throws {
+        let request = DumpedRequest(id: "a1", kind: .http, method: "GET", target: "/checkout", started: Self.started, httpCount: 200, httpMilliseconds: 1904.5, droppedCalls: 12)
+
+        #expect(try roundTrip(request) == request)
+        #expect(request.entryCount == 200)
+        #expect(request.entryCount(of: [.http]) == 200)
+        #expect(request.entryCount(of: [.query]) == 0)
+        #expect(request.staysInList)
     }
 
     @Test func aRequestKeepsItsCountsItsMarksAndItsJob() throws {
@@ -363,7 +374,7 @@ struct CaughtDumpsTests {
 
         let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
 
-        for key in ["queryCount", "queryMilliseconds", "logCount", "errorCount", "jobCount", "marks", "droppedQueries", "job"] {
+        for key in ["queryCount", "queryMilliseconds", "logCount", "errorCount", "jobCount", "httpCount", "httpMilliseconds", "marks", "droppedQueries", "droppedCalls", "job"] {
             #expect(!json.contains("\"\(key)\""))
         }
 
@@ -427,7 +438,7 @@ struct CaughtDumpsTests {
 
     @Test func anEntryCountsInTheCountOfItsKind() {
         var request = DumpedRequest(id: "a1", kind: .http, target: "/", started: Self.started)
-        let kinds: [CaughtDump.Kind] = [.dump, .dd, .query, .query, .log, .job]
+        let kinds: [CaughtDump.Kind] = [.dump, .dd, .query, .query, .log, .job, .http, .http, .http]
 
         for kind in kinds {
             request.count(CaughtDump(requestID: "a1", seq: 1, time: Self.started, kind: kind, text: "x"), by: 1)
@@ -440,6 +451,7 @@ struct CaughtDumpsTests {
         #expect(added.queryCount == 2)
         #expect(added.logCount == 1)
         #expect(added.jobCount == 1)
+        #expect(added.httpCount == 3)
         #expect(added.entryCount(of: [.dump, .dd]) == 2)
         #expect(added.entryCount(of: [.query, .job]) == 3)
         #expect(request.queryCount == 1)
@@ -453,7 +465,7 @@ struct CaughtDumpsTests {
 
         #expect(DumpBlock.Reason.varDumperFormat.stoppedKinds == [.dump, .dd])
         #expect(DumpBlock.Reason.savequeries.stoppedKinds == [.query])
-        #expect(DumpBlock.Reason.userIni.stoppedKinds == [.dump, .dd, .query, .log, .job])
+        #expect(DumpBlock.Reason.userIni.stoppedKinds == [.dump, .dd, .query, .log, .job, .http])
         #expect(env.title == "Nexus cannot catch the dumps of shop.test")
         #expect(env.message == "The .env of shop.test sets VAR_DUMPER_FORMAT. Remove this key to see its dumps here.")
         #expect(environment.message == "The environment of PHP for shop.test sets VAR_DUMPER_FORMAT. Remove this key to see its dumps here.")
@@ -474,6 +486,9 @@ struct CaughtDumpsTests {
         #expect(request.jobCount == 0)
         #expect(request.marks.isEmpty)
         #expect(request.droppedQueries == 0)
+        #expect(request.httpCount == 0)
+        #expect(request.httpMilliseconds == 0)
+        #expect(request.droppedCalls == 0)
         #expect(request.job == nil)
         #expect(request.entryCount == 2)
     }

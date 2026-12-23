@@ -187,7 +187,7 @@ extension NexusEngine {
         return dumpEventBlocks.count != count
     }
 
-    // The problems show only while one of the four switches is on. Without them PHP sends nothing.
+    // The problems show only while one of the five switches is on. Without them PHP sends nothing.
     private func dumpProblem(_ settings: DumpSettings) -> String? {
         guard settings.catchesAnything else {
             return nil
@@ -240,7 +240,7 @@ extension NexusEngine {
     }
 
     // Another window or the limits of the store can have removed the entry already. The message
-    // names the kind of the entry: a dump, a query, a log line or a job.
+    // names the kind of the entry: a dump, a query, a log line, a job or an HTTP call.
     func removeCaughtDump(number: Int) -> NexusResponse {
         guard dumpStore.isLoaded else {
             return .failure(message: DumpList.notLoadedText)
@@ -262,6 +262,7 @@ extension NexusEngine {
         case .query: "query"
         case .log: "log line"
         case .job: "job"
+        case .http: "HTTP call"
         }
     }
 

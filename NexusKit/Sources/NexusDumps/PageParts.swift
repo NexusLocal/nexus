@@ -232,6 +232,18 @@ enum PageParts {
       }
     }
 
+    function parsedTree(text) {
+      if (!text) {
+        return null;
+      }
+
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    }
+
     """#
 
     // The parts of both scripts that build the page: the elements, the icons, the toast and the
@@ -333,18 +345,6 @@ enum PageParts {
       const content = element("div", "box");
       content.append(element("pre", null, text));
       return content;
-    }
-
-    function parsedTree(text) {
-      if (!text) {
-        return null;
-      }
-
-      try {
-        return JSON.parse(text);
-      } catch {
-        return null;
-      }
     }
 
     // The tree follows CliDumper, as the Dumps screen does: green for a string, the accent for a

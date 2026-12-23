@@ -9,7 +9,7 @@ import NexusMCP
 struct DumpsCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "dumps",
-        abstract: "Shows the values of dump() and dd(), the queries, the log lines and the queue jobs that Nexus caught from PHP. Shows and changes the settings of the dump viewer too.",
+        abstract: "Shows the values of dump() and dd(), the queries, the HTTP calls to other servers, the log lines and the queue jobs that Nexus caught from PHP. Shows and changes the settings of the dump viewer too.",
         discussion: "nexus db dumps lists the database dumps in the Nexus trash.",
         subcommands: [List.self, Open.self, Settings.self],
         defaultSubcommand: List.self
@@ -20,13 +20,13 @@ struct DumpsCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Shows the newest entries under the line of their request, the newest last, for example: nexus dumps --site shop.test --follow",
-            discussion: "An entry is a dump() or dd() call, a query, a log line or a job row. A dump shows its file and line, and then the text of the value. A query shows its time, its tags (N+1, duplicate, slow), the SQL and its file and line. A log line shows its level, the message, the file and line and its context. A web request, a command and a job of a queue worker each count as one request. --limit counts entries, not requests. A request with more entries says how many of its older entries are not shown."
+            discussion: "An entry is a dump() or dd() call, a query, an HTTP call, a log line or a job row. A dump shows its file and line, and then the text of the value. A query shows its time, its tags (N+1, duplicate, slow), the SQL and its file and line. An HTTP call shows its time, its tags (failed, duplicate, slow), its method and address, its status and its file and line. A failed call also shows the start of its answer or its error. --json gives the headers and the bodies of each call. A log line shows its level, the message, the file and line and its context. A web request, a command and a job of a queue worker each count as one request. --limit counts entries, not requests. A request with more entries says how many of its older entries are not shown."
         )
 
         @Option(help: "Only the entries of this site or workspace, for example fix.shop.test. A site does not show the entries of its workspaces.") var site: String?
         @Option(help: "The number of newest entries of all kinds. The default is 20. With --follow, 0 shows only the new entries.") var limit: Int?
         @Flag(help: "Stays open and shows each new entry. Press Control-C to stop.") var follow = false
-        @Flag(help: "Prints one JSON line for each entry, with its request and the tags of a query.") var json = false
+        @Flag(help: "Prints one JSON line for each entry, with its request and the tags of a query or an HTTP call.") var json = false
         @Flag(help: "Removes all requests. With --site, only the requests of that site or workspace. With --public-link, only the requests of the public links.") var clear = false
         @Flag(name: .customLong("public-link"), help: "Shows the requests through the public links with their headers and bodies, the newest last. With --site, only the link of that site or workspace. --limit counts requests here.") var publicLink = false
 
@@ -86,7 +86,7 @@ struct DumpsCommand: AsyncParsableCommand {
                     json: json,
                     readLatest: DumpsCommand.lastDumps(place:limit:through:),
                     readNew: DumpsCommand.newDumps(place:after:),
-                    readRequest: DumpsCommand.queries(of:after:),
+                    readRequest: DumpsCommand.taggedEntries(of:after:),
                     write: write
                 )
                 try await loop.run(feed.updates)
@@ -104,8 +104,8 @@ struct DumpsCommand: AsyncParsableCommand {
             printer.say(DumpText.notes(of: state, place: place))
 
             let latest = try await DumpsCommand.lastDumps(place: place, limit: limit ?? DumpsCommand.defaultLimit, through: nil)
-            var queries = KnownQueries()
-            let tags = await queries.tags(for: latest, readRequest: DumpsCommand.queries(of:after:))
+            var known = KnownEntries()
+            let tags = await known.tags(for: latest, readRequest: DumpsCommand.taggedEntries(of:after:))
 
             if !printer.show(latest: latest, now: .now, tags: tags) {
                 printer.say([DumpText.noRequests(of: target?.host)])
@@ -132,16 +132,17 @@ struct DumpsCommand: AsyncParsableCommand {
 
         @Option(name: .customLong("catch-dumps"), help: "on or off. With on, Nexus collects each dump() and dd() of your PHP sites. With off, PHP prints each dump as without Nexus.") var catchDumps: OnOff?
         @Option(name: .customLong("catch-queries"), help: "on or off. With on, Nexus collects the database queries of your Laravel and WordPress sites, each with its time and the line of your code that ran it. The default is off.") var catchQueries: OnOff?
+        @Option(name: .customLong("catch-http"), help: "on or off. With on, Nexus collects the calls that your sites make to other servers, each with its headers, its data and its answer. It catches the Http client of Laravel and the WordPress functions such as wp_remote_get(). A package with its own client does not show. The default is off.") var catchHTTP: OnOff?
         @Option(name: .customLong("catch-logs"), help: "on or off. With on, Nexus collects the log lines of Laravel and the PHP errors, warnings and notices of your PHP sites. The log files stay as they are.") var catchLogs: OnOff?
         @Option(name: .customLong("catch-jobs"), help: "on or off. With on, Nexus collects the queue jobs of Laravel, the WP-Cron events and the actions of Action Scheduler. Each job of a queue worker shows as its own request. The default is off.") var catchJobs: OnOff?
         @Option(help: "automatic, always or never: if the web page still shows a dump(). Without Nexus, PHP prints each dump in the page. automatic (Normal pages only in the app) shows it in a page of the browser, but an API answer or an update of Livewire, Inertia, htmx or Turbo stays clean. always shows it in each answer, also JSON. never keeps the page clean. dd() always shows, because it stops the request.") var page: DumpPageMode?
-        @Option(help: "on or off. With on, Nexus also catches the dumps, queries, log lines and jobs of php artisan, queue workers and other PHP commands. The terminal still shows each dump.") var commands: OnOff?
+        @Option(help: "on or off. With on, Nexus also catches the dumps, queries, HTTP calls, log lines and jobs of php artisan, queue workers and other PHP commands. The terminal still shows each dump.") var commands: OnOff?
 
         func run() async throws {
             // DumpPlace() is the place of the requests without a site. So nexusd reads no .env and
             // no .user.ini of a site for this state.
             var settings = try await DumpsCommand.state(place: DumpPlace()).settings
-            let switches = [catchDumps, catchQueries, catchLogs, catchJobs, commands]
+            let switches = [catchDumps, catchQueries, catchHTTP, catchLogs, catchJobs, commands]
 
             guard page != nil || switches.contains(where: { choice in choice != nil }) else {
                 DumpsCommand.write(DumpText.lines(of: settings))
@@ -150,6 +151,7 @@ struct DumpsCommand: AsyncParsableCommand {
 
             settings.catchDumps = catchDumps.map { choice in choice == .on } ?? settings.catchDumps
             settings.catchQueries = catchQueries.map { choice in choice == .on } ?? settings.catchQueries
+            settings.catchHTTP = catchHTTP.map { choice in choice == .on } ?? settings.catchHTTP
             settings.catchLogs = catchLogs.map { choice in choice == .on } ?? settings.catchLogs
             settings.catchJobs = catchJobs.map { choice in choice == .on } ?? settings.catchJobs
             settings.pageMode = page ?? settings.pageMode
@@ -273,9 +275,9 @@ struct DumpsCommand: AsyncParsableCommand {
         try batch(in: try await send(.newDumps(place: place, after: cursor)))
     }
 
-    // Only the queries. The tags need nothing else.
-    static func queries(of request: String, after number: Int) async throws -> [CaughtDump] {
-        let response = try await send(.requestEntries(request: request, afterNumber: number, kinds: [.query]))
+    // Only the entries with tags: the queries and the HTTP calls. The tags need nothing else.
+    static func taggedEntries(of request: String, after number: Int) async throws -> [CaughtDump] {
+        let response = try await send(.requestEntries(request: request, afterNumber: number, kinds: EntryTags.kinds))
 
         guard case .caughtDumps(let entries) = response else {
             try finish(response)
@@ -308,49 +310,51 @@ struct DumpsCommand: AsyncParsableCommand {
 
 extension DumpPageMode: ExpressibleByArgument {}
 
-// The queries of each request that nexus dumps showed. The tags of a query need all queries of its
-// request, and a batch can hold only some of them. So a request gets all its queries from nexusd
-// the first time. After that --follow keeps them and asks only after the highest number that it
-// knows. A query below the firstNumber of the header is gone from the store. So it goes here too.
-struct KnownQueries {
-    private var queries: [String: [CaughtDump]] = [:]
+// The queries and the HTTP calls of each request that nexus dumps showed. The tags of an entry need
+// all entries of its kind in the request, and a batch can hold only some of them. So a request gets
+// all its queries and calls from nexusd the first time. After that --follow keeps them and asks only
+// after the highest number that it knows. An entry below the firstNumber of the header is gone from
+// the store. So it goes here too.
+struct KnownEntries {
+    private var entries: [String: [CaughtDump]] = [:]
 
-    // Each request of the batch gets its tags. A read that fails leaves the queries that it knows.
-    mutating func tags(for batch: DumpBatch, readRequest: (String, Int) async throws -> [CaughtDump]) async -> [String: QueryTags] {
-        let shown = Dictionary(grouping: batch.dumps.filter { entry in entry.kind == .query }, by: \.requestID)
-        var tags: [String: QueryTags] = [:]
+    // Each request of the batch gets its tags. A read that fails leaves the entries that it knows.
+    mutating func tags(for batch: DumpBatch, readRequest: (String, Int) async throws -> [CaughtDump]) async -> [String: EntryTags] {
+        let shown = Dictionary(grouping: batch.dumps, by: \.requestID)
+        var tags: [String: EntryTags] = [:]
 
         for request in batch.requests {
-            let isKnown = queries[request.id] != nil
-            var known = merged(queries[request.id] ?? [], shown[request.id] ?? [], from: request.firstNumber)
+            let count = request.entryCount(of: EntryTags.kinds)
+            let isKnown = entries[request.id] != nil
+            var known = merged(entries[request.id] ?? [], shown[request.id] ?? [], from: request.firstNumber)
 
-            if known.count < request.queryCount {
+            if known.count < count {
                 let after = isKnown ? known.last?.number ?? 0 : 0
 
                 if let read = try? await readRequest(request.id, after) {
-                    known = merged(known, read.filter { entry in entry.kind == .query }, from: request.firstNumber)
+                    known = merged(known, read, from: request.firstNumber)
                 }
             }
 
-            if request.queryCount > 0 {
-                queries[request.id] = known
+            if count > 0 {
+                entries[request.id] = known
             }
 
-            tags[request.id] = QueryTags(known)
+            tags[request.id] = EntryTags(known)
         }
 
         return tags
     }
 
-    // A removed request and a clear free their queries. A query that the user removed no longer
+    // A removed request and a clear free their entries. An entry that the user removed no longer
     // counts in the tags of its request.
     mutating func forget(_ change: DumpChange) {
         if change.cleared {
-            queries.removeAll()
+            entries.removeAll()
         }
 
         for id in change.removed {
-            queries[id] = nil
+            entries[id] = nil
         }
 
         guard !change.removedDumps.isEmpty else {
@@ -358,18 +362,26 @@ struct KnownQueries {
         }
 
         let removed = Set(change.removedDumps)
-        queries = queries.mapValues { known in known.filter { query in !removed.contains(query.number) } }
+        entries = entries.mapValues { known in known.filter { entry in !removed.contains(entry.number) } }
     }
 
     mutating func forgetAll() {
-        queries.removeAll()
+        entries.removeAll()
     }
 
-    // In the order of their numbers, each number once.
+    // The entries with tags in the order of their numbers, each number once. The tags do not need the
+    // bodies of a call. So a long --follow does not keep them in memory.
     private func merged(_ known: [CaughtDump], _ new: [CaughtDump], from firstNumber: Int) -> [CaughtDump] {
         var numbers = Set(known.map(\.number))
-        let added = new.filter { query in numbers.insert(query.number).inserted }
-        return (known + added).filter { query in query.number >= firstNumber }.sorted { $0.number < $1.number }
+        let added = new
+            .filter { entry in EntryTags.kinds.contains(entry.kind) && numbers.insert(entry.number).inserted }
+            .map { entry in
+                var plain = entry
+                plain.treeJSON = nil
+                return plain
+            }
+
+        return (known + added).filter { entry in entry.number >= firstNumber }.sorted { $0.number < $1.number }
     }
 }
 
@@ -393,10 +405,10 @@ struct DumpPrinter {
 
     // The newest entries of lastDumps. The list mode and the first list of --follow show them. Each
     // request shows its line once, with all its shown entries under it. The request of the oldest
-    // shown entry comes first. tags holds the tags of the queries of each request of the batch, as
-    // KnownQueries gives them. Returns true when it showed an entry.
+    // shown entry comes first. tags holds the tags of the entries of each request of the batch, as
+    // KnownEntries gives them. Returns true when it showed an entry.
     @discardableResult
-    mutating func show(latest batch: DumpBatch, now: Date, tags: [String: QueryTags]) -> Bool {
+    mutating func show(latest batch: DumpBatch, now: Date, tags: [String: EntryTags]) -> Bool {
         let headers = Dictionary(batch.requests.map { ($0.id, $0) }) { first, _ in first }
         var order: [String] = []
         var grouped: [String: [CaughtDump]] = [:]
@@ -421,7 +433,7 @@ struct DumpPrinter {
     }
 
     // The entries in the order in which they arrived, each under the line of its request.
-    mutating func show(_ batch: DumpBatch, now: Date, tags: [String: QueryTags]) {
+    mutating func show(_ batch: DumpBatch, now: Date, tags: [String: EntryTags]) {
         let headers = Dictionary(batch.requests.map { ($0.id, $0) }) { first, _ in first }
 
         for entry in batch.dumps {
@@ -433,9 +445,9 @@ struct DumpPrinter {
 
     // older is the number of older entries of the request that the command does not show. An entry
     // that does not encode as JSON gets one line in the errors. The other entries follow. tags holds
-    // the tags of all queries of the request.
+    // the tags of all queries and all HTTP calls of the request.
     @discardableResult
-    mutating func show(_ entries: [CaughtDump], of request: DumpedRequest, older: Int = 0, now: Date, tags: QueryTags) -> Bool {
+    mutating func show(_ entries: [CaughtDump], of request: DumpedRequest, older: Int = 0, now: Date, tags: EntryTags) -> Bool {
         guard !entries.isEmpty else {
             return false
         }
@@ -448,7 +460,7 @@ struct DumpPrinter {
 
             for entry in entries {
                 do {
-                    lines.append(try DumpText.json(request: request, dump: entry, marks: tags.marks.marks(of: entry)))
+                    lines.append(try DumpText.json(request: request, dump: entry, marks: tags.markNames(of: entry)))
                 } catch {
                     errors.append("Nexus cannot write the entry \(entry.id) as JSON.")
                 }
@@ -510,12 +522,12 @@ struct DumpFollowLoop {
     private let now: () -> Date
     private var follower: DumpFollower
     private var printer: DumpPrinter
-    private var queries = KnownQueries()
+    private var known = KnownEntries()
     private var notes: [String] = []
     private var waiting = false
     private var unreadable = false
 
-    // readRequest gives the queries of a request after a number, for their tags.
+    // readRequest gives the queries and the HTTP calls of a request after a number, for their tags.
     init(
         place: DumpPlace?,
         limit: Int,
@@ -558,7 +570,7 @@ struct DumpFollowLoop {
                 await begin(at: listCursor)
             case .event(.dumpChanges(let change)):
                 unreadable = false
-                queries.forget(change)
+                known.forget(change)
 
                 if follower.reads(after: change) {
                     await showNewDumps()
@@ -600,14 +612,14 @@ struct DumpFollowLoop {
     private mutating func begin(at listCursor: DumpCursor) async {
         let first = follower.cursor == nil
         follower.begin(at: listCursor)
-        queries.forgetAll()
+        known.forgetAll()
 
         if !first {
             printer.say([Self.againText])
         }
 
         if limit > 0, let latest = try? await readLatest(follower.place, limit, listCursor) {
-            let tags = await queries.tags(for: latest, readRequest: readRequest)
+            let tags = await known.tags(for: latest, readRequest: readRequest)
             printer.show(latest: latest, now: now(), tags: tags)
         }
 
@@ -629,7 +641,7 @@ struct DumpFollowLoop {
             return
         }
 
-        let tags = await queries.tags(for: batch, readRequest: readRequest)
+        let tags = await known.tags(for: batch, readRequest: readRequest)
         printer.show(batch, now: now(), tags: tags)
         follower.move(to: batch)
     }

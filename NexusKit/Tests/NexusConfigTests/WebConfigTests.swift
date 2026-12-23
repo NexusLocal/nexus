@@ -697,6 +697,7 @@ struct WebConfigTests {
                 'queries' => false,
                 'logs' => true,
                 'jobs' => false,
+                'http' => false,
                 'userPrepend' => '/Users/tim/Sites/blog/wordfence-waf.php',
             ];
 
@@ -710,13 +711,13 @@ struct WebConfigTests {
         let folder = URL(filePath: "/Nexus/run/dumps", directoryHint: .isDirectory)
         let library = URL(filePath: "/Nexus/php/dumps/1", directoryHint: .isDirectory)
         let onlyQueries = DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: false, pageMode: .automatic, commands: true)
-        let allButDumps = DumpSettings(catchDumps: false, catchQueries: true, catchLogs: true, catchJobs: true, pageMode: .automatic, commands: true)
+        let allButDumps = DumpSettings(catchDumps: false, catchQueries: true, catchLogs: true, catchJobs: true, catchHTTP: true, pageMode: .automatic, commands: true)
 
         let queriesStub = try PHPConfig.dumpStub(settings: onlyQueries, socket: socket, folder: folder, library: library, userPrepend: nil)
         let othersStub = try PHPConfig.dumpStub(settings: allButDumps, socket: socket, folder: folder, library: library, userPrepend: nil)
 
-        #expect(queriesStub.contains("    'dumps' => false,\n    'queries' => true,\n    'logs' => false,\n    'jobs' => false,\n"))
-        #expect(othersStub.contains("    'dumps' => false,\n    'queries' => true,\n    'logs' => true,\n    'jobs' => true,\n"))
+        #expect(queriesStub.contains("    'dumps' => false,\n    'queries' => true,\n    'logs' => false,\n    'jobs' => false,\n    'http' => false,\n"))
+        #expect(othersStub.contains("    'dumps' => false,\n    'queries' => true,\n    'logs' => true,\n    'jobs' => true,\n    'http' => true,\n"))
     }
 
     @Test func theStubEscapesABackslashAndAQuoteAndRefusesALineBreak() throws {

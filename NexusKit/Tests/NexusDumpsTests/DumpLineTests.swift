@@ -232,6 +232,40 @@ struct DumpLineTests {
         #expect(event == .end(request: event.request, status: nil, exitCode: nil, duration: 0.42, outcome: .failed, droppedQueries: 704))
     }
 
+    private static let callLine = #"""
+    {"v":1,"type":"entries","request":{"id":"a1b2c3d4e5f6","kind":"http","method":"GET","url":"https://shop.test/checkout","host":"shop.test","root":"/Users/tim/Sites/shop/public","started":1798017276.0,"pid":4242},"entries":[
+    {"seq":7,"time":1798017276.1,"kind":"http","file":"/Users/tim/Sites/shop/app/Services/PaymentService.php","line":57,"label":"POST","text":"https://payments.example/v2/payments","ms":312.4,"detail":"422","tree":"{\"requestHeaders\":[[\"Accept\",\"application/json\"],[\"Authorization\",null]],\"reason\":\"Unprocessable Content\",\"bytes\":71}","truncated":false},
+    {"seq":8,"time":1798017276.6,"kind":"http","label":"GET","text":"https://api.example/","detail":"no answer","tree":"{\"error\":","truncated":false}]}
+    """#.replacingOccurrences(of: "\n", with: "")
+
+    @Test func anHTTPCallKeepsItsTreeAsTheTextOfPHP() throws {
+        guard case .entries(_, let entries) = try decode(Self.callLine) else {
+            Issue.record("not an entries event")
+            return
+        }
+
+        let call = try #require(entries.first)
+        #expect(entries.map(\.kind) == [.http, .http])
+        #expect(call.label == "POST")
+        #expect(call.text == "https://payments.example/v2/payments")
+        #expect(call.milliseconds == 312.4)
+        #expect(call.detail == "422")
+        #expect(call.line == 57)
+        #expect(call.treeJSON?.hasPrefix(#"{"requestHeaders":[["Accept","#) == true)
+        #expect(call.decodedCall()?.requestHeaders.last?.isHidden == true)
+        #expect(entries[1].treeJSON == #"{"error":"#)
+        #expect(entries[1].decodedCall() == nil)
+        #expect(entries[1].milliseconds == nil)
+    }
+
+    @Test func theEndOfARequestGivesTheDroppedCalls() throws {
+        let line = #"{"v":1,"type":"end","# + Self.workerRequest + #","status":null,"exit":null,"duration":0.42,"droppedCalls":12}"#
+
+        let event = try decode(line)
+
+        #expect(event == .end(request: event.request, status: nil, exitCode: nil, duration: 0.42, droppedCalls: 12))
+    }
+
     @Test func anEndWithAnUnknownOutcomeStillEndsTheRequest() throws {
         let line = #"{"v":1,"type":"end","# + Self.workerRequest + #","status":null,"exit":null,"duration":0.42,"outcome":"exploded"}"#
 

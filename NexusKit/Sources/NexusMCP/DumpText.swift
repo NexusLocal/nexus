@@ -5,15 +5,16 @@ import NexusIPC
 // The text of the caught entries for nexus dumps and the MCP tool read_dumps.
 
 // One entry of any kind with its request, as one JSON line. The key stays dump, as in the first
-// version. Dates are ISO 8601. tree is the JSON of the tree as one string, as PHP sent it. The
-// numbers of the store are values for the app. So the line leaves them out: a number of 0 has no
-// key. marks holds the tags of a query and has no key for the other entries.
+// version. Dates are ISO 8601. tree is the JSON of the tree as one string, as PHP sent it. For an
+// HTTP call it is the JSON of its headers and bodies (HTTPCallData). The numbers of the store are
+// values for the app. So the line leaves them out: a number of 0 has no key. marks holds the marks
+// of a query or an HTTP call and has no key for the other entries.
 public struct CaughtDumpLine: Encodable, Sendable {
     public let request: DumpedRequest
     public let dump: CaughtDump
-    public let marks: [QueryMark]?
+    public let marks: [String]?
 
-    public init(request: DumpedRequest, dump: CaughtDump, marks: Set<QueryMark> = []) {
+    public init(request: DumpedRequest, dump: CaughtDump, marks: [String] = []) {
         var plainRequest = request
         plainRequest.lastNumber = 0
         plainRequest.firstNumber = 0
@@ -22,42 +23,72 @@ public struct CaughtDumpLine: Encodable, Sendable {
 
         self.request = plainRequest
         self.dump = plainDump
-        self.marks = marks.isEmpty ? nil : marks.sorted()
+        self.marks = marks.isEmpty ? nil : marks
     }
 }
 
-// The tags of each query for nexus dumps and read_dumps. The text shows each query on its own line.
-// So each query gets the tag of its group as the app shows it: "N+1 · 12×" or "duplicate · 2×". The
-// groups come from QueryRow.rows. So a query that is N+1 and duplicate is only in its N+1 group. A
-// single query with a copy in an N+1 group gets "duplicate", and a slow query gets "slow", as in the
-// app. The groups need all queries of the request.
-public struct QueryTags: Sendable {
+// The tags of each query and each HTTP call for nexus dumps and read_dumps. The text shows each
+// query on its own line. So each query gets the tag of its group as the app shows it: "N+1 · 12×" or
+// "duplicate · 2×". The groups come from QueryRow.rows. So a query that is N+1 and duplicate is only
+// in its N+1 group. A single query with a copy in an N+1 group gets "duplicate", and a slow query
+// gets "slow", as in the app. A call gets the tags of HTTPCallTag in the same way. The groups need
+// all queries and all calls of the request.
+public struct EntryTags: Sendable {
     private struct Group: Sendable {
         let kind: QueryRowKind
         let count: Int
         let isFirst: Bool
     }
 
-    public let marks: QueryMarks
+    // The kinds of entries that have tags.
+    public static let kinds: Set<CaughtDump.Kind> = [.query, .http]
+
+    private let queryMarks: QueryMarks
+    private let callMarks: HTTPCallMarks
     private let groups: [String: Group]
+    private let callCounts: [String: Int]
 
     public init(_ entries: some Sequence<CaughtDump>) {
         let queries = entries.filter { entry in entry.kind == .query }
-        let marks = QueryMarks(queries)
+        let calls = entries.filter { entry in entry.kind == .http }
+        let queryMarks = QueryMarks(queries)
+        let callMarks = HTTPCallMarks(calls)
         var groups: [String: Group] = [:]
+        var callCounts: [String: Int] = [:]
 
-        for row in QueryRow.rows(of: queries, marks: marks, query: { query in query }) {
+        for row in QueryRow.rows(of: queries, marks: queryMarks, query: { query in query }) {
             for (index, query) in row.entries.enumerated() {
                 groups[query.id] = Group(kind: row.kind, count: row.entries.count, isFirst: index == 0)
             }
         }
 
-        self.marks = marks
+        for row in HTTPCallRow.rows(of: calls, marks: callMarks, call: { call in call }) {
+            for call in row.entries {
+                callCounts[call.id] = row.entries.count
+            }
+        }
+
+        self.queryMarks = queryMarks
+        self.callMarks = callMarks
         self.groups = groups
+        self.callCounts = callCounts
     }
 
-    public func texts(of query: CaughtDump) -> [String] {
-        let marks = marks.marks(of: query)
+    // The marks for the JSON line, for example "n_plus_one" or "failed".
+    public func markNames(of entry: CaughtDump) -> [String] {
+        queryMarks.marks(of: entry).sorted().map(\.rawValue) + callMarks.marks(of: entry).sorted().map(\.rawValue)
+    }
+
+    public func texts(of entry: CaughtDump) -> [String] {
+        guard entry.kind == .http else {
+            return queryTexts(of: entry)
+        }
+
+        return HTTPCallTag.tags(of: callMarks.marks(of: entry), count: callCounts[entry.id] ?? 1).map(\.text)
+    }
+
+    private func queryTexts(of query: CaughtDump) -> [String] {
+        let marks = queryMarks.marks(of: query)
         let group = groups[query.id]
         var texts: [String] = []
 
@@ -122,15 +153,29 @@ public enum DumpText {
         return parts.joined(separator: "  ")
     }
 
-    // The lines under the line of a request: the job of a worker, the counts and the queries that
-    // PHP did not keep. A request with only dumps gets no counts. So its text stays as before. id
-    // starts the counts with the id of the request, for read_dumps.
+    // How much of an HTTP call shows under its line. failure shows the start of the answer of a failed
+    // call, or its error. full shows the headers and the bodies of each call.
+    public enum CallDetail: Sendable {
+        case failure
+        case full
+    }
+
+    // The number of characters of a failed answer that show without its request.
+    static let failedAnswerLimit = 2000
+
+    // The lines under the line of a request: the job of a worker, the counts, and the queries and the
+    // HTTP calls that PHP did not keep. A request with only dumps gets no counts. So its text stays as
+    // before. id starts the counts with the id of the request, for read_dumps.
     public static func details(of request: DumpedRequest, id: Bool = false, locale: Locale = .current) -> [String] {
         var lines = request.job.map(jobLines(of:)) ?? []
         var counts = [Count.text(request.dumpCount, "dump")]
 
         if request.queryCount > 0 {
             counts.append("\(Count.text(request.queryCount, "query", plural: "queries")) in \(DumpEntryText.milliseconds(request.queryMilliseconds, locale: locale))")
+        }
+
+        if request.httpCount > 0 {
+            counts.append("\(Count.text(request.httpCount, "HTTP call")) in \(DumpEntryText.milliseconds(request.httpMilliseconds, locale: locale))")
         }
 
         if request.logCount > 0 {
@@ -153,12 +198,16 @@ public enum DumpText {
             counts.insert("request \(request.id)", at: 0)
         }
 
-        if id || request.queryCount + request.logCount + request.jobCount > 0 {
+        if id || request.entryCount > request.dumpCount {
             lines.append("  \(counts.joined(separator: " · "))")
         }
 
         if request.droppedQueries > 0 {
             lines.append("  \(DumpEntryText.droppedQueries(request.droppedQueries))")
+        }
+
+        if request.droppedCalls > 0 {
+            lines.append("  \(DumpEntryText.droppedCalls(request.droppedCalls))")
         }
 
         return lines
@@ -183,13 +232,15 @@ public enum DumpText {
         return lines
     }
 
-    // tags holds the tags of all queries of the request. Each entry starts with its kind.
-    public static func lines(of entry: CaughtDump, tags: QueryTags, locale: Locale = .current) -> [String] {
+    // tags holds the tags of all queries and all HTTP calls of the request. Each entry starts with
+    // its kind.
+    public static func lines(of entry: CaughtDump, tags: EntryTags, callDetail: CallDetail = .failure, locale: Locale = .current) -> [String] {
         switch entry.kind {
         case .dump, .dd: dumpLines(of: entry)
         case .query: queryLines(of: entry, tags: tags, locale: locale)
         case .log: logLines(of: entry)
         case .job: jobLines(of: entry, locale: locale)
+        case .http: callLines(of: entry, tags: tags, detail: callDetail, locale: locale)
         }
     }
 
@@ -206,7 +257,7 @@ public enum DumpText {
     }
 
     // The line joins the lines of the SQL. The JSON keeps the exact text.
-    private static func queryLines(of query: CaughtDump, tags: QueryTags, locale: Locale) -> [String] {
+    private static func queryLines(of query: CaughtDump, tags: EntryTags, locale: Locale) -> [String] {
         let sql = query.text.replacing(/\s*\n\s*/, with: " ").trimmingCharacters(in: .whitespaces)
         var parts = ["query"]
         parts += [query.milliseconds.map { milliseconds in DumpEntryText.milliseconds(milliseconds, locale: locale) }].compactMap { $0 }
@@ -256,6 +307,87 @@ public enum DumpText {
         return ["  \(parts.joined(separator: "  "))"]
     }
 
+    // One line for the call, then its detail. In the short form only a failed call has a detail. So
+    // the bodies of the other calls do not decode.
+    private static func callLines(of call: CaughtDump, tags: EntryTags, detail: CallDetail, locale: Locale) -> [String] {
+        let time = call.milliseconds.map { milliseconds in DumpEntryText.milliseconds(milliseconds, locale: locale) }
+        let address = [call.label, call.text].compactMap { $0 }.joined(separator: " ")
+        var parts = ["http"]
+        parts += [time].compactMap { $0 }
+        parts += tags.texts(of: call)
+        parts.append(address)
+        parts += [call.detail, source(of: call)].compactMap { $0 }
+
+        var lines = ["  \(parts.joined(separator: "  "))"]
+
+        if call.truncated {
+            lines.append("    [\(HTTPCallText.shortenedAddress)]")
+        }
+
+        switch detail {
+        case .failure: return lines + failureLines(of: call, locale: locale)
+        case .full: return lines + fullCallLines(of: call, locale: locale)
+        }
+    }
+
+    // The start of the answer of a failed call. Without a body the error or the note shows, so the
+    // reader knows why there is no text.
+    private static func failureLines(of call: CaughtDump, locale: Locale) -> [String] {
+        let status = HTTPCallStatus(call.detail)
+
+        guard status.isFailed, let data = call.decodedCall() else {
+            return []
+        }
+
+        let texts = [data.body, data.error].compactMap { $0 }
+
+        guard let text = texts.first(where: { text in !text.isEmpty }) else {
+            let note = HTTPCallText.showsAnswerData(status: status) ? HTTPCallText.answerNote(data, locale: locale) : nil
+            return note.map { note in ["    [\(note)]"] } ?? []
+        }
+
+        let start = text.prefix(failedAnswerLimit)
+        let lines = indented(withoutLastLineBreaks(String(start)))
+        return start.endIndex == text.endIndex ? lines : lines + ["    [The text stops here after 2,000 characters.]"]
+    }
+
+    private static func fullCallLines(of call: CaughtDump, locale: Locale) -> [String] {
+        let status = HTTPCallStatus(call.detail)
+
+        guard let data = call.decodedCall() else {
+            return ["    [\(HTTPCallText.noDetail)]"]
+        }
+
+        var lines: [String] = []
+
+        if !data.requestHeaders.isEmpty {
+            lines.append("    \(HTTPCallText.requestHeadersTitle)")
+            lines += data.requestHeaders.map { header in "      \(header.name): \(header.shownValue)" }
+        }
+
+        lines += bodyLines(title: HTTPCallText.dataTitle, body: data.requestBody, note: HTTPCallText.dataNote(data, locale: locale))
+
+        let answer = HTTPCallText.answerLines(status: status, data: data, locale: locale).map(\.value)
+        lines.append(answer.isEmpty ? "    \(HTTPCallText.answerTitle)" : "    \(HTTPCallText.answerTitle)  \(answer.joined(separator: " · "))")
+
+        if status == .notAwaited {
+            lines.append("      [\(HTTPCallText.notAwaited)]")
+        }
+
+        if HTTPCallText.showsAnswerData(status: status) {
+            lines += bodyLines(title: HTTPCallText.answerDataTitle, body: data.body, note: HTTPCallText.answerNote(data, locale: locale))
+        }
+
+        return lines
+    }
+
+    private static func bodyLines(title: String, body: String?, note: String?) -> [String] {
+        var lines = ["    \(title)"]
+        lines += indented(LinkRequestText.shownBody(body ?? ""), by: 6)
+        lines += [note].compactMap { $0 }.map { note in "      [\(note)]" }
+        return lines
+    }
+
     private static func source(of entry: CaughtDump) -> String? {
         entry.file.map { file in "at \(file)\(entry.line.map { ":\($0)" } ?? "")" }
     }
@@ -270,15 +402,16 @@ public enum DumpText {
         return text
     }
 
-    private static func indented(_ text: some StringProtocol) -> [String] {
+    private static func indented(_ text: some StringProtocol, by spaces: Int = 4) -> [String] {
         guard !text.isEmpty else {
             return []
         }
 
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.isEmpty ? "" : "    \($0)" }
+        let indent = String(repeating: " ", count: spaces)
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.isEmpty ? "" : "\(indent)\($0)" }
     }
 
-    public static func json(request: DumpedRequest, dump: CaughtDump, marks: Set<QueryMark> = []) throws -> String {
+    public static func json(request: DumpedRequest, dump: CaughtDump, marks: [String] = []) throws -> String {
         String(decoding: try JSONEncoder.mcp.encode(CaughtDumpLine(request: request, dump: dump, marks: marks)), as: UTF8.self)
     }
 
@@ -306,6 +439,7 @@ public enum DumpText {
         [
             "Catch dumps       \(onOff(settings.catchDumps))",
             "Catch queries     \(onOff(settings.catchQueries))",
+            "Catch HTTP calls  \(onOff(settings.catchHTTP))",
             "Catch log lines   \(onOff(settings.catchLogs))",
             "Catch queue jobs  \(onOff(settings.catchJobs))",
             "Page              \(settings.pageMode.rawValue) (\(settings.pageMode.title))",

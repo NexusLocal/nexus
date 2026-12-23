@@ -7,8 +7,8 @@ struct DumpEntryTextTests {
     private static let english = Locale(identifier: "en_US_POSIX")
     private static let controller = "/Users/tim/Sites/shop/app/Http/Controllers/CheckoutController.php"
 
-    private func request(kind: DumpedRequest.Kind = .http, status: Int? = 200, exitCode: Int? = nil, duration: TimeInterval? = 0.184, dumps: Int = 0, queries: Int = 0, logs: Int = 0, jobs: Int = 0, job: JobRun? = nil) -> DumpedRequest {
-        DumpedRequest(id: "a1", kind: kind, method: kind == .http ? "GET" : nil, target: job?.name ?? "/checkout", started: Self.started, status: status, exitCode: exitCode, duration: duration, dumpCount: dumps, queryCount: queries, logCount: logs, jobCount: jobs, job: job)
+    private func request(kind: DumpedRequest.Kind = .http, status: Int? = 200, exitCode: Int? = nil, duration: TimeInterval? = 0.184, dumps: Int = 0, queries: Int = 0, calls: Int = 0, logs: Int = 0, jobs: Int = 0, job: JobRun? = nil) -> DumpedRequest {
+        DumpedRequest(id: "a1", kind: kind, method: kind == .http ? "GET" : nil, target: job?.name ?? "/checkout", started: Self.started, status: status, exitCode: exitCode, duration: duration, dumpCount: dumps, queryCount: queries, logCount: logs, jobCount: jobs, httpCount: calls, job: job)
     }
 
     private func job(_ system: JobRun.System = .laravel, outcome: JobRun.Outcome? = .done, attempt: Int? = 1, maxTries: Int? = 3) -> JobRun {
@@ -26,6 +26,13 @@ struct DumpEntryTextTests {
         #expect(DumpEntryText.summary(of: request(queries: 12, jobs: 2), locale: Self.english) == "12 queries · 200 · 184 ms")
         #expect(DumpEntryText.summary(of: request(kind: .command, status: nil, exitCode: 0, duration: 3.2, dumps: 4), locale: Self.english) == "4 dumps · exit 0 · 3.2 s")
         #expect(DumpEntryText.summary(of: request(status: nil, duration: nil, dumps: 2), locale: Self.english) == "2 dumps")
+    }
+
+    @Test func theSummaryCountsTheHTTPCallsAfterTheQueries() {
+        #expect(DumpEntryText.summary(of: request(calls: 1), locale: Self.english) == "1 HTTP call · 200 · 184 ms")
+        #expect(DumpEntryText.summary(of: request(queries: 3, calls: 5, logs: 2), locale: Self.english) == "3 queries · 5 HTTP calls · 200 · 184 ms")
+        #expect(DumpEntryText.summary(of: request(calls: 5, logs: 1), locale: Self.english) == "5 HTTP calls · 1 log line · 200 · 184 ms")
+        #expect(DumpEntryText.summary(of: request(dumps: 1, queries: 3, calls: 5), locale: Self.english) == "1 dump · 3 queries · 200 · 184 ms")
     }
 
     @Test func theSummaryOfAJobStartsWithItsOutcome() {
@@ -101,11 +108,22 @@ struct DumpEntryTextTests {
         #expect(DumpEntryText.droppedQueries(1) == "Nexus did not keep 1 more query.")
     }
 
-    @Test func theTabsAreTheKindsOfTheRequestAndNoneForOnlyDumps() {
-        let all = request(dumps: 3, queries: 24, logs: 1, jobs: 2)
+    @Test func theTextsOfTheHTTPCallsTab() {
+        var checkout = request(calls: 5)
+        checkout.httpMilliseconds = 1904.6
 
-        #expect(DumpEntryTab.tabs(of: all) == [.dumps, .queries, .logs, .jobs])
-        #expect(DumpEntryTab.tabs(of: all).map { tab in tab.title(in: all) } == ["Dumps (3)", "Queries (24)", "Log lines (1)", "Jobs (2)"])
+        #expect(DumpEntryText.callTotal(of: checkout, locale: Self.english) == "1.9 s in total")
+        #expect(DumpEntryText.droppedCalls(12) == "Nexus did not keep 12 more calls.")
+        #expect(DumpEntryText.droppedCalls(1) == "Nexus did not keep 1 more call.")
+    }
+
+    @Test func theTabsAreTheKindsOfTheRequestAndNoneForOnlyDumps() {
+        let all = request(dumps: 3, queries: 24, calls: 5, logs: 1, jobs: 2)
+
+        #expect(DumpEntryTab.tabs(of: all) == [.dumps, .queries, .httpCalls, .logs, .jobs])
+        #expect(DumpEntryTab.tabs(of: all).map { tab in tab.title(in: all) } == ["Dumps (3)", "Queries (24)", "HTTP calls (5)", "Log lines (1)", "Jobs (2)"])
+        #expect(DumpEntryTab.tabs(of: request(calls: 1)) == [.httpCalls])
+        #expect(DumpEntryTab(.http) == .httpCalls)
         #expect(DumpEntryTab.tabs(of: request(dumps: 3)).isEmpty)
         #expect(DumpEntryTab.tabs(of: request(queries: 5)) == [.queries])
         #expect(DumpEntryTab(.dd) == .dumps)

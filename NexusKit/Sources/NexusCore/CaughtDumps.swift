@@ -3,9 +3,10 @@ import Foundation
 // The dumps that nexusd catches from the prepend file of PHP. The name "dump" alone belongs to
 // the database dumps.
 
-// One entry of a request of any kind: a call of dump() or dd(), a query, a log line or a job row
-// (see "The data model" in docs/dump-viewer-part2.md). The name stays from the first version,
-// which caught only dumps. The store numbers and keeps each kind in the same way.
+// One entry of a request of any kind: a call of dump() or dd(), a query, a log line, a job row or an
+// HTTP call to another server (see "The data model" in docs/dump-viewer-part2.md and
+// docs/plan-http-calls.md). The name stays from the first version, which caught only dumps. The
+// store numbers and keeps each kind in the same way.
 //
 // The fields of each kind:
 // - dump and dd: text is the output of CliDumper without colors for the CLI, the MCP tool, the
@@ -17,8 +18,13 @@ import Foundation
 // - job: label is queued, sync or scheduled. text is the job class or the hook. detail is
 //   "connection · queue". ref is the uuid of the job or the id of the action. milliseconds is the
 //   time of a sync job.
-// nexusd keeps a tree as the text that PHP sent and never decodes it. Only the app decodes the tree
-// of the entry that it shows. The PHP side sends no tree when its JSON is larger than 512 KB.
+// - http: label is the method in upper case. text is the address with hidden secrets. detail is the
+//   status, "no answer" for a failed connection or "not awaited" for a call of WordPress that waits
+//   for no answer. milliseconds is the time until the answer. treeJSON holds the headers and the
+//   bodies (HTTPCallData).
+// nexusd keeps a tree as the text that PHP sent and never decodes it. The app, the web page, nexus
+// dumps and read_dumps decode the tree of an entry that they show. The PHP side sends no tree of a
+// value when its JSON is larger than 512 KB.
 public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
     public enum Kind: String, Codable, Sendable {
         case dump
@@ -26,6 +32,7 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         case query
         case log
         case job
+        case http
 
         // dumpCount of a request counts these two.
         public var isDump: Bool {
@@ -177,6 +184,16 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
 
         return try? JSONDecoder().decode(DumpNode.self, from: Data(treeJSON.utf8))
     }
+
+    // The headers and the bodies of an HTTP call. A text that does not decode gives nil. The method,
+    // the address, the status and the time of the call then still show.
+    public func decodedCall() -> HTTPCallData? {
+        guard kind == .http, let treeJSON else {
+            return nil
+        }
+
+        return try? JSONDecoder().decode(HTTPCallData.self, from: Data(treeJSON.utf8))
+    }
 }
 
 // A web request, a command or a job of a worker without the bodies of its entries. The app loads
@@ -233,23 +250,28 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
     public var lastNumber: Int
     public var firstNumber: Int
     // The store counts these from the entries that it keeps, as dumpCount. dumpCount counts only
-    // dump() and dd(). queryMilliseconds is the total time of the kept queries. marks are the
-    // marks that QueryMarks gives for the kept queries.
+    // dump() and dd(). queryMilliseconds is the total time of the kept queries. httpMilliseconds is
+    // the total time of the kept HTTP calls. marks are the marks that QueryMarks gives for the kept
+    // queries.
     public var queryCount: Int
     public var queryMilliseconds: Double
     public var logCount: Int
     public var jobCount: Int
+    public var httpCount: Int
+    public var httpMilliseconds: Double
     public var marks: Set<QueryMark>
     // The end of the request gives these. PHP keeps the first 500 queries of a request and counts
-    // the others in droppedQueries. job is only for a job of a worker.
+    // the others in droppedQueries. It keeps the first 200 HTTP calls and counts the others in
+    // droppedCalls. job is only for a job of a worker.
     public var droppedQueries: Int
+    public var droppedCalls: Int
     public var job: JobRun?
     // The request came through a public link (group 4, 4f). nexusd sets it from the request log of
     // the link. A request of a link has its own limit in the store and stays without entries. The end
     // of the link removes it again.
     public var publicLink: PublicLinkRequest?
 
-    public init(id: String, kind: Kind, method: String? = nil, target: String, url: String? = nil, host: String? = nil, root: String? = nil, scriptFolders: [String] = [], site: String? = nil, workspace: String? = nil, started: Date, status: Int? = nil, exitCode: Int? = nil, duration: TimeInterval? = nil, dumpCount: Int = 0, hasDD: Bool = false, lastSeq: Int = 0, firstSeq: Int = 0, placeHost: String? = nil, projectFolder: String? = nil, lastNumber: Int = 0, firstNumber: Int = 0, queryCount: Int = 0, queryMilliseconds: Double = 0, logCount: Int = 0, jobCount: Int = 0, marks: Set<QueryMark> = [], droppedQueries: Int = 0, job: JobRun? = nil, publicLink: PublicLinkRequest? = nil) {
+    public init(id: String, kind: Kind, method: String? = nil, target: String, url: String? = nil, host: String? = nil, root: String? = nil, scriptFolders: [String] = [], site: String? = nil, workspace: String? = nil, started: Date, status: Int? = nil, exitCode: Int? = nil, duration: TimeInterval? = nil, dumpCount: Int = 0, hasDD: Bool = false, lastSeq: Int = 0, firstSeq: Int = 0, placeHost: String? = nil, projectFolder: String? = nil, lastNumber: Int = 0, firstNumber: Int = 0, queryCount: Int = 0, queryMilliseconds: Double = 0, logCount: Int = 0, jobCount: Int = 0, httpCount: Int = 0, httpMilliseconds: Double = 0, marks: Set<QueryMark> = [], droppedQueries: Int = 0, droppedCalls: Int = 0, job: JobRun? = nil, publicLink: PublicLinkRequest? = nil) {
         self.id = id
         self.kind = kind
         self.method = method
@@ -276,8 +298,11 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
         self.queryMilliseconds = queryMilliseconds
         self.logCount = logCount
         self.jobCount = jobCount
+        self.httpCount = httpCount
+        self.httpMilliseconds = httpMilliseconds
         self.marks = marks
         self.droppedQueries = droppedQueries
+        self.droppedCalls = droppedCalls
         self.job = job
         self.publicLink = publicLink
     }
@@ -309,15 +334,18 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
         case queryMilliseconds
         case logCount
         case jobCount
+        case httpCount
+        case httpMilliseconds
         case marks
         case droppedQueries
+        case droppedCalls
         case job
         case publicLink
     }
 
     // A request of an older nexusd has no lastSeq, firstSeq, lastNumber, firstNumber, placeHost,
-    // projectFolder, the counts of the other kinds, marks, droppedQueries and job. A request of an
-    // older nexusd has no publicLink.
+    // projectFolder, the counts of the other kinds, marks, droppedQueries, droppedCalls and job. A
+    // request of an older nexusd has no publicLink.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
@@ -347,15 +375,18 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
         queryMilliseconds = try container.decodeIfPresent(Double.self, forKey: .queryMilliseconds) ?? 0
         logCount = try container.decodeIfPresent(Int.self, forKey: .logCount) ?? 0
         jobCount = try container.decodeIfPresent(Int.self, forKey: .jobCount) ?? 0
+        httpCount = try container.decodeIfPresent(Int.self, forKey: .httpCount) ?? 0
+        httpMilliseconds = try container.decodeIfPresent(Double.self, forKey: .httpMilliseconds) ?? 0
         marks = try container.decodeIfPresent(Set<QueryMark>.self, forKey: .marks) ?? []
         droppedQueries = try container.decodeIfPresent(Int.self, forKey: .droppedQueries) ?? 0
+        droppedCalls = try container.decodeIfPresent(Int.self, forKey: .droppedCalls) ?? 0
         job = try container.decodeIfPresent(JobRun.self, forKey: .job)
         publicLink = try container.decodeIfPresent(PublicLinkRequest.self, forKey: .publicLink)
     }
 
     // A number of 0 is no number. So a header without numbers has none in its JSON. The counts of
-    // the other kinds, the marks and droppedQueries have no key while they are 0 or empty. So the
-    // JSON of a request with only dumps stays as the first version wrote it.
+    // the other kinds, the marks, droppedQueries and droppedCalls have no key while they are 0 or
+    // empty. So the JSON of a request with only dumps stays as the first version wrote it.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
@@ -390,12 +421,12 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
             try container.encode(firstNumber, forKey: .firstNumber)
         }
 
-        for (count, key) in [(queryCount, CodingKeys.queryCount), (logCount, .logCount), (jobCount, .jobCount), (droppedQueries, .droppedQueries)] where count > 0 {
+        for (count, key) in [(queryCount, CodingKeys.queryCount), (logCount, .logCount), (jobCount, .jobCount), (httpCount, .httpCount), (droppedQueries, .droppedQueries), (droppedCalls, .droppedCalls)] where count > 0 {
             try container.encode(count, forKey: key)
         }
 
-        if queryMilliseconds > 0 {
-            try container.encode(queryMilliseconds, forKey: .queryMilliseconds)
+        for (milliseconds, key) in [(queryMilliseconds, CodingKeys.queryMilliseconds), (httpMilliseconds, .httpMilliseconds)] where milliseconds > 0 {
+            try container.encode(milliseconds, forKey: key)
         }
 
         // Sorted, so the same marks give the same JSON each time.
@@ -409,7 +440,7 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
 
     // The entries of all kinds.
     public var entryCount: Int {
-        dumpCount + queryCount + logCount + jobCount
+        dumpCount + queryCount + logCount + jobCount + httpCount
     }
 
     // The entries of these kinds. dump and dd share dumpCount.
@@ -432,12 +463,16 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
             total += jobCount
         }
 
+        if kinds.contains(.http) {
+            total += httpCount
+        }
+
         return total
     }
 
     // The one rule of the store for the list: a request stays while it has an entry. A job of a
-    // worker that ended stays also without entries. So a WP-Cron event or a Laravel job that ran no
-    // query, dump or log line still shows. The end of a job gives its outcome and its duration. A
+    // worker that ended stays also without entries. So a WP-Cron event or a Laravel job without a
+    // query, a dump, a log line or an HTTP call still shows. The end of a job gives its outcome and its duration. A
     // request of a public link stays also without entries (group 4, 4f).
     public var staysInList: Bool {
         if entryCount > 0 {
@@ -463,6 +498,7 @@ public struct DumpedRequest: Codable, Sendable, Equatable, Identifiable {
         case .query: queryCount += change
         case .log: logCount += change
         case .job: jobCount += change
+        case .http: httpCount += change
         }
     }
 
@@ -804,7 +840,7 @@ public struct DumpBlock: Codable, Sendable, Hashable {
             switch self {
             case .varDumperFormat: [.dump, .dd]
             case .savequeries: [.query]
-            case .userIni: [.dump, .dd, .query, .log, .job]
+            case .userIni: [.dump, .dd, .query, .log, .job, .http]
             }
         }
     }

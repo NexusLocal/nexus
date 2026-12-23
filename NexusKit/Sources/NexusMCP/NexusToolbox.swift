@@ -400,8 +400,9 @@ public struct NexusToolbox: MCPHandler {
     static let smallestBlock = 200
 
     // The text of nexus dumps for the newest requests of a place or for one request, with the id
-    // of each request. The text of each request is complete, so the tags of its queries count all
-    // its queries.
+    // of each request. The text of each request is complete, so the tags of its queries and its HTTP
+    // calls count all of them. The headers and the bodies of the calls show only for one request.
+    // For more requests they would leave no room within dumpTextLimit.
     private func readDumps(_ arguments: CallArguments, agent: String) async throws -> MCPToolResult {
         let limit = min(max(arguments.int("limit") ?? 20, 1), 50)
         let requestID = arguments.string("request")
@@ -434,9 +435,9 @@ public struct NexusToolbox: MCPHandler {
         let blocks = try await newestBlocks(requests) { group in
             try await caughtEntries(of: group, agent: agent)
         } text: { request, entries in
-            let tags = QueryTags(entries)
+            let tags = EntryTags(entries)
             let lines = [DumpText.header(of: request, now: now(), times: times)] + DumpText.details(of: request, id: true)
-            return (lines + entries.flatMap { entry in DumpText.lines(of: entry, tags: tags) }).joined(separator: "\n")
+            return (lines + entries.flatMap { entry in DumpText.lines(of: entry, tags: tags, callDetail: requestID == nil ? .failure : .full) }).joined(separator: "\n")
         }
 
         notes += Self.leftOutNote(requests.count - blocks.count)

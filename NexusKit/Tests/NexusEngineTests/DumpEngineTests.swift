@@ -208,12 +208,30 @@ extension NexusEngineTests {
         #expect(await engine.installedDumpLibrary != nil)
     }
 
+    @Test func withOnlyCatchHTTPCallsOnThePoolAndTheCommandsNameTheStub() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = EngineState()
+        state.dumpSettings = Self.catchingNothing
+        state.dumpSettings.catchHTTP = true
+        let engine = try makeDumpEngine(root: root, state: state)
+        let folder = await engine.paths.phpConfigFolder(line: "8.5")
+        let stubPath = folder.appending(path: PHPConfig.dumpStubName).path(percentEncoded: false)
+
+        _ = try await writeConfig(engine)
+        let stubText = try text(of: folder.appending(path: PHPConfig.dumpStubName))
+
+        #expect(try text(of: folder.appending(path: "php-fpm.conf")).contains("php_value[auto_prepend_file] = \"\(stubPath)\"\n"))
+        #expect(await engine.commandDumpsFolder(line: "8.5") != nil)
+        #expect(stubText.contains("    'jobs' => false,\n    'http' => true,\n"))
+    }
+
     @Test func eachSwitchReachesTheStubOfEachPHPVersion() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let engine = try makeDumpEngine(root: root, lines: ["8.4", "8.5"])
         let paths = await engine.paths
-        let settings = DumpSettings(catchDumps: true, catchQueries: true, catchLogs: false, catchJobs: true, pageMode: .automatic, commands: true)
+        let settings = DumpSettings(catchDumps: true, catchQueries: true, catchLogs: false, catchJobs: true, catchHTTP: true, pageMode: .automatic, commands: true)
 
         try await whileRunning(engine) {
             let message = try await engine.serialWeb { try await engine.setDumpSettings(settings) }
@@ -224,7 +242,7 @@ extension NexusEngineTests {
 
             for line in ["8.4", "8.5"] {
                 let stubText = try text(of: paths.phpConfigFolder(line: line).appending(path: PHPConfig.dumpStubName))
-                #expect(stubText.contains("    'dumps' => true,\n    'queries' => true,\n    'logs' => false,\n    'jobs' => true,\n"))
+                #expect(stubText.contains("    'dumps' => true,\n    'queries' => true,\n    'logs' => false,\n    'jobs' => true,\n    'http' => true,\n"))
             }
         }
     }

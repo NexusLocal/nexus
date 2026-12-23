@@ -28,21 +28,23 @@ public enum DumpPageMode: String, Codable, Sendable, CaseIterable {
 }
 
 // The settings of the dump viewer. The limits of the dump store have no setting. So the store keeps
-// them. All four kinds are off by default since 0.6.1 (owner, 2026-11-16). commands applies to all
-// four kinds.
+// them. All five kinds are off by default: the first four since 0.6.1 (owner, 2026-11-16) and the
+// HTTP calls from the start. commands applies to all five kinds.
 public struct DumpSettings: Codable, Sendable, Equatable {
     public var catchDumps = false
     public var catchQueries = false
     public var catchLogs = false
     public var catchJobs = false
+    public var catchHTTP = false
     public var pageMode = DumpPageMode.automatic
     public var commands = true
 
-    public init(catchDumps: Bool = false, catchQueries: Bool = false, catchLogs: Bool = false, catchJobs: Bool = false, pageMode: DumpPageMode = .automatic, commands: Bool = true) {
+    public init(catchDumps: Bool = false, catchQueries: Bool = false, catchLogs: Bool = false, catchJobs: Bool = false, catchHTTP: Bool = false, pageMode: DumpPageMode = .automatic, commands: Bool = true) {
         self.catchDumps = catchDumps
         self.catchQueries = catchQueries
         self.catchLogs = catchLogs
         self.catchJobs = catchJobs
+        self.catchHTTP = catchHTTP
         self.pageMode = pageMode
         self.commands = commands
     }
@@ -58,13 +60,14 @@ public struct DumpSettings: Codable, Sendable, Equatable {
         catchQueries = try container.decodeIfPresent(Bool.self, forKey: .catchQueries) ?? defaults.catchQueries
         catchLogs = try container.decodeIfPresent(Bool.self, forKey: .catchLogs) ?? catchDumps
         catchJobs = try container.decodeIfPresent(Bool.self, forKey: .catchJobs) ?? defaults.catchJobs
+        catchHTTP = try container.decodeIfPresent(Bool.self, forKey: .catchHTTP) ?? defaults.catchHTTP
         pageMode = (try? container.decodeIfPresent(DumpPageMode.self, forKey: .pageMode)) ?? defaults.pageMode
         commands = try container.decodeIfPresent(Bool.self, forKey: .commands) ?? defaults.commands
     }
 
-    // PHP needs the prepend file of Nexus while one of the four kinds is on.
+    // PHP needs the prepend file of Nexus while one of the five kinds is on.
     public var catchesAnything: Bool {
-        catchDumps || catchQueries || catchLogs || catchJobs
+        catchDumps || catchQueries || catchLogs || catchJobs || catchHTTP
     }
 
     // The switch of a kind of entry. dump() and dd() share Catch dumps.
@@ -74,6 +77,7 @@ public struct DumpSettings: Codable, Sendable, Equatable {
         case .query: catchQueries
         case .log: catchLogs
         case .job: catchJobs
+        case .http: catchHTTP
         }
     }
 }

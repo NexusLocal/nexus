@@ -207,18 +207,12 @@ public struct QueryTally: Sendable, Equatable {
         }
     }
 
-    // The longest time that counts for one query: one day. So the sum of many queries cannot go
-    // past the largest Int.
-    private static let longestMilliseconds = 86_400_000.0
-
     private var textCounts: [String: Int] = [:]
     private var sources: [QuerySource: SourceTally] = [:]
     private var duplicateTexts = 0
     private var nPlusOneSources = 0
     private var slowQueries = 0
-    // Whole nanoseconds. So the sum after a removal is the sum of the queries that stay, without a
-    // rounding error.
-    private var nanoseconds = 0
+    private var time = TimeTally()
 
     public init() {}
 
@@ -241,7 +235,7 @@ public struct QueryTally: Sendable, Equatable {
     }
 
     public var milliseconds: Double {
-        Double(nanoseconds) / 1_000_000
+        time.milliseconds
     }
 
     // pattern is QueryMarks.pattern(of: query). The caller makes it once for each query.
@@ -254,10 +248,9 @@ public struct QueryTally: Sendable, Equatable {
     }
 
     private mutating func change(_ query: CaughtDump, pattern: String, by change: Int) {
-        let milliseconds = min(max(query.milliseconds ?? 0, 0), Self.longestMilliseconds)
-        nanoseconds += change * Int((milliseconds * 1_000_000).rounded())
+        time.change(query.milliseconds, by: change)
 
-        if milliseconds >= QueryMarks.slowMilliseconds {
+        if query.milliseconds ?? 0 >= QueryMarks.slowMilliseconds {
             slowQueries += change
         }
 
@@ -284,6 +277,28 @@ public struct QueryTally: Sendable, Equatable {
 
     private static func flag(_ value: Bool) -> Int {
         value ? 1 : 0
+    }
+}
+
+// The total time of the queries or of the HTTP calls of one request. It counts whole nanoseconds. So
+// the sum after a removal is the sum of the entries that stay, without a rounding error.
+public struct TimeTally: Sendable, Equatable {
+    // The longest time that counts for one entry: one day. So the sum of many entries cannot go past
+    // the largest Int.
+    private static let longestMilliseconds = 86_400_000.0
+
+    private var nanoseconds = 0
+
+    public init() {}
+
+    public var milliseconds: Double {
+        Double(nanoseconds) / 1_000_000
+    }
+
+    // change is 1 when the entry comes and -1 when it goes. An entry without a time adds nothing.
+    public mutating func change(_ milliseconds: Double?, by change: Int) {
+        let counted = min(max(milliseconds ?? 0, 0), Self.longestMilliseconds)
+        nanoseconds += change * Int((counted * 1_000_000).rounded())
     }
 }
 

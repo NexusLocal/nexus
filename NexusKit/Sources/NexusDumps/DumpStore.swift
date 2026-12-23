@@ -2,11 +2,11 @@ import Foundation
 import NexusCore
 import Synchronization
 
-// The caught entries in memory and in logs/dumps.jsonl. An entry is a dump or a query, a log line
-// or a job row (CaughtDump). The store numbers and keeps each kind in the same way. The list holds
-// only the request headers. The entries of a request are flat records next to it. So a change of
-// the list never copies them. A request shows in the list from its first entry on and goes with
-// its last entry. A job of a worker also shows at its end without entries.
+// The caught entries in memory and in logs/dumps.jsonl. An entry is a dump or a query, a log line,
+// a job row or an HTTP call (CaughtDump). The store numbers and keeps each kind in the same way. The
+// list holds only the request headers. The entries of a request are flat records next to it. So a
+// change of the list never copies them. A request shows in the list from its first entry on and
+// goes with its last entry. A job of a worker also shows at its end without entries.
 //
 // The lock guards only the memory. DumpFile writes the file on its own queue. So list and dumps
 // never wait for the disk. Each change adds lines to the file. A start reads the lines again in
@@ -99,8 +99,8 @@ public final class DumpStore: Sendable {
             add([dump], of: request)
         case .entries(let request, let entries):
             add(entries, of: request)
-        case .end(let request, let status, let exitCode, let duration, let outcome, let droppedQueries):
-            let end = RequestEnd(status: status, exitCode: exitCode, duration: duration, outcome: outcome, droppedQueries: droppedQueries)
+        case .end(let request, let status, let exitCode, let duration, let outcome, let droppedQueries, let droppedCalls):
+            let end = RequestEnd(status: status, exitCode: exitCode, duration: duration, outcome: outcome, droppedQueries: droppedQueries, droppedCalls: droppedCalls)
 
             change(request) { state, newHeader in
                 state.end(request.id, end, newHeader: newHeader).map { line in [line] } ?? []
@@ -617,11 +617,12 @@ struct RequestEnd {
     let duration: TimeInterval?
     let outcome: JobRun.Outcome?
     let droppedQueries: Int?
+    let droppedCalls: Int?
 }
 
 extension DumpedRequest {
     // The values that the store counts from the entries that it keeps. A header line in the file
-    // has none of them. droppedQueries and job come from PHP. So they stay.
+    // has none of them. droppedQueries, droppedCalls and job come from PHP. So they stay.
     var uncounted: DumpedRequest {
         var plain = self
         plain.take(countsOf: DumpedRequest(id: id, kind: kind, target: target, started: started))
@@ -639,6 +640,8 @@ extension DumpedRequest {
         queryMilliseconds = counted.queryMilliseconds
         logCount = counted.logCount
         jobCount = counted.jobCount
+        httpCount = counted.httpCount
+        httpMilliseconds = counted.httpMilliseconds
         marks = counted.marks
     }
 }
@@ -762,6 +765,7 @@ struct RequestEntries {
     var seqs: [Int] = []
     var ddCount = 0
     var queries = QueryTally()
+    var callTime = TimeTally()
 
     mutating func add(_ kept: KeptDump) {
         numbers.insertSorted(kept.number)
@@ -769,6 +773,10 @@ struct RequestEntries {
 
         if kept.dump.kind == .dd {
             ddCount += 1
+        }
+
+        if kept.dump.kind == .http {
+            callTime.change(kept.dump.milliseconds, by: 1)
         }
 
         if let pattern = kept.pattern {
@@ -782,6 +790,10 @@ struct RequestEntries {
 
         if kept.dump.kind == .dd {
             ddCount -= 1
+        }
+
+        if kept.dump.kind == .http {
+            callTime.change(kept.dump.milliseconds, by: -1)
         }
 
         if let pattern = kept.pattern {
@@ -798,6 +810,7 @@ struct RequestEntries {
         header.hasDD = ddCount > 0
         header.marks = queries.marks
         header.queryMilliseconds = queries.milliseconds
+        header.httpMilliseconds = callTime.milliseconds
 
         if numbers.isEmpty {
             header.lastSeq = 0
@@ -1015,6 +1028,10 @@ struct StoreState {
 
         if let droppedQueries = end.droppedQueries {
             header.droppedQueries = droppedQueries
+        }
+
+        if let droppedCalls = end.droppedCalls {
+            header.droppedCalls = droppedCalls
         }
 
         guard requests[id] == nil, header.staysInList else {

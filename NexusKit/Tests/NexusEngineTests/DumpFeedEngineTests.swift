@@ -50,6 +50,14 @@ private enum DumpWire {
         return line(["v": 1, "type": "entries", "request": envelope(id, host: host, root: root, started: started), "entries": entries])
     }
 
+    static func calls(_ id: String, host: String? = nil, root: String?, statuses: [String]) -> String {
+        let entries = statuses.enumerated().map { index, status in
+            ["seq": index + 1, "time": started + Double(index + 1) / 1000, "kind": "http", "label": "POST", "text": "https://payments.example/v2/payments", "ms": 100, "detail": status, "tree": #"{"reason":"Unprocessable Content"}"#, "truncated": false] as [String: Any]
+        }
+
+        return line(["v": 1, "type": "entries", "request": envelope(id, host: host, root: root, started: started), "entries": entries])
+    }
+
     static func send(_ lines: [String], to engine: NexusEngine) async throws {
         try DumpSocketClient.send(lines.map { "\($0)\n" }.joined(), to: await engine.paths.dumpSocket)
     }
@@ -747,6 +755,35 @@ extension NexusEngineTests {
             }
 
             #expect(entries.map(\.kind) == [.query, .query, .query])
+        }
+    }
+
+    @Test func theHTTPCallsOfARequestReachTheListAndOneCallCanGo() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (engine, shop, _) = try twoSiteEngine(in: root)
+
+        try await whileRunning(engine) {
+            await engine.startDumpReceiver()
+            let events = await dumpEvents(of: engine)
+            try await DumpWire.send([DumpWire.calls("page", host: "shop.test", root: RealPath.of(shop), statuses: ["200", "422"])], to: engine)
+            let changed = await events.next { $0.dumpChanges?.changed.first?.id == "page" }?.dumpChanges?.changed.first
+            let entries = await engine.handle(.requestEntries(request: "page", afterNumber: 0, kinds: [.http]))
+
+            guard case .caughtDumps(let calls) = entries else {
+                Issue.record("no entries: \(entries)")
+                return
+            }
+
+            let removed = await engine.handle(.removeCaughtDump(number: try #require(calls.first).number))
+
+            #expect(changed?.httpCount == 2)
+            #expect(changed?.httpMilliseconds == 200)
+            #expect(changed?.site == "shop.test")
+            #expect(calls.map(\.detail) == ["200", "422"])
+            #expect(calls.last?.decodedCall()?.reason == "Unprocessable Content")
+            #expect(removed == .done(message: "Nexus removed the HTTP call."))
+            #expect(await engine.dumpList(place: nil).requests.first?.httpCount == 1)
         }
     }
 

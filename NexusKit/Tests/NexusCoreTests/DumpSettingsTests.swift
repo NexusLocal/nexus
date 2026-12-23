@@ -10,6 +10,7 @@ struct DumpSettingsTests {
         #expect(!settings.catchQueries)
         #expect(!settings.catchLogs)
         #expect(!settings.catchJobs)
+        #expect(!settings.catchHTTP)
         #expect(settings.pageMode == .automatic)
         #expect(settings.commands)
         #expect(!settings.catchesAnything)
@@ -34,6 +35,13 @@ struct DumpSettingsTests {
         #expect(settings.catchLogs)
     }
 
+    @Test func aFileOfBeforeTheHTTPCallsKeepsThemOff() throws {
+        let settings = try JSONDecoder().decode(DumpSettings.self, from: Data(#"{"catchDumps":true,"catchQueries":true,"catchLogs":true,"catchJobs":true,"pageMode":"always","commands":true}"#.utf8))
+
+        #expect(!settings.catchHTTP)
+        #expect(settings.catchJobs)
+    }
+
     @Test func aFileWithItsOwnCatchLogLinesKeepsIt() throws {
         let settings = try JSONDecoder().decode(DumpSettings.self, from: Data(#"{"catchDumps":false,"catchLogs":true}"#.utf8))
 
@@ -47,6 +55,7 @@ struct DumpSettingsTests {
         (DumpSettings(catchDumps: false, catchQueries: false, catchLogs: true, catchJobs: false, pageMode: .automatic, commands: true), true),
         (DumpSettings(catchDumps: false, catchQueries: false, catchLogs: false, catchJobs: true, pageMode: .automatic, commands: true), true),
         (DumpSettings(catchDumps: true, catchQueries: false, catchLogs: false, catchJobs: false, pageMode: .automatic, commands: true), true),
+        (DumpSettings(catchHTTP: true), true),
     ])
     func eachSwitchMakesTheSettingsCatchSomething(settings: DumpSettings, catches: Bool) {
         #expect(settings.catchesAnything == catches)
@@ -60,6 +69,8 @@ struct DumpSettingsTests {
         #expect(settings.catches(.query))
         #expect(!settings.catches(.log))
         #expect(settings.catches(.job))
+        #expect(!settings.catches(.http))
+        #expect(DumpSettings(catchHTTP: true).catches(.http))
     }
 
     @Test func aSettingThatTheFileDoesNotHaveGetsItsDefault() throws {
@@ -76,18 +87,18 @@ struct DumpSettingsTests {
 
     @Test(arguments: DumpPageMode.allCases)
     func theSettingsSurviveARoundTrip(pageMode: DumpPageMode) throws {
-        let settings = DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: true, pageMode: pageMode, commands: false)
+        let settings = DumpSettings(catchDumps: false, catchQueries: true, catchLogs: false, catchJobs: true, catchHTTP: true, pageMode: pageMode, commands: false)
 
         let decoded = try JSONDecoder().decode(DumpSettings.self, from: JSONEncoder().encode(settings))
 
         #expect(decoded == settings)
     }
 
-    @Test func theFileHoldsOnlyTheSixSettings() throws {
+    @Test func theFileHoldsOnlyTheSevenSettings() throws {
         let data = try JSONEncoder().encode(DumpSettings())
 
         let keys = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys
 
-        #expect(Set(keys) == ["catchDumps", "catchQueries", "catchLogs", "catchJobs", "pageMode", "commands"])
+        #expect(Set(keys) == ["catchDumps", "catchQueries", "catchLogs", "catchJobs", "catchHTTP", "pageMode", "commands"])
     }
 }
