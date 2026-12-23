@@ -356,6 +356,9 @@ Install Nexus with [Homebrew](https://brew.sh):
 brew install --cask nexuslocal/tap/nexus-app
 ```
 
+Homebrew can ask if it may trust Nexus. Press `y`. Does it stop with "untrusted tap" instead? Then run
+`brew trust --cask nexuslocal/tap/nexus-app` and try again.
+
 Or without Homebrew: download
 [`Nexus.dmg`](https://github.com/NexusLocal/nexus/releases/latest/download/Nexus.dmg) from the
 [latest release](https://github.com/NexusLocal/nexus/releases/latest) and move Nexus to the
@@ -369,8 +372,14 @@ Then open Nexus and follow its first steps:
 - Click Done. Nexus starts the services that you chose.
 - Do you use Herd, Valet or Local? Nexus then offers to [move your sites](#-move-to-nexus-in-one-click).
 
-Nexus updates itself, also after an install with Homebrew. See Settings > Updates. Do you have Nexus
-already? Add `--adopt` to the command. Homebrew then takes over your app.
+Nexus updates itself, also after an install with Homebrew. See Settings > Updates.
+
+Do you have Nexus already? Then you do not need Homebrew. Homebrew can take over your app, for example
+to list it in a Brewfile or to remove it with `brew uninstall`:
+
+1. Turn on your terminal app in System Settings > Privacy & Security > App Management. Without this
+   permission, macOS stops Homebrew with "Operation not permitted".
+2. Run `brew install --cask --adopt nexuslocal/tap/nexus-app`.
 
 ## Add a site
 
