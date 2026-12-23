@@ -36,12 +36,17 @@ struct HomebrewUninstall {
             return 0
         }
 
+        // print waits in its buffer until the end, because the output goes to Homebrew.
+        if hasSystemFiles {
+            write("Nexus removes its DNS files, its root CA and its background services. macOS can ask for your password to remove the trust setting.")
+        }
+
         do {
             switch try await send(.uninstall) {
             case .done(let message), .doneWithNotice(let message):
                 print(message)
             case .failure(let message):
-                return fail(message)
+                return fail("\(message)\nHomebrew did not remove the app. Run the removal in Homebrew again.")
             default:
                 return fail("The background service of Nexus gave an unknown answer. Run nexus uninstall. Then run the removal in Homebrew again.")
             }
@@ -77,7 +82,11 @@ struct HomebrewUninstall {
     }
 
     private func fail(_ message: String) -> Int32 {
-        FileHandle.standardError.write(Data("\(message)\n".utf8))
+        write(message)
         return 1
+    }
+
+    private func write(_ message: String) {
+        FileHandle.standardError.write(Data("\(message)\n".utf8))
     }
 }
