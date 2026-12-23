@@ -32,7 +32,8 @@ final class Actions
             'thrown' => self::thrown(new Factory($app->make('events'))),
             'manythrown' => self::manyThrown(new Factory($app->make('events'))),
             'changed' => self::changed(new Factory($app->make('events'))),
-            'stopped' => self::stopped(new Factory($app->make('events'))),
+            'brokenend' => self::brokenEnd(new Factory($app->make('events'))),
+            'stopped' =>self::stopped(new Factory($app->make('events'))),
             default => null,
         };
     }
@@ -182,6 +183,14 @@ final class Actions
 
         $http->client($sign)->send([new Request('GET', 'https://signed.example/items')], new Response(200));
         $http->client($sign)->send([new Request('GET', 'https://signed.example/down')], new \RuntimeException('The time is up.'));
+    }
+
+    // The handler of Laravel does this when a page that already sent output fails.
+    private static function brokenEnd(Factory $http): void
+    {
+        register_shutdown_function(static fn () => throw new \RuntimeException('Headers already sent.'));
+
+        $http->send(new Request('GET', 'https://api.example/items'), new Response(200));
     }
 
     private static function stopped(Factory $http): void

@@ -22,6 +22,13 @@ function hook(): void
         return;
     }
 
+    // This function comes before each shutdown function of the site.
+    \register_shutdown_function(static function (): void {
+        if (\class_exists(Catcher::class, false)) {
+            forward('Catcher', 'sendWaiting');
+        }
+    });
+
     if ($logs) {
         catchErrors();
     }

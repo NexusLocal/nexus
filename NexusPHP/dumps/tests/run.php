@@ -1842,6 +1842,15 @@ function laravelStoppedCall(WebServer $server): void
     same(['https://slow.example/export', 'no answer', false], [$call['text'], $call['detail'], isset($call['ms'])], 'A call shows when PHP stops before its answer');
 }
 
+function laravelBrokenEnd(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $server->get('/index.php?action=brokenend', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    same(['https://api.example/items'], array_column(entriesOf($daemon, 'http'), 'text'), 'The entries go out before a shutdown function of the site stops PHP');
+}
+
 function laravelCallsSwitchOff(WebServer $server): void
 {
     [, $daemon] = scenario(array_replace(ALL_SWITCHES, ['http' => false]), stub: $server->stub);
@@ -2567,6 +2576,7 @@ $webTests = [
         'many HTTP calls without an end event' => laravelManyThrownCalls(...),
         'HTTP calls that a callback changes' =>laravelChangedRequests(...),
         'an HTTP call that never ends' => laravelStoppedCall(...),
+        'a request whose last step fails' => laravelBrokenEnd(...),
         'sync jobs with the switch for jobs off' => laravelSyncJobsWithoutJobs(...),
         'Laravel with the switch for HTTP calls off' => laravelCallsSwitchOff(...),
         'the log lines of a Laravel request' => laravelLogs(...),

@@ -242,9 +242,17 @@ final class Catcher
         }
     }
 
+    // The first step at the end of a request. PHP skips each later shutdown function when one of the
+    // site stops with an error. The handler of Laravel does that when a page that already sent output
+    // fails. The request then has its entries but no end.
+    public static function sendWaiting(): void
+    {
+        self::instance()->flush();
+    }
+
     public function finish(): void
     {
-        $fatal = $this->fatal || self::isFatal(\error_get_last());
+        $fatal =$this->fatal || self::isFatal(\error_get_last());
 
         try {
             $this->endOpenJobs();
