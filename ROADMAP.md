@@ -5,18 +5,26 @@ the work starts.
 
 ## Planned
 
-1. **Install with Homebrew:** install Nexus with one command, for example in a script that sets up a
-   new Mac.
-2. **HTTP calls in the dump viewer:** the requests that your application sends to other servers,
+1. **HTTP calls in the dump viewer:** the requests that your application sends to other servers,
    with their status and their time.
-3. **Export a database and restore points:** save a database as a file, and go back to an earlier
+2. **Export a database and restore points:** save a database as a file, and go back to an earlier
    moment.
-4. **Go:** sites in Go with their own domain and HTTPS, also Laravel Go.
-5. **Rust:** sites in Rust with their own domain and HTTPS, also Laravel Rust.
+3. **Go:** sites in Go with their own domain and HTTPS, also Laravel Go.
+4. **Rust:** sites in Rust with their own domain and HTTPS, also Laravel Rust.
 
 See [Ideas](#ideas) to send a wish.
 
 ## Done recently
+
+- **1.6.0:** install and remove Nexus with Homebrew.
+
+- **1.5.0:** merged workspaces that go by themselves, and room for 1008 Redis indexes. The later 1.5
+  versions make new workspaces faster when you start more of them at the same time.
+
+- **1.4.0:** errors with their whole chain, their context and the request, command or job that ran.
+
+- **1.3.0:** the database clients, npx, yarn and pnpm in your terminal, the PHP version from
+  `composer.json`, and a move from Herd that takes each database connection.
 
 - **1.2.0:** move your WordPress sites and their databases from Local by WP Engine in one step,
   with their `.local` names and HTTPS.

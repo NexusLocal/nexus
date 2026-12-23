@@ -24,6 +24,10 @@
 </p>
 
 <p align="center">
+  Or install it with Homebrew: <code>brew install --cask nexuslocal/tap/nexus-app</code>
+</p>
+
+<p align="center">
   <sub>Mac with Apple silicon · macOS 27 or later · MIT license</sub>
 </p>
 
@@ -342,21 +346,27 @@ You need:
 - macOS 27 or later
 - git, for workspaces
 
-Then:
+Install Nexus with [Homebrew](https://brew.sh):
 
-1. Download [`Nexus.dmg`](https://github.com/NexusLocal/nexus/releases/latest/download/Nexus.dmg)
-   from the [latest release](https://github.com/NexusLocal/nexus/releases/latest).
-2. Move Nexus to the Applications folder and open it.
-   With [Homebrew](https://brew.sh) you can do steps 1 and 2 with one command:
-   `brew install --cask nexuslocal/tap/nexus-app`. Then open Nexus.
-3. Follow the first steps of the app:
-   - Allow Nexus to run in the background. The helper sends each `.test` name to Nexus.
-   - Trust the Nexus certificate. macOS asks for your password one time.
-   - Tell Nexus what you build. Nexus then chooses the versions of PHP, Node and the databases.
-   - Click Done. Nexus starts the services that you chose.
-   - Do you use Herd, Valet or Local? Nexus then offers to [move your sites](#-move-to-nexus-in-one-click).
+```sh
+brew install --cask nexuslocal/tap/nexus-app
+```
 
-Nexus updates itself. See Settings > Updates.
+Or without Homebrew: download
+[`Nexus.dmg`](https://github.com/NexusLocal/nexus/releases/latest/download/Nexus.dmg) from the
+[latest release](https://github.com/NexusLocal/nexus/releases/latest) and move Nexus to the
+Applications folder.
+
+Then open Nexus and follow its first steps:
+
+- Allow Nexus to run in the background. The helper sends each `.test` name to Nexus.
+- Trust the Nexus certificate. macOS asks for your password one time.
+- Tell Nexus what you build. Nexus then chooses the versions of PHP, Node and the databases.
+- Click Done. Nexus starts the services that you chose.
+- Do you use Herd, Valet or Local? Nexus then offers to [move your sites](#-move-to-nexus-in-one-click).
+
+Nexus updates itself, also after an install with Homebrew. See Settings > Updates. Do you have Nexus
+already? Add `--adopt` to the command. Homebrew then takes over your app.
 
 ## Add a site
 
@@ -453,9 +463,10 @@ Your honest feedback makes Nexus better, also when it is negative.
 ## Uninstall
 
 Open Settings > Advanced and click Uninstall. Nexus then moves itself to the Trash. You can also run
-`nexus uninstall` and move Nexus to the Trash yourself. With Homebrew, run
-`brew uninstall --cask nexus-app`. Your packages and databases stay in
-`~/Library/Application Support/Nexus` until you delete that folder.
+`nexus uninstall` and move Nexus to the Trash yourself. Did you install Nexus with Homebrew? Then run
+`brew uninstall --cask nexus-app`. It removes the same things.
+
+Your packages and databases stay in `~/Library/Application Support/Nexus` until you delete that folder.
 
 ## Build from source
 
