@@ -315,8 +315,6 @@ Nexus moves your sites from these apps:
 | Laravel Valet | "Move from Valet…" on the Overview, or `nexus import valet` |
 | Local by WP Engine (earlier Local by Flywheel) | "Move from Local…" on the Overview, or `nexus import local` |
 
-MAMP comes next. See the [roadmap](ROADMAP.md).
-
 Nexus finds the app on your Mac. The first run of Nexus ends with the move, and the Overview offers
 it later too. You see each item first and choose what moves.
 
@@ -349,6 +347,8 @@ Then:
 1. Download [`Nexus.dmg`](https://github.com/NexusLocal/nexus/releases/latest/download/Nexus.dmg)
    from the [latest release](https://github.com/NexusLocal/nexus/releases/latest).
 2. Move Nexus to the Applications folder and open it.
+   With [Homebrew](https://brew.sh) you can do steps 1 and 2 with one command:
+   `brew install --cask nexuslocal/tap/nexus-app`. Then open Nexus.
 3. Follow the first steps of the app:
    - Allow Nexus to run in the background. The helper sends each `.test` name to Nexus.
    - Trust the Nexus certificate. macOS asks for your password one time.
@@ -453,7 +453,8 @@ Your honest feedback makes Nexus better, also when it is negative.
 ## Uninstall
 
 Open Settings > Advanced and click Uninstall. Nexus then moves itself to the Trash. You can also run
-`nexus uninstall` and move Nexus to the Trash yourself. Your packages and databases stay in
+`nexus uninstall` and move Nexus to the Trash yourself. With Homebrew, run
+`brew uninstall --cask nexus-app`. Your packages and databases stay in
 `~/Library/Application Support/Nexus` until you delete that folder.
 
 ## Build from source

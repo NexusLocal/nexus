@@ -97,3 +97,6 @@ gh release create "v$VERSION" "$DMG" "$WORK/release/appcast.xml" \
     --notes-file "$NOTES"
 
 echo "Published https://github.com/$REPOSITORY/releases/tag/v$VERSION"
+
+# The release is public now. So a problem with Homebrew does not make the release fail.
+"$ROOT/Config/homebrew.sh" "$VERSION" || echo "Warning: Homebrew does not have Nexus $VERSION yet. Run: Config/homebrew.sh $VERSION"

@@ -11,6 +11,8 @@ the work starts.
    with their status and their time.
 3. **Export a database and restore points:** save a database as a file, and go back to an earlier
    moment.
+4. **Go:** sites in Go with their own domain and HTTPS, also Laravel Go.
+5. **Rust:** sites in Rust with their own domain and HTTPS, also Laravel Rust.
 
 See [Ideas](#ideas) to send a wish.
 

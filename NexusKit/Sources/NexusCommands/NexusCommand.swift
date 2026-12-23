@@ -27,6 +27,10 @@ public enum NexusCLI {
             exit(DumpFilterRun.run(Array(CommandLine.arguments.dropFirst(2))))
         }
 
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == HomebrewUninstall.name {
+            exit(await HomebrewUninstall.ofThisProcess().run())
+        }
+
         // An update of Nexus can replace the file of a command that waits long. A later read would
         // see the new file. A tool through a link asks nexusd only one time at its start.
         ExecutableFile.recordStart()

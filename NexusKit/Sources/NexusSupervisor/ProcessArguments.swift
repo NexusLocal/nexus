@@ -54,7 +54,7 @@ public enum ProcessArguments {
 
     // The data starts with the number of arguments and the path of the program. Zero bytes follow.
     // Then each argument comes with a zero byte at its end.
-    static func arguments(of pid: pid_t) -> [String]? {
+    public static func arguments(of pid: pid_t) -> [String]? {
         var query = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
 
