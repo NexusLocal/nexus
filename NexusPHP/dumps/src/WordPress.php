@@ -24,7 +24,7 @@ final class WordPress
 
     // The HTTP calls without an end, the newest last. WordPress waits for each call. So more than
     // one is open only when a hook makes a call inside another call.
-    /** @var list<array{address: mixed, arguments: array<string, mixed>, start: array{source: array{file: ?string, line: ?int}, time: float}}> */
+    /** @var list<array{address: mixed, arguments: array<string, mixed>, start: array{file: ?string, line: ?int, time: float}}> */
     private static array $calls = [];
 
     public static function query(mixed $sql, mixed $seconds, mixed $start): void
@@ -169,13 +169,6 @@ final class WordPress
         self::$calls = \array_slice(self::$calls, -self::MAX_OPEN_CALLS);
     }
 
-    public static function answeredByPlugin(mixed $url): void
-    {
-        if (!self::isCronCall($url)) {
-            self::endedCall($url);
-        }
-    }
-
     public static function called(mixed $response, mixed $arguments, mixed $url): void
     {
         $end = \microtime(true);
@@ -204,7 +197,7 @@ final class WordPress
     // WordPress puts the array of a GET or a HEAD in the address. For the other methods it sends the
     // array as a form.
     /**
-     * @param array{source: array{file: ?string, line: ?int}, time: float}|null $start
+     * @param array{file: ?string, line: ?int, time: float}|null $start
      * @param \Closure(): array<string, mixed> $answer
      */
     private static function sendCall(?array $start, ?float $end, array $arguments, mixed $address, ?string $outcome, \Closure $answer): void
@@ -244,7 +237,7 @@ final class WordPress
 
     // WordPress can change or empty the address after the filter. The newest call is then the one
     // that ended.
-    /** @return array{address: mixed, arguments: array<string, mixed>, start: array{source: array{file: ?string, line: ?int}, time: float}}|null */
+    /** @return array{address: mixed, arguments: array<string, mixed>, start: array{file: ?string, line: ?int, time: float}}|null */
     private static function endedCall(mixed $url): ?array
     {
         foreach (\array_reverse(self::$calls, true) as $index => $call) {
@@ -283,7 +276,7 @@ final class WordPress
 
         if (\is_array($body) && $body !== []) {
             $body = \http_build_query($body, '', '&');
-            $added['Content-Type'] = 'application/x-www-form-urlencoded';
+            $added['Content-Type'] = HttpCall::FORM;
         }
 
         if (($arguments['cookies'] ?? []) !== []) {

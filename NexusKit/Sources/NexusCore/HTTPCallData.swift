@@ -75,22 +75,6 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         self.finalAddress = finalAddress
     }
 
-    enum CodingKeys: String, CodingKey {
-        case requestHeaders
-        case requestBody
-        case requestType
-        case requestBytes
-        case requestCut
-        case reason
-        case type
-        case bytes
-        case body
-        case cut
-        case streamed
-        case error
-        case finalAddress
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
@@ -111,27 +95,5 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         streamed = value(.streamed) ?? false
         error = value(.error)
         finalAddress = value(.finalAddress)
-    }
-
-    // A key without a value is left out, as PHP does it.
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
-        if !requestHeaders.isEmpty {
-            try container.encode(requestHeaders, forKey: .requestHeaders)
-        }
-
-        try container.encodeIfPresent(requestBody, forKey: .requestBody)
-        try container.encodeIfPresent(requestType, forKey: .requestType)
-        try container.encodeIfPresent(requestBytes, forKey: .requestBytes)
-        try container.encode(requestCut, forKey: .requestCut)
-        try container.encodeIfPresent(reason, forKey: .reason)
-        try container.encodeIfPresent(type, forKey: .type)
-        try container.encodeIfPresent(bytes, forKey: .bytes)
-        try container.encodeIfPresent(body, forKey: .body)
-        try container.encode(cut, forKey: .cut)
-        try container.encode(streamed, forKey: .streamed)
-        try container.encodeIfPresent(error, forKey: .error)
-        try container.encodeIfPresent(finalAddress, forKey: .finalAddress)
     }
 }

@@ -262,7 +262,8 @@ namespace Illuminate\Http\Client {
         }
 
         // The later requests are redirects. False is a call that ends without an event. held is the
-        // answer that the exception of such a call holds, and error is the number of its cURL error.
+        // answer that the exception of such a call holds, and error is the number of its cURL error. A
+        // call without an event and without held stops before Guzzle makes its statistics.
         /** @param list<RequestInterface> $requests */
         public function send(array $requests, ResponseInterface|\Throwable|false $answer, ?ResponseInterface $held = null, int $error = 0): void
         {
@@ -272,7 +273,10 @@ namespace Illuminate\Http\Client {
 
             foreach ($requests as $request) {
                 $sent = $this->runBeforeSendingCallbacks($request, $options);
-                $options['on_stats'](new TransferStats($sent, $answer instanceof ResponseInterface ? $answer : $held, 0.25, $error));
+
+                if ($answer !== false || $held !== null) {
+                    $options['on_stats'](new TransferStats($sent, $answer instanceof ResponseInterface ? $answer : $held, 0.25, $error));
+                }
             }
 
             if ($answer instanceof ResponseInterface) {

@@ -141,10 +141,14 @@ struct BodySection: View {
             }
 
             if let text, !text.isEmpty {
-                Text(verbatim: LinkRequestText.shownBody(text))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .entryBox()
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(LinkRequestText.shownBodyParts(text).enumerated()), id: \.offset) { _, part in
+                        Text(verbatim: part)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                .entryBox()
             }
 
             if let note {

@@ -16,21 +16,27 @@ final class HttpCall
     public const NOT_AWAITED = 'not awaited';
 
     // Nexus hides the secrets first and cuts the body after that. A hidden value can be shorter than
-    // the real value. So Nexus reads more of a body than it keeps.
+    // the real value. So Nexus reads more of a body than it keeps. The page waits for the search. So
+    // Nexus reads the most only when the first read leaves too little text.
     public const READ_BYTES = 1024 * 1024;
+    private const FIRST_READ_BYTES = 128 * 1024;
 
     private const HIDDEN = '<hidden>';
-    private const HIDDEN_HEADERS = ['cookie', 'set-cookie', 'authorization', 'proxy-authorization'];
-    private const SECRET_NAME = '/(?:key|pass|pwd)\z|\A(?:sig|jwt)\z|secret|password|passwd|passphrase|signature|token|credential|authorization/i';
+    private const HIDDEN_HEADERS = ['cookie', 'set-cookie'];
+
+    // A name is secret when it ends with an ending, is a word or holds a part. Most bodies hold none of
+    // them. The search then stops at MAY_HOLD_SECRET.
+    private const SECRET_ENDINGS = 'key|pass|pwd';
+    private const SECRET_WORDS = 'sig|jwt';
+    private const SECRET_PARTS = 'secret|password|passwd|passphrase|signature|token|credential|authorization';
+    private const SECRET_NAME = '/(?:'.self::SECRET_ENDINGS.')\z|\A(?:'.self::SECRET_WORDS.')\z|'.self::SECRET_PARTS.'/i';
+    private const MAY_HOLD_SECRET = '/'.self::SECRET_ENDINGS.'|'.self::SECRET_WORDS.'|'.self::SECRET_PARTS.'/i';
 
     // An API gives the next page of a list with such a name. Its value is no secret, and it tells the
     // calls of the pages apart.
     private const PAGE_NAME = '/\A(?:next|prev|previous)?[_-]?(?:page|next|prev|previous|continuation|cursor|sync)[_-]?token\z/i';
 
-    // Most bodies hold no secret name. The search then stops here.
-    private const MAY_HOLD_SECRET = '/key|pass|pwd|sig|jwt|secret|token|credential|authorization/i';
-
-    private const FORM = 'application/x-www-form-urlencoded';
+    public const FORM ='application/x-www-form-urlencoded';
     private const TEXT_TYPES = '~\A\s*text/|json|xml|javascript|x-www-form-urlencoded~i';
 
     // Compressed data and images almost always hold one of these characters. Text never holds them.
@@ -42,7 +48,12 @@ final class HttpCall
 
     // A comment, a CDATA section, a tag and a text of XML or HTML. The read can end inside each of them.
     private const XML_PART = '~<!--.*?(?:-->|\z)|<!\[CDATA\[.*?(?:\]\]>|\z)|<(/?+)([\w.:-]++)((?:"[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z)|[^<>"\'])*+)(?:>|\z)|[^<]++~s';
-    private const XML_ATTRIBUTE = '~([\w.:-]++)(\s*+=\s*+)("[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z))~';
+
+    // HTML does not need the quotes of a value.
+    private const XML_ATTRIBUTE = '~([\w.:-]++)(\s*+=\s*+)("[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z)|[^\s"\'<>]++)~';
+
+    // Each level of XML in XML needs a search of its own.
+    private const MAX_XML_LEVEL = 3;
 
     // <input name="api_key" value="..."> and <add key="ApiKey" value="..."/> give the name of a value in
     // one attribute and the value in another.
@@ -56,18 +67,16 @@ final class HttpCall
     // The start of a call comes from another event than its end. A parallel call ends in another
     // place of the code. So the start also keeps the source. The time comes after the trace. So the
     // trace is no part of the time of the call.
-    /** @return array{source: array{file: ?string, line: ?int}, time: float} */
+    /** @return array{file: ?string, line: ?int, time: float} */
     public static function start(): array
     {
-        $source = Source::here();
-
-        return ['source' => $source, 'time' => \microtime(true)];
+        return [...Source::here(), 'time' => \microtime(true)];
     }
 
     // A call without a known start has the time and the source of its end, and no duration. A call
     // without a known end has no duration too.
     /**
-     * @param array{source: array{file: ?string, line: ?int}, time: float}|null $start
+     * @param array{file: ?string, line: ?int, time: float}|null $start
      * @param array<string, mixed> $data The keys of request() and the keys of the answer.
      * @return array<string, mixed>
      */
@@ -77,8 +86,7 @@ final class HttpCall
         $shown = self::address($address);
 
         return [
-            ...($start['source'] ?? []),
-            'time' => $start['time'] ?? $end,
+            ...($start ?? ['time' => $end]),
             'label' => \strtoupper($method),
             'text' => $shown,
             'ms' => $hasDuration ? \round(\max(0.0, $end - $start['time']) * 1000, 3) : null,
@@ -244,9 +252,15 @@ final class HttpCall
             $bytes = self::size($body);
 
             if ($bytes > 0 && !\str_starts_with((string) $type, 'multipart/')) {
-                $start = self::startOf($body);
-                $isWhole = \strlen($start) >= $bytes;
-                $text = self::withoutSecretsInBody(self::utf8($isWhole ? $start : self::wholeCharacters($start), $contentType), $type);
+                foreach ([self::FIRST_READ_BYTES, self::READ_BYTES] as $limit) {
+                    $start = self::startOf($body, $limit);
+                    $isWhole = \strlen($start) >= $bytes;
+                    $text = self::withoutSecretsInBody(self::utf8($isWhole ? $start : self::wholeCharacters($start), $contentType), $type);
+
+                    if ($isWhole || $text === null || \strlen($text) >= Renderer::TEXT_BYTES) {
+                        break;
+                    }
+                }
             }
         } catch (\Throwable) {
             // An application can close the stream of a body before the call ends.
@@ -278,10 +292,10 @@ final class HttpCall
     }
 
     // The application finds the stream at the position where it left it.
-    private static function startOf(mixed $body): string
+    private static function startOf(mixed $body, int $limit): string
     {
         if (\is_string($body)) {
-            return \substr($body, 0, self::READ_BYTES);
+            return \substr($body, 0, $limit);
         }
 
         if (!self::canReadAgain($body) || !$body->isReadable()) {
@@ -294,8 +308,8 @@ final class HttpCall
         try {
             $body->rewind();
 
-            while (\strlen($start) < self::READ_BYTES && !$body->eof()) {
-                $part = $body->read(self::READ_BYTES - \strlen($start));
+            while (\strlen($start) < $limit && !$body->eof()) {
+                $part = $body->read($limit - \strlen($start));
 
                 if ($part === '') {
                     break;
@@ -439,20 +453,25 @@ final class HttpCall
     }
 
     // An element with a secret name hides each text and each attribute in it, at every depth. A label
-    // with a secret name hides only the text after its tag, because HTML does not close each tag.
-    private static function withoutSecretsInXml(string $xml): ?string
+    // with a secret name hides only the text after its tag, because HTML does not close each tag. The
+    // search fails when a text holds XML in XML too many times.
+    private static function withoutSecretsInXml(string $xml, int $level = 0): ?string
     {
+        if ($level > self::MAX_XML_LEVEL) {
+            return null;
+        }
+
         $secret = null;
         $depth = 0;
         $hasLabel = false;
 
         return \preg_replace_callback(
             self::XML_PART,
-            static function (array $match) use (&$secret, &$depth, &$hasLabel): string {
+            static function (array $match) use (&$secret, &$depth, &$hasLabel, $level): string {
                 $part = $match[0];
 
                 if (!isset($match[2])) {
-                    return $secret === null && !$hasLabel ? self::xmlText($part) : (\trim($part) === '' ? $part : self::HIDDEN);
+                    return $secret === null && !$hasLabel ? self::xmlText($part, $level + 1) : (\trim($part) === '' ? $part : self::HIDDEN);
                 }
 
                 [, $slash, $name, $attributes] = $match;
@@ -506,11 +525,11 @@ final class HttpCall
 
     // A text can hold XML of its own, in a CDATA section or with &lt; for each <. When that search
     // fails the text is hidden.
-    private static function xmlText(string $text): string
+    private static function xmlText(string $text, int $level): string
     {
         if (\str_starts_with($text, '<![CDATA[')) {
             $isClosed = \str_ends_with($text, ']]>');
-            $inner = self::withoutSecretsInXml(\substr($text, 9, $isClosed ? -3 : null));
+            $inner = self::withoutSecretsInXml(\substr($text, 9, $isClosed ? -3 : null), $level);
 
             return $inner === null ? self::HIDDEN : '<![CDATA['.$inner.($isClosed ? ']]>' : '');
         }
@@ -520,7 +539,7 @@ final class HttpCall
         }
 
         $xml = \html_entity_decode($text, \ENT_QUOTES | \ENT_XML1, 'UTF-8');
-        $hidden = self::withoutSecretsInXml($xml);
+        $hidden = self::withoutSecretsInXml($xml, $level);
 
         if ($hidden === null) {
             return self::HIDDEN;
@@ -536,7 +555,7 @@ final class HttpCall
     }
 
     // A text can hold JSON of its own, for example the arguments of a tool of an AI service. It can hold
-    // XML too. When that search fails the text is hidden.
+    // XML or a page too. When that search fails the text is hidden.
     private static function jsonText(string $value, string $text): string
     {
         $isXml = \preg_match('/\A(?:\s|\\\\[nrt])*+</', $text) === 1;
@@ -546,12 +565,7 @@ final class HttpCall
         }
 
         $inner = \json_decode("\"{$text}\"");
-
-        if (!\is_string($inner)) {
-            return '"'.self::HIDDEN.'"';
-        }
-
-        $hidden = $isXml ? self::withoutSecretsInXml($inner) : self::withoutSecretsInJson($inner);
+        $hidden = \is_string($inner) ? self::withoutSecretsInBody($inner, null) : null;
 
         if ($hidden === null) {
             return '"'.self::HIDDEN.'"';

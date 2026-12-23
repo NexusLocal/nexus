@@ -53,6 +53,22 @@ struct LinkRequestTextTests {
     }
 
     @Test(arguments: [
+        ("one", ["one"]),
+        ("1\n2", ["1\n2"]),
+        ("1\n2\n3\n\n5", ["1\n2", "3\n", "5"]),
+        ("[1,2,3]", ["[\n  1,", "  2,\n  3", "]"]),
+    ])
+    func aLongBodyShowsInParts(text: String, parts: [String]) {
+        #expect(LinkRequestText.shownBodyParts(text, lineLimit: 2) == parts)
+        #expect(LinkRequestText.shownBodyParts(text, lineLimit: 2).joined(separator: "\n") == LinkRequestText.shownBody(text))
+        #expect(LinkRequestText.shownBodyParts(text) == [LinkRequestText.shownBody(text)])
+    }
+
+    @Test func aLongBodyWithTheLineEndsOfWindowsShowsInParts() {
+        #expect(LinkRequestText.shownBodyParts("1\r\n2\r\n3", lineLimit: 2) == ["1\n2", "3"])
+    }
+
+    @Test(arguments: [
         (0, "0 bytes"),
         (1, "1 byte"),
         (999, "999 bytes"),

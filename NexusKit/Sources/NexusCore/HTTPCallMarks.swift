@@ -103,7 +103,7 @@ public struct HTTPCallMarks: Sendable, Equatable {
                 marks.insert(.duplicate)
             }
 
-            if call.milliseconds ?? 0 >= Self.slowMilliseconds {
+            if Self.isSlow(call.milliseconds) {
                 marks.insert(.slow)
             }
 
@@ -117,6 +117,10 @@ public struct HTTPCallMarks: Sendable, Equatable {
 
     public func marks(of entry: CaughtDump) -> Set<HTTPCallMark> {
         entries[entry.id] ?? []
+    }
+
+    public static func isSlow(_ milliseconds: Double?) -> Bool {
+        milliseconds ?? 0 >= slowMilliseconds
     }
 
     // Only a GET reads the same data again. Two times the same POST can be correct.
@@ -177,7 +181,7 @@ public struct HTTPCallRow<Entry> {
 
     // Each entry that is not an HTTP call is left out.
     public static func rows(of entries: [Entry], marks: HTTPCallMarks, call: (Entry) -> CaughtDump) -> [HTTPCallRow] {
-        var rows: [[(entry: Entry, call: CaughtDump)]] = []
+        var rows: [[Entry]] = []
         var rowOfAddress: [CalledAddress: Int] = [:]
 
         for entry in entries {
@@ -188,26 +192,27 @@ public struct HTTPCallRow<Entry> {
             }
 
             guard marks.marks(of: caught).contains(.duplicate) else {
-                rows.append([(entry, caught)])
+                rows.append([entry])
                 continue
             }
 
             if let index = rowOfAddress[CalledAddress(caught)] {
-                rows[index].append((entry, caught))
+                rows[index].append(entry)
                 continue
             }
 
             rowOfAddress[CalledAddress(caught)] = rows.count
-            rows.append([(entry, caught)])
+            rows.append([entry])
         }
 
         return rows.map { row in
-            let statuses = row.map { member in HTTPCallStatus(member.call.detail) }
-            let times = row.compactMap { member in member.call.milliseconds }
+            let calls = row.map(call)
+            let statuses = calls.map { call in HTTPCallStatus(call.detail) }
+            let times = calls.compactMap(\.milliseconds)
 
             return HTTPCallRow(
-                entries: row.map { member in member.entry },
-                marks: row.reduce(into: []) { all, member in all.formUnion(marks.marks(of: member.call)) },
+                entries: row,
+                marks: calls.reduce(into: []) { all, call in all.formUnion(marks.marks(of: call)) },
                 status: statuses.first(where: \.isFailed) ?? statuses[0],
                 milliseconds: times.isEmpty ? nil : times.reduce(0, +)
             )

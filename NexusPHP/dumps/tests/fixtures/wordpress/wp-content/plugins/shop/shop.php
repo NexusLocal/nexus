@@ -66,11 +66,7 @@ function shop_calls(): void
 // The last call never ends, because PHP stops during the call. The cache answers the call before it.
 function shop_more_calls(): void
 {
-    add_filter('pre_http_request', static fn (mixed $pre, array $args, string $url): mixed => match (true) {
-        str_contains($url, 'cache.example') => ['body' => 'cached'],
-        str_contains($url, 'slow.example') => exit,
-        default => $pre,
-    }, PHP_INT_MAX, 3);
+    add_filter('pre_http_request', static fn (mixed $pre, array $args, string $url): mixed => str_contains($url, 'cache.example') ? ['body' => 'cached'] : $pre, PHP_INT_MAX, 3);
 
     wp_remote_request('https://items.example/list?sort=name#top', ['body' => ['page' => 2, 'api_key' => 'abc']]);
     wp_remote_request('https://moved.example/');

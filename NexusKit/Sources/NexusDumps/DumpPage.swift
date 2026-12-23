@@ -282,13 +282,19 @@ public enum DumpPage {
       return job.outcome === "failed" ? (tryText(job) ?? job.outcome) : job.outcome;
     }
 
+    // DumpSettings.catchesAnything. nexusd gives each setting, also the defaults of a setting that its
+    // file does not have.
+    function catchesAnything(settings) {
+      return [settings.catchDumps, settings.catchQueries, settings.catchLogs, settings.catchJobs, settings.catchHTTP].includes(true);
+    }
+
     // DumpBlock.isShown: a block shows only while a kind that it stops is switched on. A prepend
     // file of the site stops each kind.
     function blockIsShown(block, settings) {
       switch (block.reason) {
         case "var_dumper_format": return settings.catchDumps === true;
         case "savequeries": return settings.catchQueries === true;
-        default: return [settings.catchDumps, settings.catchQueries, settings.catchLogs, settings.catchJobs, settings.catchHTTP].includes(true);
+        default: return catchesAnything(settings);
       }
     }
 
@@ -487,10 +493,11 @@ public enum DumpPage {
       return output;
     }
 
-    // The indented JSON when the text starts with { or [ and is JSON, else the text itself.
+    // The indented JSON when the text starts with { or [ and is JSON, else the text itself. A line end
+    // of Windows becomes a normal one.
     function shownBody(text) {
       const first = text.replace(/^[ \t\n\r]+/, "")[0];
-      return first === "{" || first === "[" ? (indentJSON(text) ?? text) : text;
+      return (first === "{" || first === "[" ? indentJSON(text) : null) ?? text.replaceAll("\r\n", "\n");
     }
 
     function entryKind(entry) {
@@ -815,6 +822,10 @@ public enum DumpPage {
       return JSON.stringify([call.text, call.ref ?? null]);
     }
 
+    function callIsSlow(call) {
+      return (call.ms ?? 0) >= slowCallMilliseconds;
+    }
+
     // HTTPCallMarks: failed, duplicate (the same address with GET two times or more) and slow. Gives
     // the marks by the id of the call. A call without marks has no key.
     function callMarks(entries) {
@@ -838,7 +849,7 @@ public enum DumpPage {
           own.push("duplicate");
         }
 
-        if ((call.ms ?? 0) >= slowCallMilliseconds) {
+        if (callIsSlow(call)) {
           own.push("slow");
         }
 
@@ -1095,16 +1106,10 @@ public enum DumpPage {
 
     // The list and the changes
 
-    // nexusd gives each setting, also the defaults of a setting that its file does not have.
-    function catchesAnything() {
-      const settings = state.list?.settings ?? {};
-      return settings.catchDumps || settings.catchQueries || settings.catchLogs || settings.catchJobs || settings.catchHTTP;
-    }
-
     // The list of a public link shows also without a Catch switch. The option of the link decides
     // (group 4, 4f).
     function showsList() {
-      return Boolean(catchesAnything() || linkHosts().length > 0);
+      return catchesAnything(state.list?.settings ?? {}) || linkHosts().length > 0;
     }
 
     // The sorted local hosts of the links with a list and of the requests of a link in the list.
@@ -1333,7 +1338,7 @@ public enum DumpPage {
     function renderBanners() {
       const banners = [];
 
-      if (state.list && catchesAnything()) {
+      if (state.list && catchesAnything(state.list.settings)) {
         if (state.list.problem) {
           banners.push(banner("The dump viewer has a problem", state.list.problem));
         }
@@ -1907,10 +1912,8 @@ public enum DumpPage {
       const nodes = [];
 
       if (detail) {
-        const headers = element("div", "entry");
-        headers.append(element("div", "section-title", "Request headers"), headerBox(detail.requestHeaders ?? []));
         const note = bodyNote(detail.requestBody, detail.requestBodyBytes, detail.requestBodyCut);
-        nodes.push(headers, bodySection("Data", detail.requestBody, note, "Copy the body of this request"));
+        nodes.push(headersSection(detail.requestHeaders ?? []), bodySection("Data", detail.requestBody, note, "Copy the body of this request"));
       }
 
       answer.append(element("div", "section-title", "Answer"));
@@ -1952,6 +1955,12 @@ public enum DumpPage {
       }
 
       return box;
+    }
+
+    function headersSection(headers) {
+      const section = element("div", "entry");
+      section.append(element("div", "section-title", "Request headers"), headerBox(headers));
+      return section;
     }
 
     // The copy gives the body as nexusd sent it, without the indents.
@@ -2013,6 +2022,10 @@ public enum DumpPage {
       return box;
     }
 
+    function timeText(milliseconds, slow) {
+      return element("span", slow ? "time slow" : "time", milliseconds == null ? "" : millisecondsText(milliseconds));
+    }
+
     // One query, or a group with its pattern. A group opens to show each query with its time.
     function queryBox(row, projectFolder) {
       const first = row.queries[0];
@@ -2025,7 +2038,7 @@ public enum DumpPage {
       }
 
       if (row.milliseconds != null) {
-        source.append(element("span", row.slow ? "time slow" : "time", millisecondsText(row.milliseconds)));
+        source.append(timeText(row.milliseconds, row.slow));
       }
 
       source.append(copyButton(row.text, "Copy the SQL", "Nexus copied the SQL."));
@@ -2066,7 +2079,7 @@ public enum DumpPage {
         }
 
         sql.append(element("pre", null, query.text));
-        item.append(sql, element("span", slow ? "time slow" : "time", query.ms == null ? "" : millisecondsText(query.ms)), copyButton(query.text, "Copy the SQL of this query", "Nexus copied the SQL."));
+        item.append(sql, timeText(query.ms, slow), copyButton(query.text, "Copy the SQL of this query", "Nexus copied the SQL."));
         return item;
       };
 
@@ -2102,7 +2115,7 @@ public enum DumpPage {
       }
 
       if (row.milliseconds !== null) {
-        source.append(element("span", row.slow ? "time slow" : "time", millisecondsText(row.milliseconds)));
+        source.append(timeText(row.milliseconds, row.slow));
       }
 
       source.append(copyButton(first.text, "Copy the address of this call", "Nexus copied the address."));
@@ -2121,7 +2134,6 @@ public enum DumpPage {
     // A call of a row with more calls. A call from another line of the code shows its line.
     function callMember(call, number, first, projectFolder) {
       const member = element("div", "entry call-member");
-      const slow = (call.ms ?? 0) >= slowCallMilliseconds;
 
       if (call.file !== first.file || call.line !== first.line) {
         const source = element("div", "source");
@@ -2129,8 +2141,7 @@ public enum DumpPage {
         member.append(source);
       }
 
-      const time = element("span", slow ? "time slow" : "time", call.ms == null ? "" : millisecondsText(call.ms));
-      member.append(openBox([element("span", "call-address", `Call ${number}`), time, callStatusText(call)], () => callParts(call)));
+      member.append(openBox([element("span", "call-address", `Call ${number}`), timeText(call.ms, callIsSlow(call)), callStatusText(call)], () => callParts(call)));
       return member;
     }
 
@@ -2176,9 +2187,7 @@ public enum DumpPage {
       }
 
       if (data?.requestHeaders.length > 0) {
-        const headers = element("div", "entry");
-        headers.append(element("div", "section-title", "Request headers"), headerBox(data.requestHeaders));
-        nodes.push(headers);
+        nodes.push(headersSection(data.requestHeaders));
       }
 
       if (data && callHasData(data)) {

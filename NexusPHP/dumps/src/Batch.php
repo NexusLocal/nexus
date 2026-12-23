@@ -12,6 +12,7 @@ final class Batch
 {
     public const MAX_QUERIES = 500;
     public const MAX_CALLS = 200;
+    private const LIMITS = ['query' => self::MAX_QUERIES, 'http' => self::MAX_CALLS];
 
     // A long process sends its waiting entries when this many wait or when this time passed since
     // its last send. So its memory stays small and the app shows its entries soon.
@@ -26,13 +27,8 @@ final class Batch
     /** @var list<array<string, mixed>> */
     private array $entries = [];
 
-    private int $queries = 0;
-
-    private int $droppedQueries = 0;
-
-    private int $calls = 0;
-
-    private int $droppedCalls = 0;
+    /** @var array<string, int> */
+    private array $counts = ['query' => 0, 'http' => 0];
 
     private float $sentAt;
 
@@ -54,32 +50,14 @@ final class Batch
         return ++$this->seq;
     }
 
-    // A request keeps its first 500 queries and counts the rest.
-    public function takesQuery(): bool
+    // A request keeps its first 500 queries and its first 200 HTTP calls, and counts the rest.
+    public function takes(string $kind): bool
     {
-        if ($this->queries >= self::MAX_QUERIES) {
-            ++$this->droppedQueries;
-
-            return false;
+        if (!isset(self::LIMITS[$kind])) {
+            return true;
         }
 
-        ++$this->queries;
-
-        return true;
-    }
-
-    // A request keeps its first 200 HTTP calls and counts the rest.
-    public function takesCall(): bool
-    {
-        if ($this->calls >= self::MAX_CALLS) {
-            ++$this->droppedCalls;
-
-            return false;
-        }
-
-        ++$this->calls;
-
-        return true;
+        return ++$this->counts[$kind] <= self::LIMITS[$kind];
     }
 
     // The wire format leaves out an optional key without a value.
@@ -122,6 +100,9 @@ final class Batch
     /** @return array{droppedQueries?: int, droppedCalls?: int} */
     public function dropped(): array
     {
-        return \array_filter(['droppedQueries' => $this->droppedQueries, 'droppedCalls' => $this->droppedCalls]);
+        return \array_filter([
+            'droppedQueries' => \max(0, $this->counts['query'] - self::MAX_QUERIES),
+            'droppedCalls' => \max(0, $this->counts['http'] - self::MAX_CALLS),
+        ]);
     }
 }

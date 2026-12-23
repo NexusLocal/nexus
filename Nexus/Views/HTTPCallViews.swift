@@ -109,37 +109,26 @@ private struct CallLine: View {
     @Binding var isOpen: Bool
 
     var body: some View {
-        Button {
-            isOpen.toggle()
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+        OpenRowButton(isOpen: $isOpen) {
+            if let method {
+                Text(verbatim: method)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.secondary)
-
-                if let method {
-                    Text(verbatim: method)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text(verbatim: title)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                EntryTime(milliseconds: milliseconds, isSlow: milliseconds ?? 0 >= HTTPCallMarks.slowMilliseconds)
-
-                if let text = status.text {
-                    Text(verbatim: text)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(status.tone.color)
-                        .fixedSize()
-                }
             }
-            .contentShape(.rect)
+
+            Text(verbatim: title)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            EntryTime(milliseconds: milliseconds, isSlow: HTTPCallMarks.isSlow(milliseconds))
+
+            if let text = status.text {
+                Text(verbatim: text)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(status.tone.color)
+                    .fixedSize()
+            }
         }
-        .buttonStyle(.plain)
         .accessibilityLabel([isOpen ? "Hide" : "Show", method, title, status.text].compactMap { part in part }.joined(separator: " "))
         .entryBox()
     }

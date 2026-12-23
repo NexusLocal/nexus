@@ -373,6 +373,7 @@ struct DumpPageScriptTests {
         #" [ 1 , "é😀" ] "#,
         #"{"a":1}{"b":2}"#,
         #"{"a":"#,
+        "<p>\r\none\n</p>\r\n",
     ])
     func theIndentOfTheJSONOfABodyIsTheIndentOfTheApp(_ text: String) throws {
         let context = try page()

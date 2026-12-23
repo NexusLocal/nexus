@@ -21,6 +21,7 @@ final class LaravelCalls
 
     // A command that runs for a long time keeps only the newest calls without an end.
     private const MAX_OPEN_CALLS = 1000;
+    private const MAX_NESTED_CALLS = 10;
 
     // The calls without an end, the newest last. The key is the object id of the last PSR request of
     // the call. Laravel gives the same object in the event of the end, also in a pool.
@@ -40,13 +41,15 @@ final class LaravelCalls
         $call = self::newest(static fn (OpenCall $open): bool => $attempt !== null && $open->attempt === $attempt);
 
         if ($call === null) {
-            self::settleCallsOf($client);
+            self::settleEndedCalls($client);
             $catcher->watchEnd();
-            $call = new OpenCall(HttpCall::start(), $request, $client, $attempt);
+            $isAwaited = $client !== null && self::property($client, 'async') !== true;
+            $call = new OpenCall(HttpCall::start(), $request, $client, $attempt, $isAwaited);
         }
 
         unset(self::$open[\spl_object_id($call->last)]);
         $call->last = $request;
+        $call->earlierStatistics = self::statisticsOf($client);
         self::$open[\spl_object_id($request)] = $call;
         self::$open = \array_slice(self::$open, -self::MAX_OPEN_CALLS, null, true);
     }
@@ -61,7 +64,7 @@ final class LaravelCalls
             return;
         }
 
-        self::end($event, $end, (string) $answer->getStatusCode(), self::sentRequest($response), static fn (): array => HttpCall::answer($answer->getHeaders(), $answer->getBody(), $answer->getReasonPhrase()));
+        self::end($event, $end, self::sentRequest($response), $answer);
     }
 
     // The event of Laravel 10 has no exception.
@@ -70,7 +73,7 @@ final class LaravelCalls
         $end = \microtime(true);
         $exception = $event->exception ?? null;
 
-        self::end($event, $end, HttpCall::NO_ANSWER, null, static fn (): array => HttpCall::noAnswer($exception instanceof \Throwable ? $exception->getMessage() : null));
+        self::end($event, $end, null, $exception instanceof \Throwable ? $exception->getMessage() : null);
     }
 
     public static function endOpenCalls(): void
@@ -81,15 +84,16 @@ final class LaravelCalls
     }
 
     // A client waits for each call, unless it is asynchronous. So when it starts a new call, its
-    // earlier call ended without an event.
-    private static function settleCallsOf(?object $client): void
+    // earlier call ended without an event. The calls of other clients are open at the same time only
+    // when a call starts inside another call. So a command that runs for a long time keeps few of them,
+    // because each one holds its whole answer.
+    private static function settleEndedCalls(?object $client): void
     {
-        if ($client === null || self::property($client, 'async') === true) {
-            return;
-        }
+        $waiting = \array_filter(self::$open, static fn (OpenCall $call): bool => $call->isAwaited);
+        $newest = \array_slice($waiting, -self::MAX_NESTED_CALLS, null, true);
 
-        foreach (self::$open as $call) {
-            if ($call->client === $client) {
+        foreach ($waiting as $key => $call) {
+            if ($call->client === $client || !isset($newest[$key])) {
                 self::settle($call);
             }
         }
@@ -109,23 +113,23 @@ final class LaravelCalls
         $end = $seconds === null ? null : $call->start['time'] + $seconds;
 
         if ($answer instanceof ResponseInterface && !$error && \intdiv($answer->getStatusCode(), 100) !== 3) {
-            self::send($call, $end, (string) $answer->getStatusCode(), $statistics->getRequest(), static fn (): array => HttpCall::answer($answer->getHeaders(), $answer->getBody(), $answer->getReasonPhrase()));
+            self::send($call, $end, $statistics->getRequest(), $answer);
 
             return;
         }
 
         $message = \is_int($error) && $error > 0 && \function_exists('curl_strerror') ? \curl_strerror($error) : null;
 
-        self::send($call, $end, HttpCall::NO_ANSWER, $call->last, static fn (): array => HttpCall::noAnswer($message));
+        self::send($call, $end, $call->last, $message);
     }
 
     // The statistics of the client belong to its last request. Only Guzzle makes them, so an answer of
     // Http::fake() has none.
-    private static function statistics(OpenCall $call): ?object
+    private static function statistics(OpenCall $call): ?TransferStats
     {
-        $statistics = $call->client === null ? null : self::property($call->client, 'transferStats');
+        $statistics = self::statisticsOf($call->client);
 
-        if (!$statistics instanceof TransferStats) {
+        if ($statistics === null || $statistics === $call->earlierStatistics) {
             return null;
         }
 
@@ -135,13 +139,20 @@ final class LaravelCalls
         return $isOfCall ? $statistics : null;
     }
 
+    private static function statisticsOf(?object $client): ?TransferStats
+    {
+        $statistics = $client === null ? null : self::property($client, 'transferStats');
+
+        return $statistics instanceof TransferStats ? $statistics : null;
+    }
+
     private static function property(object $client, string $name): mixed
     {
         return \Closure::bind(static fn (): mixed => $client->{$name} ?? null, null, $client)();
     }
 
-    /** @param \Closure(): array<string, mixed> $answer */
-    private static function end(object $event, float $end, string $outcome, ?RequestInterface $sent, \Closure $answer): void
+    // The answer is the message of the error, or null, when no answer came.
+    private static function end(object $event, float $end, ?RequestInterface $sent, ResponseInterface|string|null $answer): void
     {
         $request = self::psrRequest($event->request ?? null);
 
@@ -161,22 +172,25 @@ final class LaravelCalls
             unset(self::$open[\spl_object_id($call->last)]);
         }
 
-        self::send($call, $end, $outcome, $sent ?? $request, $answer);
+        self::send($call, $end, $sent ?? $request, $answer);
     }
 
     // A redirected call shows its first request, because the site made that one. Another call shows
     // the request that went out.
-    /** @param \Closure(): array<string, mixed> $answer */
-    private static function send(?OpenCall $call, ?float $end, string $outcome, RequestInterface $sent, \Closure $answer): void
+    private static function send(?OpenCall $call, ?float $end, RequestInterface $sent, ResponseInterface|string|null $answer): void
     {
         $isRedirected = $call !== null && $call->isRedirected();
         $request = $isRedirected ? $call->first : $sent;
 
-        Catcher::instance()->entry('http', static fn (): array => HttpCall::fields($call?->start, $end, $request->getMethod(), (string) $request->getUri(), $outcome, [
-            ...HttpCall::request($request->getHeaders(), $request->getBody()),
-            ...$answer(),
-            'finalAddress' => $isRedirected ? HttpCall::address((string) $sent->getUri()) : null,
-        ]));
+        Catcher::instance()->entry('http', static function () use ($call, $end, $sent, $answer, $isRedirected, $request): array {
+            $hasAnswer = $answer instanceof ResponseInterface;
+
+            return HttpCall::fields($call?->start, $end, $request->getMethod(), (string) $request->getUri(), $hasAnswer ? (string) $answer->getStatusCode() : HttpCall::NO_ANSWER, [
+                ...HttpCall::request($request->getHeaders(), $request->getBody()),
+                ...($hasAnswer ? HttpCall::answer($answer->getHeaders(), $answer->getBody(), $answer->getReasonPhrase()) : HttpCall::noAnswer($answer)),
+                'finalAddress' => $isRedirected ? HttpCall::address((string) $sent->getUri()) : null,
+            ]);
+        });
     }
 
     /** @param \Closure(OpenCall): bool $matches */

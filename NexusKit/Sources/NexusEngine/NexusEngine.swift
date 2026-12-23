@@ -757,7 +757,8 @@ public actor NexusEngine {
             case .requestDumps(let request, let afterNumber):
                 return .caughtDumps(dumpStore.dumps(request: request, afterNumber: afterNumber))
             case .requestEntries(let request, let afterNumber, let kinds):
-                return .caughtDumps(dumpStore.dumps(request: request, afterNumber: afterNumber, kinds: kinds))
+                // The tags of an HTTP call need no bodies, and a request can hold megabytes of them.
+                return .caughtDumps(dumpStore.dumps(request: request, afterNumber: afterNumber, kinds: kinds).map { entry in entry.kind == .http ? entry.withoutTree : entry })
             case .clearCaughtDumps(let place):
                 return clearCaughtDumps(place: place)
             case .removeCaughtDump(let number):

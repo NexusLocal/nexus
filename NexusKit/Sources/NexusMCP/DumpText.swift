@@ -48,21 +48,19 @@ public struct EntryTags: Sendable {
     private let groups: [String: Group]
     private let callCounts: [String: Int]
 
-    public init(_ entries: some Sequence<CaughtDump>) {
-        let queries = entries.filter { entry in entry.kind == .query }
-        let calls = entries.filter { entry in entry.kind == .http }
-        let queryMarks = QueryMarks(queries)
-        let callMarks = HTTPCallMarks(calls)
+    public init(_ entries: [CaughtDump]) {
+        let queryMarks = QueryMarks(entries)
+        let callMarks = HTTPCallMarks(entries)
         var groups: [String: Group] = [:]
         var callCounts: [String: Int] = [:]
 
-        for row in QueryRow.rows(of: queries, marks: queryMarks, query: { query in query }) {
+        for row in QueryRow.rows(of: entries, marks: queryMarks, query: { entry in entry }) {
             for (index, query) in row.entries.enumerated() {
                 groups[query.id] = Group(kind: row.kind, count: row.entries.count, isFirst: index == 0)
             }
         }
 
-        for row in HTTPCallRow.rows(of: calls, marks: callMarks, call: { call in call }) {
+        for row in HTTPCallRow.rows(of: entries, marks: callMarks, call: { entry in entry }) {
             for call in row.entries {
                 callCounts[call.id] = row.entries.count
             }
@@ -442,8 +440,9 @@ public enum DumpText {
         entry.file.map { file in "at \(file)\(entry.line.map { ":\($0)" } ?? "")" }
     }
 
+    // A line end of Windows becomes a normal one, as in LinkRequestText.shownBody.
     private static func withoutLastLineBreaks(_ text: String) -> Substring {
-        var text = Substring(text)
+        var text = Substring(text.replacing("\r\n", with: "\n"))
 
         while text.hasSuffix("\n") {
             text = text.dropLast()

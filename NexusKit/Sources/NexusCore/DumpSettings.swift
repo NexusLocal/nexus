@@ -67,7 +67,7 @@ public struct DumpSettings: Codable, Sendable, Equatable {
 
     // PHP needs the prepend file of Nexus while one of the five kinds is on.
     public var catchesAnything: Bool {
-        catchDumps || catchQueries || catchLogs || catchJobs || catchHTTP
+        CaughtDump.Kind.allCases.contains(where: catches)
     }
 
     // The switch of a kind of entry. dump() and dd() share Catch dumps.

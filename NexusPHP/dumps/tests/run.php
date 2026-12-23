@@ -1359,6 +1359,7 @@ function secretsInAJsonBody(): void
         'JSON inside a text' => ['{"arguments":"{\\"api_key\\":\\"abc\\",\\"page\\":2}"}', '{"arguments":"{\\"api_key\\":\\"<hidden>\\",\\"page\\":2}"}'],
         'JSON inside a text without a secret' => ['{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}', '{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}'],
         'XML inside a text' => ['{"xml":"<a><Password>abc</Password></a>","page":"<b>2</b>"}', '{"xml":"<a><Password><hidden></Password></a>","page":"<b>2</b>"}'],
+        'a page with JSON inside a text' => ['{"html":"<script>{\\"token\\":\\"abc\\"}</script>"}', '{"html":"<script>{\\"token\\":\\"<hidden>\\"}</script>"}'],
         'JSON inside a text that is not valid' => ['{"arguments":"{\\"api_key\\":\\"abc\\q"}', '{"arguments":"<hidden>"}'],
     ];
 
@@ -1387,6 +1388,7 @@ function secretsInAnXmlBody(): void
         'a text with its name in an attribute' => ['<map><entry key="ApiKey">abc</entry><entry key="page">2</entry></map>', '<map><entry key="<hidden>"><hidden></entry><entry key="<hidden>">2</entry></map>'],
         'XML in a CDATA section' => ['<r><![CDATA[<Login><Password>abc</Password><b>1</b></Login>]]></r>', '<r><![CDATA[<Login><Password><hidden></Password><b>1</b></Login>]]></r>'],
         'escaped XML in a text' => ['<r>&lt;Password&gt;abc&lt;/Password&gt; &amp;amp; more</r>', '<r>&lt;Password&gt;&lt;hidden&gt;&lt;/Password&gt; &amp;amp; more</r>'],
+        'attributes without quotes' => ['<form><input type=hidden name=_token value=abc><a apiKey=abc href=/b>1</a></form>', '<form><input type=hidden name=_token value="<hidden>"><a apiKey="<hidden>" href=/b>1</a></form>'],
     ];
 
     foreach ($rows as $name => [$body, $expected]) {
@@ -1414,6 +1416,7 @@ function searchOfALargeBody(): void
         'names' => ['application/json', '['.implode(',', array_fill(0, 20_000, '{"id":1,"name":"tim","apiKey":"abc"}')).']'],
         'elements' => ['text/xml', '<a>'.str_repeat('<b><id>1</id><password>abc</password></b>', 20_000).'</a>'],
         'nested lists' => ['application/json', '{"token":'.str_repeat('[', 200_000).str_repeat(']', 200_000).'}'],
+        'XML in XML' => ['text/xml', '<token>abc</token>'.implode('', array_map(static fn (int $level): string => '&'.str_repeat('amp;', $level).'lt;b/&gt;', range(0, 600)))],
     ];
 
     foreach ($rows as $name => [$type, $body]) {
@@ -1608,11 +1611,19 @@ function batchesByTime(): void
     same([['First.', 'Second.'], ['Third.']], array_map(static fn (array $event): array => array_column($event['entries'], 'text'), $daemon->ofType('entries')), 'A long process sends when 1 second passed since its last send');
 }
 
+// Nexus drops a line that nexusd does not read within 50 ms. A busy Mac can be too slow for lines of
+// 1 MB. The pause file then exists and the test runs again.
 function batchesBySize(): void
 {
-    [, $daemon, $stub] = scenario(['logs' => true]);
-    runCli($stub, [...QUIET, Context::$fixtures.'/cli/batches.php', 'size'], $daemon);
-    $daemon->close();
+    for ($attempt = 1; $attempt <= 5; ++$attempt) {
+        [$folder, $daemon, $stub] = scenario(['logs' => true]);
+        runCli($stub, [...QUIET, Context::$fixtures.'/cli/batches.php', 'size'], $daemon);
+        $daemon->close();
+
+        if (!is_file("{$folder}/dumps/".Transport::PAUSE_FILE)) {
+            break;
+        }
+    }
 
     foreach ($daemon->lines as $line) {
         check(strlen($line) <= Catcher::MAX_LINE_BYTES, 'A line of '.strlen($line).' bytes is above 1 MB.');
@@ -1797,11 +1808,21 @@ function laravelRedirects(WebServer $server): void
 
 function laravelThrownCalls(WebServer $server): void
 {
-    [$busy, $gone, $export] = callsOf($server, 'thrown');
+    [$busy, $gone, $stopped, $export] = callsOf($server, 'thrown');
 
     same(['503', 'Service Unavailable', 'Busy', 250.0], [$busy['detail'], $busy['tree']['reason'], $busy['tree']['body'], $busy['ms']], 'A call whose exception holds the answer shows the answer');
-    same(['404', 'Gone'], [$gone['detail'], $gone['tree']['body']], 'The last call of a client shows its answer too');
+    same(['404', 'Gone'], [$gone['detail'], $gone['tree']['body']], 'The next call of a client shows its own answer');
+    same(['no answer', false, false], [$stopped['detail'], isset($stopped['ms']), isset($stopped['tree']['body'])], 'A call without an answer does not show the answer of the call before it');
     same(['no answer', curl_strerror(18), false], [$export['detail'], $export['tree']['error'], isset($export['tree']['body'])], 'A call that broke off shows the reason');
+}
+
+function laravelManyThrownCalls(WebServer $server): void
+{
+    $calls = callsOf($server, 'manythrown');
+    $numbers = array_map(static fn (array $call): int => (int) basename($call['text']), $calls);
+
+    same([...range(1, 5), 16, ...range(6, 15)], $numbers, 'Only the newest calls without an end event wait for the end of the request');
+    same(['404' => 15, '200' => 1], array_count_values(array_column($calls, 'detail')), 'Each call shows its answer');
 }
 
 function laravelChangedRequests(WebServer $server): void
@@ -2543,7 +2564,8 @@ $webTests = [
         'the first 200 HTTP calls' => laravelCallLimit(...),
         'redirected HTTP calls' => laravelRedirects(...),
         'HTTP calls with an exception that holds the answer' => laravelThrownCalls(...),
-        'HTTP calls that a callback changes' => laravelChangedRequests(...),
+        'many HTTP calls without an end event' => laravelManyThrownCalls(...),
+        'HTTP calls that a callback changes' =>laravelChangedRequests(...),
         'an HTTP call that never ends' => laravelStoppedCall(...),
         'sync jobs with the switch for jobs off' => laravelSyncJobsWithoutJobs(...),
         'Laravel with the switch for HTTP calls off' => laravelCallsSwitchOff(...),

@@ -30,6 +30,7 @@ final class Actions
             'manycalls' => self::manyCalls(new Factory($app->make('events'))),
             'redirects' => self::redirects(new Factory($app->make('events'))),
             'thrown' => self::thrown(new Factory($app->make('events'))),
+            'manythrown' => self::manyThrown(new Factory($app->make('events'))),
             'changed' => self::changed(new Factory($app->make('events'))),
             'stopped' => self::stopped(new Factory($app->make('events'))),
             default => null,
@@ -151,7 +152,8 @@ final class Actions
     }
 
     // Laravel throws an exception with the answer and sends no end event, for example with http_errors.
-    // The first two calls use the same client. The last call breaks off in its answer.
+    // The first three calls use the same client, and the third stops before its answer. The last call
+    // breaks off in its answer.
     private static function thrown(Factory $http): void
     {
         $client = $http->client();
@@ -159,7 +161,18 @@ final class Actions
 
         $client->send([$request()], false, new Response(503, [], 'Busy', 'Service Unavailable'));
         $client->send([$request()], false, new Response(404, [], 'Gone', 'Not Found'));
+        $client->send([$request()], false);
         $http->client()->send([new Request('GET', 'https://api.example/export')], false, new Response(200, [], 'half'), 18);
+    }
+
+    // Each call has a client of its own, as Http::get() makes it.
+    private static function manyThrown(Factory $http): void
+    {
+        for ($number = 1; $number <= 15; ++$number) {
+            $http->client()->send([new Request('GET', "https://api.example/items/{$number}")], false, new Response(404));
+        }
+
+        $http->client()->send([new Request('GET', 'https://api.example/items/16')], new Response(200));
     }
 
     // A callback of the site signs each request.

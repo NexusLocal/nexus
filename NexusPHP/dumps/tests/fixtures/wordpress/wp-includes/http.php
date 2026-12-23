@@ -35,6 +35,10 @@ function wp_remote_request(string $url, array $args = []): array|WP_Error
 
 function wp_fake_answer(string $url, array $args): array|WP_Error
 {
+    if (str_contains($url, 'slow.example')) {
+        exit;
+    }
+
     if (str_contains($url, 'down.example')) {
         return new WP_Error('http_request_failed', 'cURL error 6: Could not resolve host: down.example');
     }

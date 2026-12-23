@@ -324,8 +324,13 @@ struct DumpsCommand: AsyncParsableCommand {
         return String(shown)
     }
 
+    // The Unicode category "control" without the line end and the tab.
     private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
-        scalar.properties.generalCategory == .control && scalar != "\n" && scalar != "\t"
+        switch scalar.value {
+        case 0x09, 0x0A: false
+        case 0x00...0x1F, 0x7F...0x9F: true
+        default: false
+        }
     }
 }
 
@@ -396,11 +401,7 @@ struct KnownEntries {
         var numbers = Set(known.map(\.number))
         let added = new
             .filter { entry in EntryTags.kinds.contains(entry.kind) && numbers.insert(entry.number).inserted }
-            .map { entry in
-                var plain = entry
-                plain.treeJSON = nil
-                return plain
-            }
+            .map(\.withoutTree)
 
         return (known + added).filter { entry in entry.number >= firstNumber }.sorted { $0.number < $1.number }
     }

@@ -654,6 +654,29 @@ struct OpenedRows {
     }
 }
 
+// The line of a group of queries or of an HTTP call. A click opens and closes the row.
+struct OpenRowButton<Content: View>: View {
+    @Binding var isOpen: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Button {
+            isOpen.toggle()
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .foregroundStyle(.secondary)
+
+                content
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // One dump: the file and the line, the kind of call, the copy button and the tree. Without a tree
 // the box shows the text of CliDumper.
 private struct DumpBox: View {
@@ -802,21 +825,11 @@ private struct QueryGroupBox: View {
             .font(.callout)
 
             VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    isOpen.toggle()
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                            .foregroundStyle(.secondary)
-                        Text(sql)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(.rect)
+                OpenRowButton(isOpen: $isOpen) {
+                    Text(sql)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(isOpen ? "Hide the queries" : "Show the queries")
 
                 if isOpen {

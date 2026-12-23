@@ -309,6 +309,13 @@ struct DumpTextTests {
         #expect(DumpText.lines(of: withoutData, tags: EntryTags([withoutData]), locale: Self.posix).count == 1)
     }
 
+    @Test func eachLineOfAnAnswerWithTheLineEndsOfWindowsHasItsIndent() throws {
+        let call = try Self.failedPayment(body: "<p>\r\nBusy\r\n</p>\r\n")
+
+        #expect(DumpText.lines(of: call, tags: EntryTags([call]), locale: Self.posix).dropFirst() == ["    <p>", "    Busy", "    </p>"])
+        #expect(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full(), locale: Self.posix).suffix(4) == ["      <p>", "      Busy", "      </p>", ""])
+    }
+
     @Test(arguments: [(2000, false), (2001, true)])
     func aFailedCallShowsAtMostTheFirst2000CharactersOfItsAnswer(length: Int, isCut: Bool) throws {
         let call = try Self.failedPayment(body: String(repeating: "é", count: length))

@@ -116,11 +116,7 @@ final class Catcher
             return;
         }
 
-        if ($kind === 'query' && !$this->batch()->takesQuery()) {
-            return;
-        }
-
-        if ($kind === 'http' && !$this->batch()->takesCall()) {
+        if (!$this->batch()->takes($kind)) {
             return;
         }
 

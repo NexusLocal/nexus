@@ -26,7 +26,7 @@ import Foundation
 // dumps and read_dumps decode the tree of an entry that they show. The PHP side sends no tree of a
 // value when its JSON is larger than 512 KB.
 public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable, CaseIterable {
         case dump
         case dd
         case query
@@ -176,9 +176,17 @@ public struct CaughtDump: Codable, Sendable, Equatable, Identifiable {
         return detail.map(Self.phpErrorDetails.contains) ?? false
     }
 
-    // A tree that does not decode gives nil. The app then shows the text.
+    // The tree of a dump and the bodies of an HTTP call can be large. Many readers do not need them.
+    public var withoutTree: CaughtDump {
+        var plain = self
+        plain.treeJSON = nil
+        return plain
+    }
+
+    // A tree that does not decode gives nil. The app then shows the text. The tree of an HTTP call is
+    // no value of PHP.
     public func decodedTree() -> DumpNode? {
-        guard let treeJSON else {
+        guard kind != .http, let treeJSON else {
             return nil
         }
 
@@ -840,7 +848,7 @@ public struct DumpBlock: Codable, Sendable, Hashable {
             switch self {
             case .varDumperFormat: [.dump, .dd]
             case .savequeries: [.query]
-            case .userIni: [.dump, .dd, .query, .log, .job, .http]
+            case .userIni: Set(CaughtDump.Kind.allCases)
             }
         }
     }

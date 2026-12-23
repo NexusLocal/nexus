@@ -770,8 +770,10 @@ extension NexusEngineTests {
             let changed = await events.next { $0.dumpChanges?.changed.first?.id == "page" }?.dumpChanges?.changed.first
             let entries = await engine.handle(.requestEntries(request: "page", afterNumber: 0, kinds: [.http]))
 
-            guard case .caughtDumps(let calls) = entries else {
-                Issue.record("no entries: \(entries)")
+            let allEntries = await engine.handle(.requestDumps(request: "page", afterNumber: 0))
+
+            guard case .caughtDumps(let calls) = entries, case .caughtDumps(let callsWithBodies) = allEntries else {
+                Issue.record("no entries: \(entries) \(allEntries)")
                 return
             }
 
@@ -781,7 +783,8 @@ extension NexusEngineTests {
             #expect(changed?.httpMilliseconds == 200)
             #expect(changed?.site == "shop.test")
             #expect(calls.map(\.detail) == ["200", "422"])
-            #expect(calls.last?.decodedCall()?.reason == "Unprocessable Content")
+            #expect(calls.allSatisfy { call in call.treeJSON == nil })
+            #expect(callsWithBodies.last?.decodedCall()?.reason == "Unprocessable Content")
             #expect(removed == .done(message: "Nexus removed the HTTP call."))
             #expect(await engine.dumpList(place: nil).requests.first?.httpCount == 1)
         }

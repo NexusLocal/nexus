@@ -24,11 +24,9 @@ nonisolated struct ShownDump: Identifiable, Sendable {
     }
 
     init(_ dump: CaughtDump, projectFolder: String?) {
-        var entry = dump
-        entry.treeJSON = nil
-        self.entry = entry
+        entry = dump.withoutTree
         source = dump.file.map { Self.shortPath(of: $0, in: projectFolder) + (dump.line.map { ":\($0)" } ?? "") }
-        tree = dump.kind == .http ? nil : dump.decodedTree()
+        tree = dump.decodedTree()
         callData = dump.decodedCall()
     }
 

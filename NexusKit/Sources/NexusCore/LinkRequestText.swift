@@ -185,14 +185,22 @@ public enum LinkRequestText {
     }
 
     // The text of a body as the views show it: the indented JSON when the text starts with { or [
-    // and is JSON, else the text itself.
+    // and is JSON, else the text itself. A line end of Windows becomes a normal one. Swift sees \r\n as
+    // one character, so a split at \n would keep such a text on one line.
     public static func shownBody(_ text: String) -> String {
         let first = text.utf8.first { byte in !isJSONSpace(byte) }
+        let mayBeJSON = first == UInt8(ascii: "{") || first == UInt8(ascii: "[")
 
-        guard first == UInt8(ascii: "{") || first == UInt8(ascii: "[") else {
-            return text
+        return (mayBeJSON ? indentedJSON(text) : nil) ?? text.replacing("\r\n", with: "\n")
+    }
+
+    // The same text in parts of at most lineLimit lines, for the app. SwiftUI needs about 1 second for
+    // the layout of a body of 64 KB in one text. With parts it needs only the parts on the screen.
+    public static func shownBodyParts(_ text: String, lineLimit: Int = 200) -> [String] {
+        let lines = shownBody(text).split(separator: "\n", omittingEmptySubsequences: false)
+
+        return stride(from: 0, to: lines.count, by: lineLimit).map { start in
+            lines[start..<min(start + lineLimit, lines.count)].joined(separator: "\n")
         }
-
-        return indentedJSON(text) ?? text
     }
 }

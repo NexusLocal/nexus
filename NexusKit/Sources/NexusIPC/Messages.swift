@@ -1530,7 +1530,8 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     // higher number. So it comes too.
     case requestDumps(request: String, afterNumber: Int)
     // The same with only the entries of these kinds. nexus dumps reads only the queries and the HTTP
-    // calls of a request for their tags. So the trees of its dumps and log lines stay in nexusd.
+    // calls of a request for their tags. So the trees of its dumps and log lines stay in nexusd. The
+    // headers and the bodies of its HTTP calls stay there too.
     case requestEntries(request: String, afterNumber: Int, kinds: Set<CaughtDump.Kind>)
     case clearCaughtDumps(place: DumpPlace?)
     // number is the number of the dump in the store. A request without dumps goes from the list.
