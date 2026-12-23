@@ -21,7 +21,7 @@ import Foundation
 // - http: label is the method in upper case. text is the address with hidden secrets. detail is the
 //   status, "no answer" for a failed connection or "not awaited" for a call of WordPress that waits
 //   for no answer. milliseconds is the time until the answer. treeJSON holds the headers and the
-//   bodies (HTTPCallData).
+//   bodies (HTTPCallData). ref is a mark of the real address when PHP hid a secret in text.
 // nexusd keeps a tree as the text that PHP sent and never decodes it. The app, the web page, nexus
 // dumps and read_dumps decode the tree of an entry that they show. The PHP side sends no tree of a
 // value when its JSON is larger than 512 KB.

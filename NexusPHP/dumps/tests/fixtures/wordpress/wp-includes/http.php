@@ -55,5 +55,18 @@ function wp_fake_answer(string $url, array $args): array|WP_Error
         'response' => ['code' => 201, 'message' => 'Created'],
         'cookies' => [],
         'filename' => $args['filename'],
+        'http_response' => new WP_HTTP_Requests_Response($url, str_contains($url, 'moved.example')),
     ];
+}
+
+final class WP_HTTP_Requests_Response
+{
+    public function __construct(private readonly string $url, private readonly bool $isRedirected)
+    {
+    }
+
+    public function get_response_object(): object
+    {
+        return (object) ['url' => $this->isRedirected ? 'https://new.example/?token=abc' : $this->url, 'redirects' => $this->isRedirected ? 1 : 0];
+    }
 }

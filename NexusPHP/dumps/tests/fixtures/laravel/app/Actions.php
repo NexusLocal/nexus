@@ -28,6 +28,9 @@ final class Actions
             'stream' => self::stream(new Factory($app->make('events'))),
             'parallel' => self::parallel(new Factory($app->make('events'))),
             'manycalls' => self::manyCalls(new Factory($app->make('events'))),
+            'redirects' => self::redirects(new Factory($app->make('events'))),
+            'changed' => self::changed(new Factory($app->make('events'))),
+            'stopped' => self::stopped(new Factory($app->make('events'))),
             default => null,
         };
     }
@@ -132,5 +135,33 @@ final class Actions
         for ($number = 1; $number <= 212; ++$number) {
             $http->send(new Request('GET', "https://stock.example/items/{$number}"), new Response(200));
         }
+    }
+
+    // The second call gets no end event, as too many redirects in Laravel. The third call uses the
+    // same client.
+    private static function redirects(Factory $http): void
+    {
+        $client = $http->client();
+        $order = new Request('POST', 'https://api.example/orders', [], '{"id":7}');
+
+        $client->send([$order, new Request('GET', 'https://api.example/login?token=abc')], new Response(200, [], 'Log in', 'OK'));
+        $client->send([new Request('GET', 'https://api.example/loop'), new Request('GET', 'https://api.example/loop/1')], false);
+        $client->send([new Request('GET', 'https://api.example/items')], new Response(200));
+    }
+
+    // A callback of the site signs each request.
+    private static function changed(Factory $http): void
+    {
+        $sign = static fn (Request $request): Request => new Request($request->getMethod(), $request->getUri(), ['X-Date' => ['today']]);
+
+        $http->client($sign)->send([new Request('GET', 'https://signed.example/items')], new Response(200));
+        $http->client($sign)->send([new Request('GET', 'https://signed.example/down')], new \RuntimeException('The time is up.'));
+    }
+
+    private static function stopped(Factory $http): void
+    {
+        $http->start(new Request('GET', 'https://slow.example/export'), new Response(200));
+
+        exit;
     }
 }

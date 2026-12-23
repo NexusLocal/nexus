@@ -436,8 +436,12 @@ public struct NexusToolbox: MCPHandler {
             try await caughtEntries(of: group, agent: agent)
         } text: { request, entries in
             let tags = EntryTags(entries)
-            let lines = [DumpText.header(of: request, now: now(), times: times)] + DumpText.details(of: request, id: true)
-            return (lines + entries.flatMap { entry in DumpText.lines(of: entry, tags: tags, callDetail: requestID == nil ? .failure : .full) }).joined(separator: "\n")
+            let head = ([DumpText.header(of: request, now: now(), times: times)] + DumpText.details(of: request, id: true)).joined(separator: "\n")
+            let lines = requestID == nil
+                ? entries.flatMap { entry in DumpText.lines(of: entry, tags: tags) }
+                : DumpText.fullLines(of: entries, tags: tags, room: Self.dumpTextLimit - head.count - 1)
+
+            return ([head] + lines).joined(separator: "\n")
         }
 
         notes += Self.leftOutNote(requests.count - blocks.count)

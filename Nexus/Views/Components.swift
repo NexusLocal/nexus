@@ -1048,6 +1048,7 @@ struct HeaderLine: View {
     var truncation: Text.TruncationMode?
     var link: URL?
     var color: Color?
+    var weight = Font.Weight.regular
     var action: (help: String, perform: () -> Void)?
 
     var body: some View {
@@ -1082,6 +1083,7 @@ struct HeaderLine: View {
 
     private var valueText: some View {
         Text(value)
+            .fontWeight(weight)
             .lineLimit(truncation == nil ? nil : 1)
             .truncationMode(truncation ?? .tail)
     }

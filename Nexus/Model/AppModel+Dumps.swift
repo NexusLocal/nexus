@@ -2,16 +2,18 @@ import AppKit
 import NexusCore
 import NexusIPC
 
-// An entry of the open request as the screen shows it: a dump, a query, a log line or a job row.
-// The tree decodes outside the main thread, because one request can hold up to 10 MB of dumps. An
-// entry without a tree shows its text. source is the file from the project folder of the request,
-// with the line. entry keeps the other values without the JSON of the tree. So the marks of the
-// queries come from the same code as in nexusd.
+// An entry of the open request as the screen shows it: a dump, a query, an HTTP call, a log line or
+// a job row. The tree decodes outside the main thread, because one request can hold up to 10 MB of
+// dumps. An entry without a tree shows its text. The tree of an HTTP call holds its headers and
+// bodies, in callData. source is the file from the project folder of the request, with the line.
+// entry keeps the other values without the JSON of the tree. So the marks of the queries and the
+// HTTP calls come from the same code as in nexusd.
 @dynamicMemberLookup
 nonisolated struct ShownDump: Identifiable, Sendable {
     let entry: CaughtDump
     let source: String?
     let tree: DumpNode?
+    let callData: HTTPCallData?
 
     var id: String {
         entry.id
@@ -26,7 +28,8 @@ nonisolated struct ShownDump: Identifiable, Sendable {
         entry.treeJSON = nil
         self.entry = entry
         source = dump.file.map { Self.shortPath(of: $0, in: projectFolder) + (dump.line.map { ":\($0)" } ?? "") }
-        tree = dump.decodedTree()
+        tree = dump.kind == .http ? nil : dump.decodedTree()
+        callData = dump.decodedCall()
     }
 
     // A file outside the project folder keeps its full path.
@@ -39,13 +42,14 @@ nonisolated struct ShownDump: Identifiable, Sendable {
     }
 }
 
-// The entries of the open request for the tabs: the entries of each tab, and the rows of the
-// Queries tab with the marks of the queries. They change only with the entries. So a draw of a tab
-// does not sort or mark the entries again.
+// The entries of the open request for the tabs: the entries of each tab, the rows of the Queries tab
+// with the marks of the queries, and the rows of the HTTP calls tab. They change only with the
+// entries. So a draw of a tab does not sort or mark the entries again.
 struct OpenEntries {
     private(set) var byTab: [DumpEntryTab: [ShownDump]] = [:]
     private(set) var queryMarks = QueryMarks([CaughtDump]())
     private(set) var queryRows: [QueryRow<ShownDump>] = []
+    private(set) var callRows: [HTTPCallRow<ShownDump>] = []
 
     init() {}
 
@@ -55,6 +59,9 @@ struct OpenEntries {
         let queries = byTab[.queries] ?? []
         queryMarks = QueryMarks(queries.map(\.entry))
         queryRows = QueryRow.rows(of: queries, marks: queryMarks) { shown in shown.entry }
+
+        let calls = byTab[.httpCalls] ?? []
+        callRows = HTTPCallRow.rows(of: calls, marks: HTTPCallMarks(calls.map(\.entry))) { shown in shown.entry }
     }
 
     func entries(of tab: DumpEntryTab) -> [ShownDump] {

@@ -237,12 +237,22 @@ final class Catcher
         $this->fatal = true;
     }
 
+    // An HTTP call can stay open until PHP stops, for example at a timeout. So Nexus also needs the end
+    // of a request that sent nothing yet.
+    public function watchEnd(): void
+    {
+        if (!isTestRun($_SERVER)) {
+            $this->startSending();
+        }
+    }
+
     public function finish(): void
     {
         $fatal = $this->fatal || self::isFatal(\error_get_last());
 
         try {
             $this->endOpenJobs();
+            self::endOpenCalls();
             $this->flush();
 
             if (!$this->batch()->wasSent()) {
@@ -298,19 +308,34 @@ final class Catcher
         return $this->outer === [] ? null : $this->batch;
     }
 
-    // A worker sends and forgets each job at its end. So its memory stays the same.
+    // A worker sends and forgets each job at its end. So its memory stays the same. With Catch queue
+    // jobs off a job shows only when it has an entry.
     private function closeJob(string $outcome): void
     {
+        self::endOpenCalls();
+
         $job = $this->batch();
         $this->flush();
-        $this->send('end', [
-            'status' => null,
-            'exit' => null,
-            'duration' => self::since($job->request['started']),
-            'outcome' => $outcome,
-        ] + $job->dropped());
+
+        if ($job->wasSent() || catches('jobs')) {
+            $this->send('end', [
+                'status' => null,
+                'exit' => null,
+                'duration' => self::since($job->request['started']),
+                'outcome' => $outcome,
+            ] + $job->dropped());
+        }
 
         $this->batch = \array_pop($this->outer);
+    }
+
+    private static function endOpenCalls(): void
+    {
+        foreach ([LaravelCalls::class, WordPress::class] as $class) {
+            if (\class_exists($class, false)) {
+                $class::endOpenCalls();
+            }
+        }
     }
 
     private static function since(mixed $started): float

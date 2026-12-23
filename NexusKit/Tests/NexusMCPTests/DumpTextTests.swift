@@ -322,7 +322,7 @@ struct DumpTextTests {
     @Test func theFullFormOfACallShowsItsHeadersAndItsBodies() throws {
         let call = try Self.failedPayment(body: #"{"error":"The amount is too low."}"#)
 
-        #expect(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full, locale: Self.posix) == [
+        #expect(DumpText.fullLines(of: [call], tags: EntryTags([call]), room: 60_000, locale: Self.posix) == [
             "  http  312 ms  failed  POST https://payments.example/v2/payments  422  at \(Self.service):57",
             "    Request headers",
             "      Accept: application/json",
@@ -346,13 +346,30 @@ struct DumpTextTests {
         let broken = CaughtDump(requestID: "r1", seq: 1, time: Self.started, kind: .http, label: "GET", text: "https://api.example/", treeJSON: #"{"requestHeaders":[["#, detail: "200")
 
         func detail(of call: CaughtDump) -> [String] {
-            Array(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full, locale: Self.posix).dropFirst())
+            Array(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full(), locale: Self.posix).dropFirst())
         }
 
         #expect(detail(of: streamed) == ["    Data", "      [This call has no data.]", "    Answer  200 · text/event-stream", "    Answer data", "      [\(HTTPCallText.streamedAnswer)]"])
         #expect(detail(of: noAnswer) == ["    Data", "      [This call has no data.]", "    Answer  no answer · Could not resolve host"])
         #expect(detail(of: notAwaited) == ["    Data", "      [This call has no data.]", "    Answer  not awaited", "      [\(HTTPCallText.notAwaited)]"])
         #expect(detail(of: broken) == ["    [\(HTTPCallText.noDetail)]"])
+    }
+
+    @Test(arguments: [
+        ([], 100, Int.max),
+        ([40, 60], 100, .max),
+        ([10, 500, 500], 100, 45),
+        ([10, 20, 500], 100, 70),
+        ([500], 0, 0),
+    ])
+    func theSmallBodiesLeaveTheirRoomToTheLargeBodies(sizes: [Int], room: Int, limit: Int) {
+        #expect(DumpText.sharedLimit(of: sizes, room: room) == limit)
+    }
+
+    @Test func aRedirectedCallShowsTheAddressOfItsAnswer() throws {
+        let call = try Self.call(data: HTTPCallData(reason: "OK", finalAddress: "https://api.example/login"))
+
+        #expect(DumpText.lines(of: call, tags: EntryTags([call]), callDetail: .full(), locale: Self.posix).contains("    Answer  200 OK · https://api.example/login"))
     }
 
     @Test func theJSONLineOfACallHoldsItsMarksAndItsTree() throws {

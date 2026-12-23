@@ -42,13 +42,15 @@ extension AppModel {
     // first event of nexusd.
     // The state link adds the requests of a public link of shop.test (group 4, 4f, frame "Dumps ·
     // Public link"). All Catch switches are off in it. So the list shows because of the link.
+    // The state http adds the request of the frames "Dumps HTTP Calls" and "Dumps HTTP Call".
     static func sampleDumpList(_ state: String? = nil) -> DumpList {
         let catches = state != "off" && state != "link"
-        let settings = DumpSettings(catchDumps: catches, catchQueries: catches, catchLogs: catches, catchJobs: catches, pageMode: .automatic, commands: true)
+        let settings = DumpSettings(catchDumps: catches, catchQueries: catches, catchLogs: catches, catchJobs: catches, catchHTTP: catches, pageMode: .automatic, commands: true)
         let blocked = state == "blocked" ? sampleDumpBlocks : []
         let problem = state == "problem" ? "Nexus catches no dumps, because it cannot copy the PHP library of the dump viewer from the app. The activity log has the reason." : nil
         let requests = switch state ?? "" {
         case "jobs": sampleJobRequests + sampleDumpRequests
+        case "http": sampleCallRequests + sampleDumpRequests
         case "link": sampleLinkRequests + sampleDumpRequests
         default: sampleDumpRequests
         }
@@ -144,10 +146,17 @@ extension AppModel {
         DumpedRequest(id: "sample-action", kind: .job, target: "woocommerce_cleanup_draft_orders", root: home("~/Development/blog"), site: "blog.test", started: today(13, 45, 0), duration: 0.085, placeHost: "blog.test", projectFolder: home("~/Development/blog"), job: JobRun(system: .action, name: "woocommerce_cleanup_draft_orders", queue: "woocommerce", uuid: "4711", attempt: 1, outcome: .done, command: "wp-cron.php")),
     ].map { request in counted(request) }
 
+    // The requests of the frames "Dumps HTTP Calls" and "Dumps HTTP Call" that the state http adds.
+    private static let sampleCallRequests = [
+        DumpedRequest(id: "sample-place-order", kind: .http, method: "POST", target: "/orders", url: "https://shop.test/orders", host: "shop.test", root: home("~/Development/shop/public"), site: "shop.test", started: today(14, 41, 16), status: 200, duration: 2.1, placeHost: "shop.test", projectFolder: home("~/Development/shop"), droppedCalls: 12),
+        DumpedRequest(id: "sample-assistant", kind: .http, method: "POST", target: "/assistant", url: "https://shop.test/assistant", host: "shop.test", root: home("~/Development/shop/public"), site: "shop.test", started: today(14, 40, 2), status: 200, duration: 0.7, placeHost: "shop.test", projectFolder: home("~/Development/shop")),
+    ].map { request in counted(request) }
+
     private static func counted(_ request: DumpedRequest) -> DumpedRequest {
         let entries = sampleEntries(of: request)
         var header = request
         var queries = QueryTally()
+        var callTime = TimeTally()
 
         for entry in entries {
             header.count(entry, by: 1)
@@ -155,10 +164,15 @@ extension AppModel {
             if entry.kind == .query {
                 queries.add(entry, pattern: QueryMarks.pattern(of: entry))
             }
+
+            if entry.kind == .http {
+                callTime.change(entry.milliseconds, by: 1)
+            }
         }
 
         header.hasDD = entries.contains { entry in entry.kind == .dd }
         header.queryMilliseconds = queries.milliseconds
+        header.httpMilliseconds = callTime.milliseconds
         header.marks = queries.marks
         header.lastSeq = entries.count
         header.firstSeq = 1
@@ -168,9 +182,9 @@ extension AppModel {
     }
 
     // The entries as nexusd gives them, with the tree as JSON text: the dumps first, then the
-    // queries, the log lines and the job rows.
+    // queries, the HTTP calls, the log lines and the job rows.
     static func sampleDumps(of requestID: String) -> [CaughtDump] {
-        guard let request = (sampleDumpRequests + sampleJobRequests + sampleLinkRequests).first(where: { $0.id == requestID }) else {
+        guard let request = (sampleDumpRequests + sampleJobRequests + sampleCallRequests + sampleLinkRequests).first(where: { $0.id == requestID }) else {
             return []
         }
 
@@ -187,12 +201,14 @@ extension AppModel {
         }
 
         return (dumps + (sampleEntryContents[request.id] ?? [])).enumerated().map { index, content in
-            let tree = content.tree.flatMap { tree in try? JSONEncoder().encode(tree) }.map { json in String(decoding: json, as: UTF8.self) }
+            let json = content.tree.flatMap { tree in try? JSONEncoder().encode(tree) } ?? content.call.flatMap { call in try? JSONEncoder().encode(call) }
+            let tree = json.map { json in String(decoding: json, as: UTF8.self) }
             return CaughtDump(requestID: request.id, seq: index + 1, time: request.started.addingTimeInterval(0.02 * Double(index + 1)), kind: content.kind, file: "\(folder)/\(content.file)", line: content.line, label: content.label, text: content.text, treeJSON: tree, milliseconds: content.milliseconds, pattern: content.pattern, detail: content.detail, ref: content.ref, number: index + 1)
         }
     }
 
-    // A query, a log line or a job row of the sample data. The file is in the project folder.
+    // A query, an HTTP call, a log line or a job row of the sample data. The file is in the project
+    // folder.
     private struct SampleEntry {
         var kind: CaughtDump.Kind
         var file: String
@@ -200,6 +216,7 @@ extension AppModel {
         var label: String?
         var text: String
         var tree: DumpNode?
+        var call: HTTPCallData?
         var milliseconds: Double?
         var pattern: String?
         var detail: String?
@@ -216,7 +233,33 @@ extension AppModel {
         static func job(_ file: String, _ line: Int, _ state: String, _ name: String, detail: String, milliseconds: Double? = nil, ref: String? = nil) -> SampleEntry {
             SampleEntry(kind: .job, file: file, line: line, label: state, text: name, milliseconds: milliseconds, detail: detail, ref: ref)
         }
+
+        static func call(_ file: String, _ line: Int, _ method: String, _ address: String, _ milliseconds: Double?, _ detail: String, _ data: HTTPCallData = jsonAnswer(#"{"ok":true}"#)) -> SampleEntry {
+            SampleEntry(kind: .http, file: file, line: line, label: method, text: address, call: data, milliseconds: milliseconds, detail: detail)
+        }
     }
+
+    private static func jsonAnswer(_ body: String) -> HTTPCallData {
+        HTTPCallData(requestHeaders: [HTTPCallData.Header(name: "Accept", value: "application/json")], reason: "OK", type: "application/json", bytes: body.utf8.count, body: body)
+    }
+
+    private static let failedPayment: HTTPCallData = {
+        let payment = #"{"amount":"0.00","currency":"EUR","order":1042}"#
+        let answer = #"{"error":"The amount must be higher than 0.00.","field":"amount"}"#
+
+        return HTTPCallData(
+            requestHeaders: [HTTPCallData.Header(name: "Accept", value: "application/json"), HTTPCallData.Header(name: "Content-Type", value: "application/json"), HTTPCallData.Header(name: "Authorization", value: nil)],
+            requestBody: payment,
+            requestType: "application/json",
+            requestBytes: payment.utf8.count,
+            reason: "Unprocessable Content",
+            type: "application/json",
+            bytes: answer.utf8.count,
+            body: answer
+        )
+    }()
+
+    private static let assistantQuestion = #"{"model":"assistant-2","max_tokens":1024,"stream":true}"#
 
     // Laravel sends each query with its pattern. WordPress does not. The pattern of the sample
     // replaces each value, also the values that Laravel does not bind, such as a limit.
@@ -244,12 +287,29 @@ extension AppModel {
             laravel(checkout, 66, "insert into `cart_events` (`cart_id`, `type`, `created_at`) values (1287, 'checkout', '2026-11-13 14:32:08')", 2.3),
             laravel(checkout, 70, "update `carts` set `checked_out_at` = '2026-11-13 14:32:08' where `id` = 1287", 1.6),
             laravel("app/Http/Middleware/StartSession.php", 44, "update `sessions` set `last_activity` = 1763040728 where `id` = 'Xk3Pq'", 1.1),
+            .call("app/Services/PriceApi.php", 52, "GET", "https://prices.example/v2", 92, "200"),
             .log("app/Services/PriceApi.php", 58, "warning", "The price API answered slowly.", detail: "stack", context: DumpNode(kind: .array, count: 2, children: [
                 item("url", .string, "https://prices.example.com/v2"),
                 item("seconds", .float, "1.24"),
             ])),
             .job(checkout, 63, "queued", "App\\Jobs\\SendOrderMail", detail: "redis · default", ref: sampleMailJob),
             .job(checkout, 61, "sync", "App\\Jobs\\UpdateStock", detail: "sync", milliseconds: 12),
+        ],
+        "sample-place-order": (1...8).map { index -> SampleEntry in
+            laravel(orders, 60 + index, "update `order_lines` set `position` = \(index) where `id` = \(200 + index)", 0.6)
+        } + [
+            .call("app/Services/PostcodeService.php", 29, "GET", "https://postcodes.example/v1/NL/3511AB", 84, "200"),
+            .call("app/Services/ExchangeRates.php", 18, "GET", "https://rates.example/latest?base=EUR", 41, "200"),
+            .call("app/Services/ExchangeRates.php", 18, "GET", "https://rates.example/latest?base=EUR", 38, "200"),
+            .call("app/Services/StockService.php", 41, "GET", "https://stock.example/api/items/1042", 1_400, "200"),
+            .call("app/Services/PaymentService.php", 57, "POST", "https://payments.example/v2/payments", 312, "422", failedPayment),
+            .log("app/Services/PaymentService.php", 61, "error", "The payment of order 1042 failed.", detail: "stack"),
+            .job(orders, 71, "queued", "App\\Jobs\\SendOrderMail", detail: "redis · default"),
+        ],
+        "sample-assistant": [
+            .call("app/Services/AssistantService.php", 74, "POST", "https://assistant.example/v1/messages", 640, "200", HTTPCallData(requestHeaders: [HTTPCallData.Header(name: "x-api-key", value: nil)], requestBody: assistantQuestion, requestType: "application/json", requestBytes: assistantQuestion.utf8.count, reason: "OK", type: "text/event-stream", streamed: true)),
+            .call("app/Services/CrmService.php", 33, "GET", "https://crm.example/api/contacts", 31, "no answer", HTTPCallData(requestHeaders: [HTTPCallData.Header(name: "Accept", value: "application/json")], error: "Could not resolve host: crm.example")),
+            .call("wp-content/plugins/ping/ping.php", 12, "POST", "https://ping.example/", nil, "not awaited", HTTPCallData()),
         ],
         "sample-mail-job": [
             laravel("app/Jobs/SendOrderMail.php", 31, "select * from `orders` where `id` = 1042 limit 1", 0.9),

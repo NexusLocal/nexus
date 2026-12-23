@@ -4,9 +4,9 @@ import NexusIPC
 import SwiftUI
 
 // The Dumps screen (part 8, and part 2 of the dump viewer): the settings of the dump viewer, and
-// the requests, commands and jobs of the sites with their dumps, queries, log lines and job rows.
-// The design is the frame "Dumps" in nexus.pen, with "Dumps Queries", "Dumps Log Lines", "Dumps
-// Jobs" and the states of "Dumps States".
+// the requests, commands and jobs of the sites with their dumps, queries, HTTP calls, log lines and
+// job rows. The design is the frame "Dumps" in nexus.pen, with "Dumps Queries", "Dumps HTTP Calls",
+// "Dumps Log Lines", "Dumps Jobs" and the states of "Dumps States".
 struct DumpsScreen: View {
     @Environment(AppModel.self) private var model
 
@@ -79,7 +79,7 @@ private struct DumpsForm: View {
                 model.clearDumps()
             }
         } message: {
-            Text("This removes their dumps, queries, log lines and jobs. You cannot get them back.")
+            Text("This removes their dumps, queries, HTTP calls, log lines and jobs. You cannot get them back.")
         }
     }
 
@@ -122,6 +122,11 @@ private struct DumpSettingsSection: View {
             Toggle(isOn: setting(\.catchQueries)) {
                 Text("Catch queries")
                 Text("Each database query of Laravel and WordPress sites, with its time and its line in your code. Nexus marks slow, duplicate and N+1 queries. Each query makes a page a little slower, so this is off by default.")
+            }
+
+            Toggle(isOn: setting(\.catchHTTP)) {
+                Text("Catch HTTP calls")
+                Text("The requests of your application to other servers. Laravel: its Http client. WordPress: functions such as wp_remote_get(). Nexus marks failed, slow and duplicate calls. A package with its own client does not show here.")
             }
 
             Toggle(isOn: setting(\.catchLogs)) {
@@ -388,10 +393,10 @@ private struct DumpDetail: View {
                 }
 
                 if request.publicLink == nil || hasEntries {
-                    if tab == .queries {
-                        OpenQueries(droppedQueries: request.droppedQueries)
-                    } else {
-                        OpenTabEntries(tab: tab)
+                    switch tab {
+                    case .queries: OpenQueries(droppedQueries: request.droppedQueries)
+                    case .httpCalls: OpenCalls(droppedCalls: request.droppedCalls)
+                    case .dumps, .logs, .jobs: OpenTabEntries(tab: tab)
                     }
                 }
             }
@@ -508,10 +513,10 @@ private struct DumpJobHead: View {
     }
 }
 
-// One segment for each kind that the request has. The time of all queries is on the right of the
-// Queries tab. The grouped Form keeps its rows narrow. So four tabs and the time can be too wide
-// for the pane, and a wider bar would make the whole section wider. The time then goes under the
-// tabs, and then the tabs get smaller.
+// One segment for each kind that the request has. The time of all queries or of all HTTP calls is on
+// the right of its tab. The grouped Form keeps its rows narrow. So five tabs and the time can be too
+// wide for the pane, and a wider bar would make the whole section wider. The time then goes under
+// the tabs, and then the tabs get smaller.
 private struct DumpTabBar: View {
     @Environment(AppModel.self) private var model
     let request: DumpedRequest
@@ -555,16 +560,24 @@ private struct DumpTabBar: View {
     }
 
     @ViewBuilder private var total: some View {
-        if tab == .queries {
-            Text(DumpEntryText.queryTotal(of: request))
+        if let text = totalText {
+            Text(text)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private var totalText: String? {
+        switch tab {
+        case .queries: DumpEntryText.queryTotal(of: request)
+        case .httpCalls: DumpEntryText.callTotal(of: request)
+        case .dumps, .logs, .jobs: nil
         }
     }
 }
 
 // The entries of one tab, with the state of the load under them.
-private struct EntryList<Content: View>: View {
+struct EntryList<Content: View>: View {
     @Environment(AppModel.self) private var model
     let isEmpty: Bool
     @ViewBuilder let content: Content
@@ -589,8 +602,8 @@ private struct EntryList<Content: View>: View {
     }
 }
 
-// The dumps, the log lines or the job rows of the open request. The Queries tab has its groups, so
-// it is a view of its own.
+// The dumps, the log lines or the job rows of the open request. The Queries tab and the HTTP calls
+// tab have rows that open, so each is a view of its own.
 private struct OpenTabEntries: View {
     @Environment(AppModel.self) private var model
     let tab: DumpEntryTab
@@ -604,8 +617,38 @@ private struct OpenTabEntries: View {
                 case .dump, .dd: DumpBox(shown: shown)
                 case .log: LogLineBox(shown: shown)
                 case .job: JobRowBox(shown: shown)
-                case .query: QueryBox(shown: shown, marks: model.openEntries.queryMarks.marks(of: shown.entry))
+                case .query, .http: EmptyView()
                 }
+            }
+        }
+    }
+}
+
+// The rows of the open request that the user opened. Each row starts closed.
+struct OpenedRows {
+    #if DEBUG
+    // --dump-groups-open of DebugLaunch: each row starts open.
+    static var debugStartsOpen = false
+    #endif
+
+    // The rows that are not in their first state.
+    private var changed: Set<String> = []
+
+    private var startsOpen: Bool {
+        #if DEBUG
+        Self.debugStartsOpen
+        #else
+        false
+        #endif
+    }
+
+    subscript(id: String) -> Bool {
+        get { changed.contains(id) != startsOpen }
+        set {
+            if newValue != startsOpen {
+                changed.insert(id)
+            } else {
+                changed.remove(id)
             }
         }
     }
@@ -667,24 +710,10 @@ private struct DumpBox: View {
 
 // The queries in their order. An N+1 or a duplicate is one group that starts closed. The marks
 // come from the same code as the tags of the list. The groups stay open while the request is open.
-struct OpenQueries: View {
-    #if DEBUG
-    // --dump-groups-open of DebugLaunch: each group starts open.
-    @MainActor static var debugOpensGroups = false
-    #endif
-
+private struct OpenQueries: View {
     @Environment(AppModel.self) private var model
     let droppedQueries: Int
-    // The groups that are not in their first state.
-    @State private var changedGroups: Set<String> = []
-
-    private var groupsStartOpen: Bool {
-        #if DEBUG
-        Self.debugOpensGroups
-        #else
-        false
-        #endif
-    }
+    @State private var opened = OpenedRows()
 
     var body: some View {
         let rows = model.openEntries.queryRows
@@ -695,7 +724,7 @@ struct OpenQueries: View {
                 if row.kind == .single {
                     QueryBox(shown: row.entries[0], marks: marks.marks(of: row.entries[0].entry))
                 } else {
-                    QueryGroupBox(row: row, marks: marks, isOpen: isOpen(row.entries[0].id))
+                    QueryGroupBox(row: row, marks: marks, isOpen: $opened[row.entries[0].id])
                 }
             }
 
@@ -705,19 +734,6 @@ struct OpenQueries: View {
                     .foregroundStyle(.secondary)
             }
         }
-    }
-
-    private func isOpen(_ id: String) -> Binding<Bool> {
-        Binding(
-            get: { changedGroups.contains(id) != groupsStartOpen },
-            set: { isOpen in
-                if isOpen != groupsStartOpen {
-                    changedGroups.insert(id)
-                } else {
-                    changedGroups.remove(id)
-                }
-            }
-        )
     }
 }
 
@@ -865,6 +881,16 @@ private struct QueryTime: View {
             SiteTag(text: "slow", tint: .error, monospaced: true)
         }
 
+        EntryTime(milliseconds: milliseconds, isSlow: isSlow)
+    }
+}
+
+// The time of a query or an HTTP call.
+struct EntryTime: View {
+    let milliseconds: Double?
+    let isSlow: Bool
+
+    var body: some View {
         if let milliseconds {
             Text(DumpEntryText.milliseconds(milliseconds))
                 .fontWeight(isSlow ? .semibold : .regular)
@@ -977,7 +1003,7 @@ private struct EntrySourceLine: View {
 
 // The file and the line of an entry. A click opens the file in the editor, as the error pages of
 // the sites do.
-private struct SourceLink: View {
+struct SourceLink: View {
     @Environment(AppModel.self) private var model
     let shown: ShownDump
 
@@ -1007,8 +1033,8 @@ private struct SourceLink: View {
 }
 
 extension View {
-    // The box of a dump, the SQL of a query, the context of a log line and the body of a request of
-    // a public link.
+    // The box of a dump, the SQL of a query, the address, the headers and the bodies of an HTTP call,
+    // the context of a log line and the body of a request of a public link.
     func entryBox() -> some View {
         font(.callout.monospaced())
             .frame(maxWidth: .infinity, alignment: .leading)

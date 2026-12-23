@@ -205,6 +205,8 @@ namespace Illuminate\Http\Client {
 
     final class Response
     {
+        public ?TransferStats $transferStats = null;
+
         public function __construct(private readonly ResponseInterface $response)
         {
         }
@@ -238,6 +240,76 @@ namespace Illuminate\Http\Client {
                     ? new ResponseReceived(new Request($request), new Response($answer))
                     : new ConnectionFailed(new Request($request), $answer));
             };
+        }
+
+        public function client(?\Closure $beforeSending = null): PendingRequest
+        {
+            return new PendingRequest($this->events, $beforeSending);
+        }
+    }
+
+    // One client with the methods that are in the trace of its events. The event of the start holds
+    // the request before the callback of the site. The other events hold the request that went out.
+    final class PendingRequest
+    {
+        private ?RequestInterface $request = null;
+        private ?RequestInterface $sent = null;
+
+        public function __construct(private readonly Dispatcher $events, private readonly ?\Closure $beforeSending)
+        {
+        }
+
+        // The later requests are redirects. False is a call that ends without an event.
+        /** @param list<RequestInterface> $requests */
+        public function send(array $requests, ResponseInterface|\Throwable|false $answer): void
+        {
+            $options = ['on_stats' => function (RequestInterface $request): void {
+                $this->sent = $request;
+            }];
+
+            foreach ($requests as $request) {
+                $options['on_stats']($this->runBeforeSendingCallbacks($request, $options));
+            }
+
+            if ($answer instanceof ResponseInterface) {
+                $response = new Response($answer);
+                $response->transferStats = new TransferStats($this->sent);
+                $this->dispatchResponseReceivedEvent($response);
+            }
+
+            if ($answer instanceof \Throwable) {
+                $this->dispatchConnectionFailedEvent(new Request($this->sent), $answer);
+            }
+        }
+
+        private function runBeforeSendingCallbacks(RequestInterface $request, array $options): RequestInterface
+        {
+            $this->request = $request;
+            $this->events->dispatch(new RequestSending(new Request($request)));
+
+            return $this->beforeSending === null ? $request : ($this->beforeSending)($request);
+        }
+
+        private function dispatchResponseReceivedEvent(Response $response): void
+        {
+            $this->events->dispatch(new ResponseReceived(new Request($this->request), $response));
+        }
+
+        private function dispatchConnectionFailedEvent(Request $request, \Throwable $exception): void
+        {
+            $this->events->dispatch(new ConnectionFailed($request, $exception));
+        }
+    }
+
+    final class TransferStats
+    {
+        public function __construct(private readonly RequestInterface $request)
+        {
+        }
+
+        public function getRequest(): RequestInterface
+        {
+            return $this->request;
         }
     }
 }

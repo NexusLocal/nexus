@@ -56,8 +56,10 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
     public var streamed: Bool
     // Why the connection failed.
     public var error: String?
+    // The address of the last request after a redirect. The entry has the address of the first.
+    public var finalAddress: String?
 
-    public init(requestHeaders: [Header] = [], requestBody: String? = nil, requestType: String? = nil, requestBytes: Int? = nil, requestCut: Bool = false, reason: String? = nil, type: String? = nil, bytes: Int? = nil, body: String? = nil, cut: Bool = false, streamed: Bool = false, error: String? = nil) {
+    public init(requestHeaders: [Header] = [], requestBody: String? = nil, requestType: String? = nil, requestBytes: Int? = nil, requestCut: Bool = false, reason: String? = nil, type: String? = nil, bytes: Int? = nil, body: String? = nil, cut: Bool = false, streamed: Bool = false, error: String? = nil, finalAddress: String? = nil) {
         self.requestHeaders = requestHeaders
         self.requestBody = requestBody
         self.requestType = requestType
@@ -70,6 +72,7 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         self.cut = cut
         self.streamed = streamed
         self.error = error
+        self.finalAddress = finalAddress
     }
 
     enum CodingKeys: String, CodingKey {
@@ -85,6 +88,7 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         case cut
         case streamed
         case error
+        case finalAddress
     }
 
     public init(from decoder: any Decoder) throws {
@@ -106,6 +110,7 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         cut = value(.cut) ?? false
         streamed = value(.streamed) ?? false
         error = value(.error)
+        finalAddress = value(.finalAddress)
     }
 
     // A key without a value is left out, as PHP does it.
@@ -127,5 +132,6 @@ public struct HTTPCallData: Codable, Sendable, Equatable {
         try container.encode(cut, forKey: .cut)
         try container.encode(streamed, forKey: .streamed)
         try container.encodeIfPresent(error, forKey: .error)
+        try container.encodeIfPresent(finalAddress, forKey: .finalAddress)
     }
 }

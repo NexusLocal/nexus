@@ -31,6 +31,10 @@ function shop_page(string $action): void
         shop_calls();
     }
 
+    if ($action === 'morecalls') {
+        shop_more_calls();
+    }
+
     if ($action === 'monitor') {
         require WP_CONTENT_DIR.'/plugins/query-monitor/db.php';
         $monitored = new QM_DB();
@@ -57,6 +61,21 @@ function shop_calls(): void
     ];
 
     unlink($file);
+}
+
+// The last call never ends, because PHP stops during the call. The cache answers the call before it.
+function shop_more_calls(): void
+{
+    add_filter('pre_http_request', static fn (mixed $pre, array $args, string $url): mixed => match (true) {
+        str_contains($url, 'cache.example') => ['body' => 'cached'],
+        str_contains($url, 'slow.example') => exit,
+        default => $pre,
+    }, 10, 3);
+
+    wp_remote_request('https://items.example/list?sort=name#top', ['body' => ['page' => 2, 'api_key' => 'abc']]);
+    wp_remote_request('https://moved.example/');
+    wp_remote_request('https://cache.example/items');
+    wp_remote_request('https://slow.example/export');
 }
 
 add_action('shop_cleanup', static function (): void {

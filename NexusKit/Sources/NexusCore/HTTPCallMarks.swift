@@ -84,10 +84,10 @@ public struct HTTPCallMarks: Sendable, Equatable {
     // Give the entries of one request. Each entry that is not an HTTP call has no marks.
     public init(_ entries: some Sequence<CaughtDump>) {
         let calls = entries.filter { entry in entry.kind == .http }
-        var addressCounts: [String: Int] = [:]
+        var addressCounts: [CalledAddress: Int] = [:]
 
         for call in calls where Self.isRead(call) {
-            addressCounts[call.text, default: 0] += 1
+            addressCounts[CalledAddress(call), default: 0] += 1
         }
 
         var marked: [String: Set<HTTPCallMark>] = [:]
@@ -99,7 +99,7 @@ public struct HTTPCallMarks: Sendable, Equatable {
                 marks.insert(.failed)
             }
 
-            if Self.isRead(call), addressCounts[call.text] ?? 0 >= Self.duplicateCount {
+            if Self.isRead(call), addressCounts[CalledAddress(call)] ?? 0 >= Self.duplicateCount {
                 marks.insert(.duplicate)
             }
 
@@ -122,6 +122,18 @@ public struct HTTPCallMarks: Sendable, Equatable {
     // Only a GET reads the same data again. Two times the same POST can be correct.
     private static func isRead(_ call: CaughtDump) -> Bool {
         call.label == "GET"
+    }
+}
+
+// Two addresses with another secret show the same text. PHP then gives each of them its own mark in
+// ref. So they are no duplicate.
+private struct CalledAddress: Hashable {
+    let text: String
+    let mark: String?
+
+    init(_ call: CaughtDump) {
+        text = call.text
+        mark = call.ref
     }
 }
 
@@ -166,7 +178,7 @@ public struct HTTPCallRow<Entry> {
     // Each entry that is not an HTTP call is left out.
     public static func rows(of entries: [Entry], marks: HTTPCallMarks, call: (Entry) -> CaughtDump) -> [HTTPCallRow] {
         var rows: [[(entry: Entry, call: CaughtDump)]] = []
-        var rowOfAddress: [String: Int] = [:]
+        var rowOfAddress: [CalledAddress: Int] = [:]
 
         for entry in entries {
             let caught = call(entry)
@@ -180,12 +192,12 @@ public struct HTTPCallRow<Entry> {
                 continue
             }
 
-            if let index = rowOfAddress[caught.text] {
+            if let index = rowOfAddress[CalledAddress(caught)] {
                 rows[index].append((entry, caught))
                 continue
             }
 
-            rowOfAddress[caught.text] = rows.count
+            rowOfAddress[CalledAddress(caught)] = rows.count
             rows.append([(entry, caught)])
         }
 

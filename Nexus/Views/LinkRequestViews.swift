@@ -16,8 +16,8 @@ struct LinkRequestData: View {
 
         VStack(alignment: .leading, spacing: 14) {
             if let detail {
-                LinkHeaders(title: LinkRequestText.requestHeadersTitle, headers: detail.requestHeaders)
-                LinkBody(detail: detail)
+                HeadersSection(title: LinkRequestText.requestHeadersTitle, headers: detail.requestHeaders.map(HTTPCallData.Header.init))
+                BodySection(title: LinkRequestText.dataTitle, text: detail.requestBody, note: LinkRequestText.bodyNote(body: detail.requestBody, bytes: detail.requestBodyBytes, cut: detail.requestBodyCut), copyHelp: LinkRequestText.copyHelp)
             }
 
             LinkAnswer(request: request, detail: detail)
@@ -46,7 +46,7 @@ private struct LinkAnswer: View {
         let size = detail?.size ?? request.publicLink?.size
 
         VStack(alignment: .leading, spacing: 6) {
-            LinkSectionTitle(text: LinkRequestText.answerTitle)
+            SectionTitle(text: LinkRequestText.answerTitle)
 
             VStack(alignment: .leading, spacing: 6) {
                 if let status {
@@ -63,13 +63,20 @@ private struct LinkAnswer: View {
             }
 
             if let headers = detail?.responseHeaders, !headers.isEmpty {
-                LinkHeaderLines(headers: headers)
+                HeaderLines(headers: headers.map(HTTPCallData.Header.init))
             }
         }
     }
 }
 
-private struct LinkSectionTitle: View {
+private extension HTTPCallData.Header {
+    init(_ header: ShareHeader) {
+        self.init(name: header.name, value: header.value)
+    }
+}
+
+// The sections of a request through a public link. An HTTP call shows the same sections.
+struct SectionTitle: View {
     let text: String
 
     var body: some View {
@@ -79,58 +86,68 @@ private struct LinkSectionTitle: View {
     }
 }
 
-private struct LinkHeaders: View {
+struct HeadersSection: View {
     let title: String
-    let headers: [ShareHeader]
+    let headers: [HTTPCallData.Header]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LinkSectionTitle(text: title)
-            LinkHeaderLines(headers: headers)
+            SectionTitle(text: title)
+            HeaderLines(headers: headers)
         }
     }
 }
 
-private struct LinkHeaderLines: View {
-    let headers: [ShareHeader]
+// PHP hides a header of an HTTP call without a value. That header shows in another style.
+private struct HeaderLines: View {
+    let headers: [HTTPCallData.Header]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                Text("\(Text(verbatim: "\(header.name): ").foregroundStyle(.secondary))\(Text(verbatim: header.value))")
+                Text("\(Text(verbatim: "\(header.name): ").foregroundStyle(.secondary))\(value(of: header))")
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
         }
         .entryBox()
     }
+
+    private func value(of header: HTTPCallData.Header) -> Text {
+        header.isHidden
+            ? Text(verbatim: header.shownValue).italic().foregroundStyle(.tertiary)
+            : Text(verbatim: header.shownValue)
+    }
 }
 
-// The copy gives the body as nexusd sent it, without the indents.
-private struct LinkBody: View {
-    let detail: ShareRequestDetail
+// The copy gives the text of the body as it came, without the indents.
+struct BodySection: View {
+    let title: String
+    let text: String?
+    let note: String?
+    let copyHelp: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                LinkSectionTitle(text: LinkRequestText.dataTitle)
+                SectionTitle(text: title)
                 Spacer(minLength: 8)
 
-                if let text = detail.requestBody, !text.isEmpty {
-                    CopyButton(help: LinkRequestText.copyHelp) {
+                if let text, !text.isEmpty {
+                    CopyButton(help: copyHelp) {
                         text
                     }
                 }
             }
 
-            if let text = detail.requestBody, !text.isEmpty {
+            if let text, !text.isEmpty {
                 Text(verbatim: LinkRequestText.shownBody(text))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .entryBox()
             }
 
-            if let note = LinkRequestText.bodyNote(body: detail.requestBody, bytes: detail.requestBodyBytes, cut: detail.requestBodyCut) {
+            if let note {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -27,9 +27,35 @@ struct HTTPCallTextTests {
             HTTPCallText.Line(key: "Status", value: "no answer"),
             HTTPCallText.Line(key: "Reason", value: "cURL error 6: Could not resolve host: payments.example"),
         ])
-        #expect(!HTTPCallText.showsAnswerData(status: .noAnswer))
-        #expect(!HTTPCallText.showsAnswerData(status: .notAwaited))
-        #expect(HTTPCallText.showsAnswerData(status: .answer(500)))
+        #expect(!HTTPCallText.hasAnswer(status: .noAnswer))
+        #expect(!HTTPCallText.hasAnswer(status: .notAwaited))
+        #expect(HTTPCallText.hasAnswer(status: .answer(500)))
+    }
+
+    @Test func aRedirectedCallShowsTheAddressOfItsAnswer() {
+        #expect(lines("200", HTTPCallData(reason: "OK", finalAddress: "https://api.example/login")) == [
+            HTTPCallText.Line(key: "Status", value: "200 OK"),
+            HTTPCallText.Line(key: "Address", value: "https://api.example/login"),
+        ])
+    }
+
+    @Test func theHintSaysWhyAPartOfTheCallIsMissing() {
+        let noReason = "This call did not get a complete answer. Nexus does not know the reason."
+
+        #expect(HTTPCallText.hint(status: .answer(200), data: HTTPCallData()) == nil)
+        #expect(HTTPCallText.hint(status: .answer(200), data: nil) == HTTPCallText.noDetail)
+        #expect(HTTPCallText.hint(status: .answer(200), data: HTTPCallData(streamed: true)) == HTTPCallText.streamedAnswer)
+        #expect(HTTPCallText.hint(status: .notAwaited, data: HTTPCallData()) == HTTPCallText.notAwaited)
+        #expect(HTTPCallText.hint(status: .noAnswer, data: HTTPCallData(error: "Could not resolve host")) == "Could not resolve host")
+        #expect(HTTPCallText.hint(status: .noAnswer, data: HTTPCallData(error: "")) == noReason)
+        #expect(HTTPCallText.hint(status: .noAnswer, data: HTTPCallData(finalAddress: "https://api.example/loop")) == "\(noReason) The last address: https://api.example/loop")
+    }
+
+    @Test func aCallHasDataWhenItHasATextOrASize() {
+        #expect(HTTPCallText.hasData(HTTPCallData(requestBody: "a=1")))
+        #expect(HTTPCallText.hasData(HTTPCallData(requestBytes: 12)))
+        #expect(!HTTPCallText.hasData(HTTPCallData(requestBody: "", requestBytes: 0)))
+        #expect(!HTTPCallText.hasData(HTTPCallData()))
     }
 
     @Test func withoutTheDataOnlyTheStatusShows() {

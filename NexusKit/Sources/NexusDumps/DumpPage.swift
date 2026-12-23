@@ -141,7 +141,11 @@ public enum DumpPage {
     .call-status.green { color: var(--green-text); }
     .call-status.orange { color: var(--orange-text); }
     .call-status.red { color: var(--red-text); }
-    .call-detail { margin: 10px 0 0 16px; }
+    .call-detail { margin-top: 6px; }
+    .call-member { margin-left: 16px; }
+    .call-detail > .entry + .entry { margin-top: 6px; }
+    .call-detail .head-line { margin-top: 0; font-family: -apple-system, system-ui, sans-serif; }
+    .call-detail .head-line + .head-line { margin-top: 2px; }
     .call-detail .head-value { white-space: normal; overflow-wrap: anywhere; }
     dialog {
       width: 360px;
@@ -205,6 +209,7 @@ public enum DumpPage {
     const nPlusOneCount = {{N_PLUS_ONE_COUNT}};
     const slowCallMilliseconds = {{SLOW_CALL_MILLISECONDS}};
     const duplicateCallCount = {{DUPLICATE_CALL_COUNT}};
+    const streamedAnswerText = "Nexus does not read a streamed answer, because your application would then lose its text. The time is the time until the answer began.";
     const kinds = ["dump", "query", "http", "log", "job"];
     const errorLevels = new Set(["error", "critical", "alert", "emergency"]);
     const phpErrorDetails = new Set(["PHP error", "PHP fatal error"]);
@@ -805,6 +810,11 @@ public enum DumpPage {
       return status >= 200 && status < 300 ? "green" : "gray";
     }
 
+    // Two addresses with another secret show the same text. PHP then gives each its own mark in ref.
+    function calledAddress(call) {
+      return JSON.stringify([call.text, call.ref ?? null]);
+    }
+
     // HTTPCallMarks: failed, duplicate (the same address with GET two times or more) and slow. Gives
     // the marks by the id of the call. A call without marks has no key.
     function callMarks(entries) {
@@ -812,7 +822,7 @@ public enum DumpPage {
       const addressCounts = new Map();
 
       for (const call of calls.filter((call) => call.label === "GET")) {
-        addressCounts.set(call.text, (addressCounts.get(call.text) ?? 0) + 1);
+        addressCounts.set(calledAddress(call), (addressCounts.get(calledAddress(call)) ?? 0) + 1);
       }
 
       const marks = new Map();
@@ -824,7 +834,7 @@ public enum DumpPage {
           own.push("failed");
         }
 
-        if (call.label === "GET" && addressCounts.get(call.text) >= duplicateCallCount) {
+        if (call.label === "GET" && addressCounts.get(calledAddress(call)) >= duplicateCallCount) {
           own.push("duplicate");
         }
 
@@ -852,8 +862,8 @@ public enum DumpPage {
       const rows = [];
 
       for (const call of calls) {
-        if (marksOf(call).includes("duplicate") && groups.has(call.text)) {
-          groups.get(call.text).push(call);
+        if (marksOf(call).includes("duplicate") && groups.has(calledAddress(call))) {
+          groups.get(calledAddress(call)).push(call);
           continue;
         }
 
@@ -861,7 +871,7 @@ public enum DumpPage {
         rows.push(row);
 
         if (marksOf(call).includes("duplicate")) {
-          groups.set(call.text, row);
+          groups.set(calledAddress(call), row);
         }
       }
 
@@ -899,15 +909,17 @@ public enum DumpPage {
         cut: data.cut === true,
         streamed: data.streamed === true,
         error: valueOf("error", "string"),
+        finalAddress: valueOf("finalAddress", "string"),
       };
     }
 
     // HTTPCallText.answerLines: the lines of the section "Answer", each with its key and its value. A
-    // failed connection shows its reason.
+    // failed connection shows its reason, and a redirected call the address that gave the answer.
     function callAnswerLines(call, data, locale = undefined) {
       const lines = [
         ["Status", call.detail ? [call.detail, data?.reason].filter(Boolean).join(" ") : null],
         ["Reason", data?.error],
+        ["Address", data?.finalAddress],
         ["Type", data?.type],
         ["Size", data?.bytes == null ? null : sizeText(data.bytes, locale)],
       ];
@@ -915,9 +927,32 @@ public enum DumpPage {
       return lines.filter(([, value]) => value);
     }
 
-    // HTTPCallText.showsAnswerData.
+    // HTTPCallText.hasAnswer.
     function callHasAnswer(call) {
       return call.detail !== "no answer" && call.detail !== "not awaited";
+    }
+
+    // HTTPCallText.hasData.
+    function callHasData(data) {
+      return Boolean(data.requestBody) || data.requestBytes > 0;
+    }
+
+    // HTTPCallText.hint: why a part of the call is missing, or null.
+    function callHint(call, data) {
+      if (!data) {
+        return "Nexus has no headers and no data of this call.";
+      }
+
+      if (call.detail === "no answer") {
+        const reason = data.error || "This call did not get a complete answer. Nexus does not know the reason.";
+        return data.finalAddress ? `${reason} The last address: ${data.finalAddress}` : reason;
+      }
+
+      if (call.detail === "not awaited") {
+        return "The site did not wait for the answer. So Nexus has no status and no time of this call.";
+      }
+
+      return data.streamed ? streamedAnswerText : null;
     }
 
     // HTTPCallText.dataNote and HTTPCallText.answerNote: the note under a body, or null when the body
@@ -927,11 +962,7 @@ public enum DumpPage {
     }
 
     function callAnswerNote(data, locale = undefined) {
-      if (data.streamed) {
-        return "Nexus does not read a streamed answer, because your application would then lose its text. The time is the time until the answer began.";
-      }
-
-      return callBodyNote(data.body, data.bytes, data.cut, "This answer has no data.", locale);
+      return data.streamed ? streamedAnswerText : callBodyNote(data.body, data.bytes, data.cut, "This answer has no data.", locale);
     }
 
     function callBodyNote(body, bytes, cut, without, locale) {
@@ -2089,7 +2120,7 @@ public enum DumpPage {
 
     // A call of a row with more calls. A call from another line of the code shows its line.
     function callMember(call, number, first, projectFolder) {
-      const member = element("div", "entry");
+      const member = element("div", "entry call-member");
       const slow = (call.ms ?? 0) >= slowCallMilliseconds;
 
       if (call.file !== first.file || call.line !== first.line) {
@@ -2133,11 +2164,16 @@ public enum DumpPage {
       return wrapper;
     }
 
-    // The sections Request headers, Data, Answer and Answer data. A call whose text is broken shows
-    // only its status.
+    // The sections Request headers, Data, Answer and Answer data. The hint comes first, because it says
+    // why a part is missing.
     function callParts(call) {
       const data = callData(call);
+      const hint = callHint(call, data);
       const nodes = [];
+
+      if (hint) {
+        nodes.push(element("div", "entry note", hint));
+      }
 
       if (data?.requestHeaders.length > 0) {
         const headers = element("div", "entry");
@@ -2145,28 +2181,39 @@ public enum DumpPage {
         nodes.push(headers);
       }
 
-      if (data) {
+      if (data && callHasData(data)) {
         nodes.push(bodySection("Data", data.requestBody, callDataNote(data), "Copy the data of this call"));
       }
 
-      const answer = element("div", "entry");
-      answer.append(element("div", "section-title", "Answer"), ...callAnswerLines(call, data).map(([key, value]) => headLine(key, value)));
+      const lines = callHasAnswer(call) ? callAnswerLines(call, data) : [];
 
-      if (call.detail === "not awaited") {
-        answer.append(element("div", "note", "The site did not wait for the answer. So Nexus has no status and no time of this call."));
+      if (lines.length > 0) {
+        nodes.push(callAnswer(call, lines));
       }
 
-      nodes.push(answer);
-
-      if (!data) {
-        nodes.push(element("p", "note", "Nexus has no headers and no data of this call."));
-      }
-
-      if (data && callHasAnswer(call)) {
+      if (data && callHasAnswer(call) && !data.streamed) {
         nodes.push(bodySection("Answer data", data.body, callAnswerNote(data), "Copy the data of this answer"));
       }
 
       return nodes;
+    }
+
+    function callAnswer(call, lines) {
+      const answer = element("div", "entry");
+      const box = element("div", "box");
+
+      for (const [key, value] of lines) {
+        const line = headLine(key, value);
+
+        if (key === "Status") {
+          line.lastElementChild.classList.add("call-status", callTone(call));
+        }
+
+        box.append(line);
+      }
+
+      answer.append(element("div", "section-title", "Answer"), box);
+      return answer;
     }
 
     // The level, the message and the time, then the file and the channel, then the context.

@@ -66,6 +66,15 @@ struct HTTPCallMarksTests {
         #expect(posts.allSatisfy { post in marks.marks(of: post).isEmpty })
     }
 
+    @Test func twoCallsWithAnotherHiddenSecretAreNoDuplicate() {
+        let calls = [("a1", 1), ("b2", 2), ("a1", 3)].map { mark, seq in
+            CaughtDump(requestID: "a1", seq: seq, time: Date(timeIntervalSince1970: 0), kind: .http, label: "GET", text: "\(Self.rates)?token=<hidden>", detail: "200", ref: mark)
+        }
+
+        #expect(calls.map { call in HTTPCallMarks(calls).marks(of: call) } == [[.duplicate], [], [.duplicate]])
+        #expect(rows(of: calls).map { row in row.entries.map(\.seq) } == [[1, 3], [2]])
+    }
+
     @Test func entriesOfOtherKindsHaveNoMarks() {
         let query = CaughtDump(requestID: "a1", seq: 1, time: Date(timeIntervalSince1970: 0), kind: .query, label: "GET", text: Self.rates, milliseconds: 5000, detail: "500")
 

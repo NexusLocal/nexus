@@ -173,11 +173,11 @@ enum DebugLaunch {
     }
 
     // --dumps off|empty|filter|blocked|problem shows a state of "Dumps States" in the design. jobs
-    // adds the job entries of "Dumps Jobs". link shows "Dumps · Public link" with the filter of the
-    // link of shop.test (group 4, 4f). It needs --sample. The filter is the choice of the user, so
-    // it is not part of the list.
+    // adds the job entries of "Dumps Jobs". http adds the request of "Dumps HTTP Calls". link shows
+    // "Dumps · Public link" with the filter of the link of shop.test (group 4, 4f). It needs
+    // --sample. The filter is the choice of the user, so it is not part of the list.
     // --dump-request sample-order --dump-tab logs opens a request at a tab. --dump-groups-open opens
-    // each group of the Queries tab.
+    // each group of the Queries tab and each row of the HTTP calls tab (--dump-tab httpCalls).
     private static func showDumps(_ state: String, in model: AppModel) {
         model.show(AppModel.sampleDumpList(state))
 
@@ -197,7 +197,7 @@ enum DebugLaunch {
             model.openDumpRequest(id)
         }
 
-        OpenQueries.debugOpensGroups = CommandLine.arguments.contains("--dump-groups-open")
+        OpenedRows.debugStartsOpen = CommandLine.arguments.contains("--dump-groups-open")
     }
 
     private static func selection(_ screen: String) -> SidebarItem {

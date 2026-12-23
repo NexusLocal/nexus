@@ -178,17 +178,21 @@ function hookLaravel(string $root): void
 function listenToLaravel(): void
 {
     $container = 'Illuminate\Container\Container';
+
+    // A query and an HTTP call of a worker show only inside a job. So each of these switches also
+    // needs the start and the end of the jobs.
+    $watchesJobs = catches('jobs') || catches('queries') || catches('http');
     $listeners = [
-        'Illuminate\Database\Events\QueryExecuted' => ['queries', 'query'],
-        'Illuminate\Log\Events\MessageLogged' => ['logs', 'log'],
-        'Illuminate\Queue\Events\JobQueued' => ['jobs', 'queued'],
-        'Illuminate\Queue\Events\JobProcessing' => ['jobs', 'processing'],
-        'Illuminate\Queue\Events\JobProcessed' => ['jobs', 'processed'],
-        'Illuminate\Queue\Events\JobFailed' => ['jobs', 'failed'],
-        'Illuminate\Queue\Events\JobReleasedAfterException' => ['jobs', 'released'],
-        'Illuminate\Http\Client\Events\RequestSending' => ['http', 'calling'],
-        'Illuminate\Http\Client\Events\ResponseReceived' => ['http', 'called'],
-        'Illuminate\Http\Client\Events\ConnectionFailed' => ['http', 'callFailed'],
+        'Illuminate\Database\Events\QueryExecuted' => [catches('queries'), 'LaravelEvents', 'query'],
+        'Illuminate\Log\Events\MessageLogged' => [catches('logs'), 'LaravelEvents', 'log'],
+        'Illuminate\Queue\Events\JobQueued' => [catches('jobs'), 'LaravelEvents', 'queued'],
+        'Illuminate\Queue\Events\JobProcessing' => [$watchesJobs, 'LaravelEvents', 'processing'],
+        'Illuminate\Queue\Events\JobProcessed' => [$watchesJobs, 'LaravelEvents', 'processed'],
+        'Illuminate\Queue\Events\JobFailed' => [$watchesJobs, 'LaravelEvents', 'failed'],
+        'Illuminate\Queue\Events\JobReleasedAfterException' => [$watchesJobs, 'LaravelEvents', 'released'],
+        'Illuminate\Http\Client\Events\RequestSending' => [catches('http'), 'LaravelCalls', 'calling'],
+        'Illuminate\Http\Client\Events\ResponseReceived' => [catches('http'), 'LaravelCalls', 'called'],
+        'Illuminate\Http\Client\Events\ConnectionFailed' => [catches('http'), 'LaravelCalls', 'callFailed'],
     ];
 
     try {
@@ -204,10 +208,10 @@ function listenToLaravel(): void
 
         $events = $app->make('events');
 
-        foreach ($listeners as $event => [$switch, $method]) {
-            if (catches($switch)) {
-                $events->listen($event, static function (object $payload) use ($method): void {
-                    forward('LaravelEvents', $method, $payload);
+        foreach ($listeners as $event => [$isOn, $class, $method]) {
+            if ($isOn) {
+                $events->listen($event, static function (object $payload) use ($class, $method): void {
+                    forward($class, $method, $payload);
                 });
             }
         }
@@ -217,7 +221,7 @@ function listenToLaravel(): void
         }
 
         // A worker loops every few seconds. Only a job that is still open needs the loop.
-        if (catches('jobs') && isCli()) {
+        if ($watchesJobs && isCli()) {
             $events->listen('Illuminate\Queue\Events\Looping', static function (): void {
                 if (\class_exists(Catcher::class, false)) {
                     forward('LaravelEvents', 'looping');
@@ -400,9 +404,18 @@ function hookWordPressJobs(): void
 function hookWordPressCalls(): void
 {
     addWordPressHook('http_request_args', \PHP_INT_MAX, 2, static function (mixed $arguments, mixed $url = null): mixed {
-        forward('WordPress', 'calling', $url);
+        forward('WordPress', 'calling', $arguments, $url);
 
         return $arguments;
+    });
+
+    // A plugin can answer a call itself, for example from its cache. That call never goes out.
+    addWordPressHook('pre_http_request', \PHP_INT_MAX, 3, static function (mixed $answer, mixed $arguments = null, mixed $url = null): mixed {
+        if ($answer !== false) {
+            forward('WordPress', 'answeredByPlugin', $url);
+        }
+
+        return $answer;
     });
 
     addWordPressHook('http_api_debug', \PHP_INT_MIN, 5, static function (mixed $response = null, mixed $context = null, mixed $class = null, mixed $arguments = null, mixed $url = null): void {

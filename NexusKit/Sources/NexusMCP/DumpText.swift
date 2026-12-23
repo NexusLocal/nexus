@@ -154,10 +154,45 @@ public enum DumpText {
     }
 
     // How much of an HTTP call shows under its line. failure shows the start of the answer of a failed
-    // call, or its error. full shows the headers and the bodies of each call.
-    public enum CallDetail: Sendable {
+    // call, or its error. full shows the headers and the bodies of each call, each body up to
+    // bodyLimit characters.
+    public enum CallDetail: Sendable, Equatable {
         case failure
-        case full
+        case full(bodyLimit: Int = .max)
+    }
+
+    // The entries of one request with the headers and the bodies of its calls. The bodies share the
+    // room that the other lines leave. So a large answer never pushes a later query out of the text.
+    public static func fullLines(of entries: [CaughtDump], tags: EntryTags, room: Int, locale: Locale = .current) -> [String] {
+        let lines = { (limit: Int) in entries.flatMap { entry in Self.lines(of: entry, tags: tags, callDetail: .full(bodyLimit: limit), locale: locale) } }
+        let bodies = entries.compactMap { entry in entry.decodedCall() }.flatMap { data in [data.requestBody, data.body] }
+        let sizes = bodies.compactMap { body in body.map { body in bodyText(body).count } }
+
+        guard !sizes.isEmpty else {
+            return lines(.max)
+        }
+
+        let withoutBodies = lines(0).reduce(0) { size, line in size + line.count + 1 }
+        return lines(sharedLimit(of: sizes, room: max(room - withoutBodies, 0)))
+    }
+
+    // The highest limit with which all texts fit in the room. A text below the limit leaves its room
+    // to the larger texts.
+    static func sharedLimit(of sizes: [Int], room: Int) -> Int {
+        var room = room
+        let sorted = sizes.sorted()
+
+        for (index, size) in sorted.enumerated() {
+            let share = room / (sorted.count - index)
+
+            guard size <= share else {
+                return share
+            }
+
+            room -= size
+        }
+
+        return .max
     }
 
     // The number of characters of a failed answer that show without its request.
@@ -326,7 +361,7 @@ public enum DumpText {
 
         switch detail {
         case .failure: return lines + failureLines(of: call, locale: locale)
-        case .full: return lines + fullCallLines(of: call, locale: locale)
+        case .full(let bodyLimit): return lines + fullCallLines(of: call, bodyLimit: bodyLimit, locale: locale)
         }
     }
 
@@ -342,7 +377,7 @@ public enum DumpText {
         let texts = [data.body, data.error].compactMap { $0 }
 
         guard let text = texts.first(where: { text in !text.isEmpty }) else {
-            let note = HTTPCallText.showsAnswerData(status: status) ? HTTPCallText.answerNote(data, locale: locale) : nil
+            let note = HTTPCallText.hasAnswer(status: status) ? HTTPCallText.answerNote(data, locale: locale) : nil
             return note.map { note in ["    [\(note)]"] } ?? []
         }
 
@@ -351,7 +386,7 @@ public enum DumpText {
         return start.endIndex == text.endIndex ? lines : lines + ["    [The text stops here after 2,000 characters.]"]
     }
 
-    private static func fullCallLines(of call: CaughtDump, locale: Locale) -> [String] {
+    private static func fullCallLines(of call: CaughtDump, bodyLimit: Int, locale: Locale) -> [String] {
         let status = HTTPCallStatus(call.detail)
 
         guard let data = call.decodedCall() else {
@@ -365,7 +400,7 @@ public enum DumpText {
             lines += data.requestHeaders.map { header in "      \(header.name): \(header.shownValue)" }
         }
 
-        lines += bodyLines(title: HTTPCallText.dataTitle, body: data.requestBody, note: HTTPCallText.dataNote(data, locale: locale))
+        lines += bodyLines(title: HTTPCallText.dataTitle, body: data.requestBody, limit: bodyLimit, note: HTTPCallText.dataNote(data, locale: locale))
 
         let answer = HTTPCallText.answerLines(status: status, data: data, locale: locale).map(\.value)
         lines.append(answer.isEmpty ? "    \(HTTPCallText.answerTitle)" : "    \(HTTPCallText.answerTitle)  \(answer.joined(separator: " · "))")
@@ -374,18 +409,32 @@ public enum DumpText {
             lines.append("      [\(HTTPCallText.notAwaited)]")
         }
 
-        if HTTPCallText.showsAnswerData(status: status) {
-            lines += bodyLines(title: HTTPCallText.answerDataTitle, body: data.body, note: HTTPCallText.answerNote(data, locale: locale))
+        if HTTPCallText.hasAnswer(status: status) {
+            lines += bodyLines(title: HTTPCallText.answerDataTitle, body: data.body, limit: bodyLimit, note: HTTPCallText.answerNote(data, locale: locale))
         }
 
         return lines
     }
 
-    private static func bodyLines(title: String, body: String?, note: String?) -> [String] {
+    private static func bodyLines(title: String, body: String?, limit: Int, note: String?) -> [String] {
+        let text = bodyText(body ?? "")
+        let start = text.prefix(limit)
         var lines = ["    \(title)"]
-        lines += indented(LinkRequestText.shownBody(body ?? ""), by: 6)
+
+        if !start.isEmpty {
+            lines += start.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        }
+
+        if start.endIndex != text.endIndex {
+            lines.append("      [The text of this body stops here, because the text of the request is too long. nexus dumps --json gives the whole body.]")
+        }
+
         lines += [note].compactMap { $0 }.map { note in "      [\(note)]" }
         return lines
+    }
+
+    private static func bodyText(_ body: String) -> String {
+        indented(LinkRequestText.shownBody(body), by: 6).joined(separator: "\n")
     }
 
     private static func source(of entry: CaughtDump) -> String? {

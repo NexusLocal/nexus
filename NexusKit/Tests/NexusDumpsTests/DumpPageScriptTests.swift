@@ -141,8 +141,8 @@ struct DumpPageScriptTests {
         #expect(try run("millisecondsText(value, 'en-US')", with: milliseconds, in: try page()) == DumpEntryText.milliseconds(milliseconds, locale: Self.english))
     }
 
-    private static func call(_ seq: Int, method: String = "GET", _ address: String = "https://api.example/rates", milliseconds: Double? = 90, detail: String? = "200", tree: String? = nil) -> CaughtDump {
-        CaughtDump(requestID: "r1", seq: seq, time: started, kind: .http, file: "/w/shop/app/Services/Rates.php", line: 12, label: method, text: address, treeJSON: tree, milliseconds: milliseconds, detail: detail, number: seq)
+    private static func call(_ seq: Int, method: String = "GET", _ address: String = "https://api.example/rates", milliseconds: Double? = 90, detail: String? = "200", mark: String? = nil, tree: String? = nil) -> CaughtDump {
+        CaughtDump(requestID: "r1", seq: seq, time: started, kind: .http, file: "/w/shop/app/Services/Rates.php", line: 12, label: method, text: address, treeJSON: tree, milliseconds: milliseconds, detail: detail, ref: mark, number: seq)
     }
 
     private static let calls = [
@@ -156,6 +156,9 @@ struct DumpPageScriptTests {
         call(8, "https://odd.example/", detail: "4e2"),
         call(9, "https://odd.example/none", detail: nil),
         query(10, "select 1", milliseconds: 5000),
+        call(11, "https://user.example/?token=<hidden>", mark: "a1"),
+        call(12, "https://user.example/?token=<hidden>", mark: "b2"),
+        call(13, "https://user.example/?token=<hidden>", mark: "a1"),
     ]
 
     @Test func theMarksOfACallAreTheMarksOfHTTPCallMarks() throws {
@@ -168,6 +171,8 @@ struct DumpPageScriptTests {
         #expect(decoded["r1-3"] == ["failed", "duplicate", "slow"])
         #expect(decoded["r1-4"] == nil)
         #expect(decoded["r1-6"] == ["failed", "slow"])
+        #expect(decoded["r1-11"] == ["duplicate"])
+        #expect(decoded["r1-12"] == nil)
     }
 
     @Test func theColorOfAStatusIsTheColorOfTheApp() throws {
@@ -199,6 +204,7 @@ struct DumpPageScriptTests {
         (#"{"requestBytes":12000,"type":"image/png","bytes":3400000}"#, "200"),
         (#"{"type":"text/event-stream","streamed":true}"#, "200"),
         (#"{"error":"cURL error 6: Could not resolve host"}"#, "no answer"),
+        (#"{"reason":"OK","finalAddress":"https://api.example/login","body":"Log in"}"#, "200"),
         (#"{"requestHeaders":{"Accept":"*/*"},"bytes":"many","cut":1,"body":""}"#, "404"),
         (#"{"requestHeaders":[["Accept",12]]}"#, "not awaited"),
         ("{}", "204"),
@@ -218,7 +224,7 @@ struct DumpPageScriptTests {
         let headers = data?.requestHeaders.map { header in "\(header.name)=\(header.value ?? "null")" }
 
         #expect(try run("callAnswerLines(value, callData(value), 'en-US').map((line) => line.join('=')).join('|')", with: call, in: context) == lines.joined(separator: "|"))
-        #expect(try run("callHasAnswer(value)", with: call, in: context) == String(HTTPCallText.showsAnswerData(status: status)))
+        #expect(try run("callHasAnswer(value)", with: call, in: context) == String(HTTPCallText.hasAnswer(status: status)))
         #expect(try run("String(callData(value)?.requestHeaders.map((header) => `${header.name}=${header.value}`).join('|') ?? null)", with: call, in: context) == headers?.joined(separator: "|") ?? "null")
 
         guard let data else {
@@ -229,6 +235,22 @@ struct DumpPageScriptTests {
         #expect(try run("String(callDataNote(callData(value), 'en-US'))", with: call, in: context) == HTTPCallText.dataNote(data, locale: Self.english) ?? "null")
         #expect(try run("String(callAnswerNote(callData(value), 'en-US'))", with: call, in: context) == HTTPCallText.answerNote(data, locale: Self.english) ?? "null")
         #expect(try run("String(callData(value).body)", with: call, in: context) == data.body ?? "null")
+        #expect(try run("callHasData(callData(value))", with: call, in: context) == String(HTTPCallText.hasData(data)))
+    }
+
+    @Test(arguments: [
+        (#"{"type":"text/event-stream","streamed":true}"#, "200"),
+        (#"{"error":"Could not resolve host"}"#, "no answer"),
+        (#"{"finalAddress":"https://api.example/loop"}"#, "no answer"),
+        ("{}", "no answer"),
+        ("{}", "not awaited"),
+        ("{}", "200"),
+        (nil, "200"),
+    ] as [(String?, String)])
+    func theHintOfAnOpenedCallIsTheHintOfTheApp(tree: String?, detail: String) throws {
+        let call = Self.call(1, detail: detail, tree: tree)
+
+        #expect(try run("String(callHint(value, callData(value)))", with: call, in: try page()) == HTTPCallText.hint(status: HTTPCallStatus(detail), data: call.decodedCall()) ?? "null")
     }
 
     @Test func thePageUsesTheTextsOfAnOpenedCallOfTheApp() {

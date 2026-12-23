@@ -265,17 +265,22 @@ struct NexusToolboxTests {
         #expect(one.text.contains("      Authorization: Hidden by Nexus\n    Data\n      amount=0.00\n    Answer  500 · 3 KB\n    Answer data\n      \(String(repeating: "a", count: 3000))"))
     }
 
-    @Test func readDumpsKeepsItsLimitForTheBodiesOfOneRequest() async throws {
-        let data = HTTPCallData(body: String(repeating: "a", count: NexusToolbox.dumpTextLimit + 10))
+    @Test func readDumpsCutsTheLargeBodiesOfOneRequestAndKeepsItsOtherEntries() async throws {
+        let data = HTTPCallData(requestBody: "page=1", body: String(repeating: "a", count: NexusToolbox.dumpTextLimit + 10))
         let call = CaughtDump(requestID: "checkout", seq: 1, time: Self.started, kind: .http, label: "GET", text: "https://api.example/", treeJSON: String(decoding: try JSONEncoder().encode(data), as: UTF8.self), milliseconds: 20, detail: "200")
+        let query = CaughtDump(requestID: "checkout", seq: 2, time: Self.started, kind: .query, label: "mysql", text: "select * from `orders`", milliseconds: 1)
         var request = Self.caught("checkout", dumps: 0)
         request.httpCount = 1
-        let nexus = FakeNexus(caught: [request], entries: [call])
+        request.queryCount = 1
+        let nexus = FakeNexus(caught: [request], entries: [call, query])
 
         let result = await toolbox(nexus, level: .read).call("read_dumps", arguments: ["request": "checkout"], agent: nil)
 
-        #expect(result.text.hasSuffix("[The text of this request stops here, because it is too long.]"))
-        #expect(result.text.count < NexusToolbox.dumpTextLimit + 200)
+        #expect(result.text.contains("      page=1\n"))
+        #expect(result.text.contains("[The text of this body stops here, because the text of the request is too long. nexus dumps --json gives the whole body.]"))
+        #expect(result.text.contains("select * from `orders`"))
+        #expect(result.text.count <= NexusToolbox.dumpTextLimit)
+        #expect(result.text.count > NexusToolbox.dumpTextLimit - 500)
     }
 
     @Test func readDumpsOutsideTheSitesReadsAllPlacesAndSaysWhenThereAreNone() async {

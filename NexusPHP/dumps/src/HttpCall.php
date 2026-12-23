@@ -21,7 +21,14 @@ final class HttpCall
 
     private const HIDDEN = '<hidden>';
     private const HIDDEN_HEADERS = ['cookie', 'set-cookie', 'authorization', 'proxy-authorization'];
-    private const SECRET_NAME = '/(?:key|pass|pwd)\z|secret|password|passwd|signature|token/i';
+    private const SECRET_NAME = '/(?:key|pass|pwd)\z|\A(?:sig|jwt)\z|secret|password|passwd|passphrase|signature|token|credential|authorization/i';
+
+    // An API gives the next page of a list with such a name. Its value is no secret, and it tells the
+    // calls of the pages apart.
+    private const PAGE_NAME = '/(?:page|next|prev|previous|continuation|cursor|sync)[_-]?token\z/i';
+
+    // Most bodies hold no secret name. The search then stops here.
+    private const MAY_HOLD_SECRET = '/key|pass|pwd|sig|jwt|secret|token|credential|authorization/i';
 
     private const FORM = 'application/x-www-form-urlencoded';
     private const TEXT_TYPES = '~\A\s*text/|json|xml|javascript|x-www-form-urlencoded~i';
@@ -32,6 +39,14 @@ final class HttpCall
     // A text of a JSON body. The read can end inside a text. That text then has no end quote.
     private const JSON_TEXT = '"([^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+)(?:"|\\\\?+\z)';
     private const JSON_NUMBER = '-?+\d[\d.eE+-]*+';
+
+    // A comment, a CDATA section, a tag and a text of XML or HTML. The read can end inside each of them.
+    private const XML_PART = '~<!--.*?(?:-->|\z)|<!\[CDATA\[.*?(?:\]\]>|\z)|<(/?+)([\w.:-]++)((?:"[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z)|[^<>"\'])*+)(?:>|\z)|[^<]++~s';
+    private const XML_ATTRIBUTE = '~([\w.:-]++)(\s*+=\s*+)("[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z))~';
+
+    // Two addresses can differ only in a hidden value. The salt makes a mark that tells them apart and
+    // does not lead back to the value.
+    private static ?string $salt = null;
 
     // The start of a call comes from another event than its end. A parallel call ends in another
     // place of the code. So the start also keeps the source. The time comes after the trace. So the
@@ -44,25 +59,35 @@ final class HttpCall
         return ['source' => $source, 'time' => \microtime(true)];
     }
 
-    // A call without a known start has the time and the source of its end, and no duration.
+    // A call without a known start has the time and the source of its end, and no duration. A call
+    // without a known end has no duration too.
     /**
      * @param array{source: array{file: ?string, line: ?int}, time: float}|null $start
      * @param array<string, mixed> $data The keys of request() and the keys of the answer.
      * @return array<string, mixed>
      */
-    public static function fields(?array $start, float $end, string $method, string $address, ?string $outcome, array $data): array
+    public static function fields(?array $start, ?float $end, string $method, string $address, ?string $outcome, array $data): array
     {
-        $hasDuration = $start !== null && $outcome !== self::NOT_AWAITED;
+        $hasDuration = $start !== null && $end !== null && $outcome !== self::NOT_AWAITED;
+        $shown = self::address($address);
 
         return [
             ...($start['source'] ?? []),
             'time' => $start['time'] ?? $end,
             'label' => \strtoupper($method),
-            'text' => self::address($address),
+            'text' => $shown,
             'ms' => $hasDuration ? \round(\max(0.0, $end - $start['time']) * 1000, 3) : null,
             'detail' => $outcome,
+            'ref' => $shown === $address ? null : self::mark($address),
             'tree' => self::json($data),
         ];
+    }
+
+    private static function mark(string $address): string
+    {
+        self::$salt ??= \random_bytes(16);
+
+        return \substr(\hash_hmac('sha256', $address, self::$salt), 0, 12);
     }
 
     /** @return array<string, mixed> */
@@ -113,13 +138,14 @@ final class HttpCall
         return ['error' => $message === null ? null : self::withoutSecretsInAddresses($message)];
     }
 
-    // The password before the @ and the secrets of the query are hidden. The rest stays as it is.
+    // The user and the password before the @ and the secrets of the query are hidden, because a token
+    // can stand in the place of the user. The rest stays as it is.
     public static function address(string $address): string
     {
         [$page, $fragment] = \explode('#', $address, 2) + [1 => null];
         [$place, $query] = \explode('?', $page, 2) + [1 => null];
 
-        $place = \preg_replace('~\A([^:/]++://[^:/@]*+:)[^/]*@~', '${1}'.self::HIDDEN.'@', $place) ?? self::HIDDEN;
+        $place = \preg_replace('~\A([^:/]++://)[^/]*@~', '${1}'.self::HIDDEN.'@', $place) ?? self::HIDDEN;
 
         if ($query !== null) {
             $place .= '?'.(self::withoutSecretPairs($query) ?? self::HIDDEN);
@@ -135,7 +161,7 @@ final class HttpCall
     // A limit such as max_tokens is no secret.
     public static function isSecret(string $name): bool
     {
-        if (\str_ends_with(\strtolower($name), 'tokens')) {
+        if (\str_ends_with(\strtolower($name), 'tokens') || \preg_match(self::PAGE_NAME, $name) === 1) {
             return false;
         }
 
@@ -306,15 +332,22 @@ final class HttpCall
         }
     }
 
-    // A server can send JSON or a form with another type. So the text itself also decides. The
-    // search for JSON changes nothing in other text. Null when the search fails.
+    // A server can send JSON, XML or a form with another type. So the text itself also decides. A page
+    // can hold JSON in a script. So the search for JSON also runs on XML and on other text. Null when
+    // the search fails.
     private static function withoutSecretsInBody(?string $text, ?string $type): ?string
     {
-        if ($text === null) {
-            return null;
+        if ($text === null || \preg_match(self::MAY_HOLD_SECRET, $text) === 0) {
+            return $text;
         }
 
-        return self::isForm($text, $type) ? self::withoutSecretPairs($text) : self::withoutSecretsInJson($text);
+        if (self::isForm($text, $type)) {
+            return self::withoutSecretPairs($text);
+        }
+
+        $text = \preg_match('/\A(?:\x{FEFF}|\s)*+</u', $text) === 1 ? self::withoutSecretsInXml($text) : $text;
+
+        return $text === null ? null : self::withoutSecretsInJson($text);
     }
 
     private static function isForm(string $text, ?string $type): bool
@@ -336,36 +369,120 @@ final class HttpCall
     {
         return \preg_replace_callback(
             '/(?<![^&])([^=&]*+)=[^&]*+/',
-            static fn (array $match): string => self::isSecret(self::pairName($match[1])) ? "{$match[1]}=".self::HIDDEN : $match[0],
+            static fn (array $match): string => self::hasSecretPart($match[1]) ? "{$match[1]}=".self::HIDDEN : $match[0],
             $pairs,
         );
     }
 
-    // The name login[api_key] ends with a secret name. The name api_key[0] is one value of a list.
-    private static function pairName(string $name): string
+    // The names login[api_key], api_key[0] and api_key[live] each have a secret part.
+    private static function hasSecretPart(string $name): bool
     {
-        return \rtrim((string) \preg_replace('/(?:\[\d*\])+\z/', '', \urldecode($name)), ']');
+        foreach (\preg_split('/[\[\]]++/', \urldecode($name)) ?: [] as $part) {
+            if (self::isSecret($part)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    // The search goes from text to text. So a quote inside a text never starts a name. PHP skips
-    // each text that is not the name of a text or a number.
+    // The search goes from text to text. So a quote inside a text never starts a name. A list or an
+    // object with a secret name hides each text and each number in it, at every depth. A hidden number
+    // becomes a text. So the JSON stays valid.
     private static function withoutSecretsInJson(string $json): ?string
     {
+        $depth = 0;
+        $hiddenDepth = null;
+        $isSecret = false;
+
         return \preg_replace_callback(
-            '~'.self::JSON_TEXT.'(\s*+:\s*+)('.self::JSON_TEXT.'|'.self::JSON_NUMBER.')|'.self::JSON_TEXT.'(*SKIP)(*FAIL)~s',
-            static fn (array $match): string => "\"{$match[1]}\"{$match[2]}".self::jsonValue($match[1], $match[3], $match[4] ?? ''),
+            '~'.self::JSON_TEXT.'(\s*+:)?+|'.self::JSON_NUMBER.'|[\[{\]}]~s',
+            static function (array $match) use (&$depth, &$hiddenDepth, &$isSecret): string {
+                $part = $match[0];
+
+                if (isset($match[2])) {
+                    $isSecret = self::isSecret($match[1]);
+
+                    return $part;
+                }
+
+                $isHidden = $isSecret || $hiddenDepth !== null;
+                $isSecret = false;
+
+                if ($part === '{' || $part === '[') {
+                    ++$depth;
+                    $hiddenDepth ??= $isHidden ? $depth : null;
+
+                    return $part;
+                }
+
+                if ($part === '}' || $part === ']') {
+                    $hiddenDepth = $hiddenDepth === $depth ? null : $hiddenDepth;
+                    --$depth;
+
+                    return $part;
+                }
+
+                if ($isHidden) {
+                    return '"'.self::HIDDEN.'"';
+                }
+
+                return isset($match[1]) ? self::jsonText($part, $match[1]) : $part;
+            },
             $json,
         );
     }
 
-    // A hidden number becomes a text. So the JSON stays valid. A text can hold JSON of its own, for
-    // example the arguments of a tool of an AI service. When that search fails the text is hidden.
-    private static function jsonValue(string $name, string $value, string $text): string
+    // An element with a secret name hides each text in it, at every depth. An attribute with a secret
+    // name hides its value.
+    private static function withoutSecretsInXml(string $xml): ?string
     {
-        if (self::isSecret($name)) {
-            return '"'.self::HIDDEN.'"';
-        }
+        $secret = null;
+        $depth = 0;
 
+        return \preg_replace_callback(
+            self::XML_PART,
+            static function (array $match) use (&$secret, &$depth): string {
+                $part = $match[0];
+
+                if (!isset($match[2])) {
+                    return $secret === null || \trim($part) === '' ? $part : self::HIDDEN;
+                }
+
+                [, $slash, $name, $attributes] = $match;
+                $isSecret = $secret === null ? self::isSecret(self::localName($name)) : $name === $secret;
+
+                if ($isSecret && $slash === '' && !\str_ends_with($attributes, '/')) {
+                    $secret = $name;
+                    ++$depth;
+                }
+
+                if ($isSecret && $slash !== '' && $secret !== null) {
+                    $secret = --$depth === 0 ? null : $secret;
+                }
+
+                $shown = \preg_replace_callback(
+                    self::XML_ATTRIBUTE,
+                    static fn (array $attribute): string => self::isSecret(self::localName($attribute[1])) ? $attribute[1].$attribute[2].'"'.self::HIDDEN.'"' : $attribute[0],
+                    $attributes,
+                ) ?? self::HIDDEN;
+
+                return \str_replace($attributes, $shown, $part);
+            },
+            $xml,
+        );
+    }
+
+    // The name wsse:Password has the prefix of its namespace.
+    private static function localName(string $name): string
+    {
+        return \substr((string) \strrchr(":{$name}", ':'), 1);
+    }
+
+    // A text can hold JSON of its own, for example the arguments of a tool of an AI service. When that
+    // search fails the text is hidden.
+    private static function jsonText(string $value, string $text): string
+    {
         if (!\str_contains($text, '\\"') || !self::startsAsJson($text)) {
             return $value;
         }
