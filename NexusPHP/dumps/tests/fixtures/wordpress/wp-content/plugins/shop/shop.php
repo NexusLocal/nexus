@@ -70,7 +70,7 @@ function shop_more_calls(): void
         str_contains($url, 'cache.example') => ['body' => 'cached'],
         str_contains($url, 'slow.example') => exit,
         default => $pre,
-    }, 10, 3);
+    }, PHP_INT_MAX, 3);
 
     wp_remote_request('https://items.example/list?sort=name#top', ['body' => ['page' => 2, 'api_key' => 'abc']]);
     wp_remote_request('https://moved.example/');

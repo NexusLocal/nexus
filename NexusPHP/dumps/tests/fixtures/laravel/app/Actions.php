@@ -29,6 +29,7 @@ final class Actions
             'parallel' => self::parallel(new Factory($app->make('events'))),
             'manycalls' => self::manyCalls(new Factory($app->make('events'))),
             'redirects' => self::redirects(new Factory($app->make('events'))),
+            'thrown' => self::thrown(new Factory($app->make('events'))),
             'changed' => self::changed(new Factory($app->make('events'))),
             'stopped' => self::stopped(new Factory($app->make('events'))),
             default => null,
@@ -145,8 +146,20 @@ final class Actions
         $order = new Request('POST', 'https://api.example/orders', [], '{"id":7}');
 
         $client->send([$order, new Request('GET', 'https://api.example/login?token=abc')], new Response(200, [], 'Log in', 'OK'));
-        $client->send([new Request('GET', 'https://api.example/loop'), new Request('GET', 'https://api.example/loop/1')], false);
+        $client->send([new Request('GET', 'https://api.example/loop'), new Request('GET', 'https://api.example/loop/1')], false, new Response(302));
         $client->send([new Request('GET', 'https://api.example/items')], new Response(200));
+    }
+
+    // Laravel throws an exception with the answer and sends no end event, for example with http_errors.
+    // The first two calls use the same client. The last call breaks off in its answer.
+    private static function thrown(Factory $http): void
+    {
+        $client = $http->client();
+        $request = static fn (): Request => new Request('GET', 'https://api.example/items/9');
+
+        $client->send([$request()], false, new Response(503, [], 'Busy', 'Service Unavailable'));
+        $client->send([$request()], false, new Response(404, [], 'Gone', 'Not Found'));
+        $http->client()->send([new Request('GET', 'https://api.example/export')], false, new Response(200, [], 'half'), 18);
     }
 
     // A callback of the site signs each request.

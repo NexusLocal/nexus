@@ -70,8 +70,8 @@ error details. Webhooks still reach the site. [How sharing works](#-share-a-site
 
 - Each workspace runs its own queue worker, scheduler, Reverb server and Vite server. Its migrations
   run by themselves.
-- See each `dump()`, query, log line and queue job of a request in one place. Nexus marks slow,
-  duplicate and N+1 queries.
+- See each `dump()`, query, HTTP call, log line and queue job of a request in one place. Nexus marks
+  slow, duplicate and N+1 queries.
 - Read `laravel.log` live. An exception shows the line of your app first and folds the frames of
   `vendor/`.
 - Nexus warns when your tests would reset your development database. It makes a separate test
@@ -212,7 +212,7 @@ turns it on for each agent that Nexus finds. An agent then works with your sites
 - **Mail from start to end.** The agent fills in a sign-up form, waits for the mail and opens the link
   in it. No mail leaves your Mac.
 - **Workspaces.** In a git worktree the agent uses the URL and the database of that workspace.
-- **Dumps.** The agent reads the dumps, the queries and the log lines of a request.
+- **Dumps.** The agent reads the dumps, the queries, the HTTP calls and the log lines of a request.
 - **Logs.** The agent reads the log files of the app of a site, for example only the errors.
 - **You decide.** An agent can only look, look and set up, or also remove. No agent can delete a
   database or your files.
@@ -222,9 +222,13 @@ turns it on for each agent that Nexus finds. An agent then works with your sites
 ## 🐞 Dumps, queries and Xdebug
 
 The Dumps screen under Tools shows each `dump()` and `dd()` of your PHP sites. With each request it
-shows the queries, the log lines and the queue jobs. Nexus marks a slow query, a duplicate query and
-an N+1 query. A click on a file opens your code editor at that line.
+shows the queries, the HTTP calls, the log lines and the queue jobs. Nexus marks a slow query, a
+duplicate query and an N+1 query. A click on a file opens your code editor at that line.
 
+- **HTTP calls to other servers.** See each call that your code makes, for example to a payment
+  service: its headers, its data, its answer and its time. Nexus marks a failed, a slow and a
+  duplicate call. It hides passwords, keys and tokens. It catches the `Http` client of Laravel and the
+  WordPress functions such as `wp_remote_get()`.
 - **Off by default.** Turn on the Catch switches on the Dumps screen. Until then PHP runs your sites
   without the dump viewer.
 - **API answers stay valid.** A page in your browser shows each dump. An API answer or an update of

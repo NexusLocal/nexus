@@ -403,19 +403,23 @@ function hookWordPressJobs(): void
 // just after the answer. So the time of other plugins stays out of the time of the call.
 function hookWordPressCalls(): void
 {
-    addWordPressHook('http_request_args', \PHP_INT_MAX, 2, static function (mixed $arguments, mixed $url = null): mixed {
-        forward('WordPress', 'calling', $arguments, $url);
-
-        return $arguments;
-    });
-
     // A plugin can answer a call itself, for example from its cache. That call never goes out.
-    addWordPressHook('pre_http_request', \PHP_INT_MAX, 3, static function (mixed $answer, mixed $arguments = null, mixed $url = null): mixed {
+    $watch = static function (mixed $answer, mixed $arguments = null, mixed $url = null): mixed {
         if ($answer !== false) {
             forward('WordPress', 'answeredByPlugin', $url);
         }
 
         return $answer;
+    };
+
+    // Of the callbacks with the same priority the newest runs last. So this callback goes to the end
+    // before each call. It then sees the answer of each plugin.
+    addWordPressHook('http_request_args', \PHP_INT_MAX, 2, static function (mixed $arguments, mixed $url = null) use ($watch): mixed {
+        \remove_filter('pre_http_request', $watch, \PHP_INT_MAX);
+        \add_filter('pre_http_request', $watch, \PHP_INT_MAX, 3);
+        forward('WordPress', 'calling', $arguments, $url);
+
+        return $arguments;
     });
 
     addWordPressHook('http_api_debug', \PHP_INT_MIN, 5, static function (mixed $response = null, mixed $context = null, mixed $class = null, mixed $arguments = null, mixed $url = null): void {

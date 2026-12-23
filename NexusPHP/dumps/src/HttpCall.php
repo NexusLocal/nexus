@@ -25,7 +25,7 @@ final class HttpCall
 
     // An API gives the next page of a list with such a name. Its value is no secret, and it tells the
     // calls of the pages apart.
-    private const PAGE_NAME = '/(?:page|next|prev|previous|continuation|cursor|sync)[_-]?token\z/i';
+    private const PAGE_NAME = '/\A(?:next|prev|previous)?[_-]?(?:page|next|prev|previous|continuation|cursor|sync)[_-]?token\z/i';
 
     // Most bodies hold no secret name. The search then stops here.
     private const MAY_HOLD_SECRET = '/key|pass|pwd|sig|jwt|secret|token|credential|authorization/i';
@@ -43,6 +43,11 @@ final class HttpCall
     // A comment, a CDATA section, a tag and a text of XML or HTML. The read can end inside each of them.
     private const XML_PART = '~<!--.*?(?:-->|\z)|<!\[CDATA\[.*?(?:\]\]>|\z)|<(/?+)([\w.:-]++)((?:"[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z)|[^<>"\'])*+)(?:>|\z)|[^<]++~s';
     private const XML_ATTRIBUTE = '~([\w.:-]++)(\s*+=\s*+)("[^"]*+(?:"|\z)|\'[^\']*+(?:\'|\z))~';
+
+    // <input name="api_key" value="..."> and <add key="ApiKey" value="..."/> give the name of a value in
+    // one attribute and the value in another.
+    private const LABELS = ['name', 'key', 'id', 'property'];
+    private const LABELLED = ['value', 'content'];
 
     // Two addresses can differ only in a hidden value. The salt makes a mark that tells them apart and
     // does not lead back to the value.
@@ -433,24 +438,27 @@ final class HttpCall
         );
     }
 
-    // An element with a secret name hides each text in it, at every depth. An attribute with a secret
-    // name hides its value.
+    // An element with a secret name hides each text and each attribute in it, at every depth. A label
+    // with a secret name hides only the text after its tag, because HTML does not close each tag.
     private static function withoutSecretsInXml(string $xml): ?string
     {
         $secret = null;
         $depth = 0;
+        $hasLabel = false;
 
         return \preg_replace_callback(
             self::XML_PART,
-            static function (array $match) use (&$secret, &$depth): string {
+            static function (array $match) use (&$secret, &$depth, &$hasLabel): string {
                 $part = $match[0];
 
                 if (!isset($match[2])) {
-                    return $secret === null || \trim($part) === '' ? $part : self::HIDDEN;
+                    return $secret === null && !$hasLabel ? self::xmlText($part) : (\trim($part) === '' ? $part : self::HIDDEN);
                 }
 
                 [, $slash, $name, $attributes] = $match;
                 $isSecret = $secret === null ? self::isSecret(self::localName($name)) : $name === $secret;
+                $isHidden = $isSecret || $secret !== null;
+                $hasLabel = self::hasSecretLabel($attributes);
 
                 if ($isSecret && $slash === '' && !\str_ends_with($attributes, '/')) {
                     $secret = $name;
@@ -461,16 +469,64 @@ final class HttpCall
                     $secret = --$depth === 0 ? null : $secret;
                 }
 
-                $shown = \preg_replace_callback(
-                    self::XML_ATTRIBUTE,
-                    static fn (array $attribute): string => self::isSecret(self::localName($attribute[1])) ? $attribute[1].$attribute[2].'"'.self::HIDDEN.'"' : $attribute[0],
-                    $attributes,
-                ) ?? self::HIDDEN;
-
-                return \str_replace($attributes, $shown, $part);
+                return \str_replace($attributes, self::xmlAttributes($attributes, $isHidden, $hasLabel), $part);
             },
             $xml,
         );
+    }
+
+    private static function hasSecretLabel(string $attributes): bool
+    {
+        \preg_match_all(self::XML_ATTRIBUTE, $attributes, $matches, \PREG_SET_ORDER);
+
+        foreach ($matches as [, $name, , $value]) {
+            if (\in_array(\strtolower($name), self::LABELS, true) && self::hasSecretPart(\trim($value, '"\''))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The name of a namespace is an address and no secret.
+    private static function xmlAttributes(string $attributes, bool $isHidden, bool $hasLabel): string
+    {
+        return \preg_replace_callback(
+            self::XML_ATTRIBUTE,
+            static function (array $match) use ($isHidden, $hasLabel): string {
+                [$attribute, $name, $sign] = $match;
+                $isLabelled = $hasLabel && \in_array(\strtolower($name), self::LABELLED, true);
+                $isInSecret = $isHidden && !\str_starts_with($name, 'xmlns');
+
+                return $isInSecret || $isLabelled || self::isSecret(self::localName($name)) ? $name.$sign.'"'.self::HIDDEN.'"' : $attribute;
+            },
+            $attributes,
+        ) ?? self::HIDDEN;
+    }
+
+    // A text can hold XML of its own, in a CDATA section or with &lt; for each <. When that search
+    // fails the text is hidden.
+    private static function xmlText(string $text): string
+    {
+        if (\str_starts_with($text, '<![CDATA[')) {
+            $isClosed = \str_ends_with($text, ']]>');
+            $inner = self::withoutSecretsInXml(\substr($text, 9, $isClosed ? -3 : null));
+
+            return $inner === null ? self::HIDDEN : '<![CDATA['.$inner.($isClosed ? ']]>' : '');
+        }
+
+        if (!\str_contains($text, '&lt;')) {
+            return $text;
+        }
+
+        $xml = \html_entity_decode($text, \ENT_QUOTES | \ENT_XML1, 'UTF-8');
+        $hidden = self::withoutSecretsInXml($xml);
+
+        if ($hidden === null) {
+            return self::HIDDEN;
+        }
+
+        return $hidden === $xml ? $text : \htmlspecialchars($hidden, \ENT_NOQUOTES | \ENT_XML1, 'UTF-8');
     }
 
     // The name wsse:Password has the prefix of its namespace.
@@ -479,22 +535,29 @@ final class HttpCall
         return \substr((string) \strrchr(":{$name}", ':'), 1);
     }
 
-    // A text can hold JSON of its own, for example the arguments of a tool of an AI service. When that
-    // search fails the text is hidden.
+    // A text can hold JSON of its own, for example the arguments of a tool of an AI service. It can hold
+    // XML too. When that search fails the text is hidden.
     private static function jsonText(string $value, string $text): string
     {
-        if (!\str_contains($text, '\\"') || !self::startsAsJson($text)) {
+        $isXml = \preg_match('/\A(?:\s|\\\\[nrt])*+</', $text) === 1;
+
+        if (!$isXml && (!\str_contains($text, '\\"') || !self::startsAsJson($text))) {
             return $value;
         }
 
-        $json = \json_decode("\"{$text}\"");
-        $hidden = \is_string($json) ? self::withoutSecretsInJson($json) : null;
+        $inner = \json_decode("\"{$text}\"");
+
+        if (!\is_string($inner)) {
+            return '"'.self::HIDDEN.'"';
+        }
+
+        $hidden = $isXml ? self::withoutSecretsInXml($inner) : self::withoutSecretsInJson($inner);
 
         if ($hidden === null) {
             return '"'.self::HIDDEN.'"';
         }
 
-        return $hidden === $json ? $value : (string) \json_encode($hidden, Catcher::JSON_FLAGS);
+        return $hidden === $inner ? $value : (string) \json_encode($hidden, Catcher::JSON_FLAGS);
     }
 
     // The addresses in a header or in the message of an error.

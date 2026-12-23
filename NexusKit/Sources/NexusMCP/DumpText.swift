@@ -172,7 +172,8 @@ public enum DumpText {
             return lines(.max)
         }
 
-        let withoutBodies = lines(0).reduce(0) { size, line in size + line.count + 1 }
+        // Each body also adds the line break after it.
+        let withoutBodies = lines(0).reduce(sizes.count) { size, line in size + line.count + 1 }
         return lines(sharedLimit(of: sizes, room: max(room - withoutBodies, 0)))
     }
 

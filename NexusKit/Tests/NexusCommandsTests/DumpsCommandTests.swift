@@ -35,6 +35,16 @@ struct DumpsCommandTests {
     private static let shop = DumpPlace(site: "shop.test")
     private static let epoch = "4f1c9a0e"
 
+    @Test(arguments: [
+        ("a\tb\nc é 日本 👍🏽", "a\tb\nc é 日本 👍🏽"),
+        ("\u{1B}]0;title\u{7}\u{1B}[2Jtext", "␛]0;title␇␛[2Jtext"),
+        ("one\r\ntwo\rthree", "one\ntwo␍three"),
+        ("\u{7F}\u{9B}31m", "␡␡31m"),
+    ])
+    func aControlCharacterOfAnotherServerDoesNotReachTheTerminal(text: String, shown: String) {
+        #expect(DumpsCommand.terminalText(text) == shown)
+    }
+
     private static func cursor(_ number: Int, epoch: String = epoch) -> DumpCursor {
         DumpCursor(epoch: epoch, number: number)
     }

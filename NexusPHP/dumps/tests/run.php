@@ -1293,7 +1293,7 @@ function sentBody(string $body, string $type = 'application/json'): ?string
 
 function secretNames(): void
 {
-    foreach (['key', 'api_key', 'X-Api-Key', 'APIKEY', 'pass', 'db_pass', 'PWD', 'password', 'password_confirmation', 'passwd', 'client_secret', 'Signature', 'x-signature-v2', 'token', 'access_token', 'tokenValue', 'X-CSRF-TOKEN', 'refreshToken', 'sig', 'JWT', 'passphrase', 'X-Amz-Credential', 'X-Authorization'] as $name) {
+    foreach (['key', 'api_key', 'X-Api-Key', 'APIKEY', 'pass', 'db_pass', 'PWD', 'password', 'password_confirmation', 'passwd', 'client_secret', 'Signature', 'x-signature-v2', 'token', 'access_token', 'tokenValue', 'X-CSRF-TOKEN', 'refreshToken', 'sig', 'JWT', 'passphrase', 'X-Amz-Credential', 'X-Authorization', 'fb_page_token', 'homepage_token', 'X-Async-Token'] as $name) {
         same(true, HttpCall::isSecret($name), "The name {$name}");
     }
 
@@ -1358,6 +1358,7 @@ function secretsInAJsonBody(): void
         'escaped characters stay' => ['{"url":"https:\\/\\/a.example","name":"\\u00e9","token":"abc"}', '{"url":"https:\\/\\/a.example","name":"\\u00e9","token":"<hidden>"}'],
         'JSON inside a text' => ['{"arguments":"{\\"api_key\\":\\"abc\\",\\"page\\":2}"}', '{"arguments":"{\\"api_key\\":\\"<hidden>\\",\\"page\\":2}"}'],
         'JSON inside a text without a secret' => ['{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}', '{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}'],
+        'XML inside a text' => ['{"xml":"<a><Password>abc</Password></a>","page":"<b>2</b>"}', '{"xml":"<a><Password><hidden></Password></a>","page":"<b>2</b>"}'],
         'JSON inside a text that is not valid' => ['{"arguments":"{\\"api_key\\":\\"abc\\q"}', '{"arguments":"<hidden>"}'],
     ];
 
@@ -1373,7 +1374,7 @@ function secretsInAnXmlBody(): void
 {
     $rows = [
         'an element' => ['<Login><User>tim</User><Password>abc</Password></Login>', '<Login><User>tim</User><Password><hidden></Password></Login>'],
-        'an element with a namespace and an attribute' => ['<?xml version="1.0"?><s:Header><wsse:Password Type="Text">abc</wsse:Password><b>1</b></s:Header>', '<?xml version="1.0"?><s:Header><wsse:Password Type="Text"><hidden></wsse:Password><b>1</b></s:Header>'],
+        'an element with a namespace and an attribute' => ['<?xml version="1.0"?><s:Header><wsse:Password Type="Text">abc</wsse:Password><b>1</b></s:Header>', '<?xml version="1.0"?><s:Header><wsse:Password Type="<hidden>"><hidden></wsse:Password><b>1</b></s:Header>'],
         'the elements in a secret element' => ["<a>\n <Token>\n  <Token>1</Token>\n  <Id>2</Id>\n </Token>\n <Id>3</Id>\n</a>", "<a>\n <Token>\n  <Token><hidden></Token>\n  <Id><hidden></Id>\n </Token>\n <Id>3</Id>\n</a>"],
         'a CDATA section' => ['<a><secret><![CDATA[a<b>c]]></secret><c><![CDATA[d]]></c></a>', '<a><secret><hidden></secret><c><![CDATA[d]]></c></a>'],
         'attributes' => ['<user name="tim" apiKey="a>b" password=\'abc\'/><b>1</b>', '<user name="tim" apiKey="<hidden>" password="<hidden>"/><b>1</b>'],
@@ -1381,6 +1382,11 @@ function secretsInAnXmlBody(): void
         'a secret element that the read cut' => ['<a><Id>1</Id><Password>abc', '<a><Id>1</Id><Password><hidden>'],
         'JSON in a script' => ['<html><script>{"token":"abc","page":2}</script></html>', '<html><script>{"token":"<hidden>","page":2}</script></html>'],
         'no secret' => ['<a b="1">a < b &amp; c</a>', '<a b="1">a < b &amp; c</a>'],
+        'the attributes of a secret element' => ['<a><Password xmlns:x="urn:x" value="abc"/><credentials><user login="abc"/></credentials><b login="tim"/></a>', '<a><Password xmlns:x="urn:x" value="<hidden>"/><credentials><user login="<hidden>"/></credentials><b login="tim"/></a>'],
+        'a value with its name in another attribute' => ['<form><input type="hidden" name="_token" value="abc"><p>Log in</p><meta name="csrf-token" content="abc"><input name="page" value="2"></form>', '<form><input type="hidden" name="_token" value="<hidden>"><p>Log in</p><meta name="csrf-token" content="<hidden>"><input name="page" value="2"></form>'],
+        'a text with its name in an attribute' => ['<map><entry key="ApiKey">abc</entry><entry key="page">2</entry></map>', '<map><entry key="<hidden>"><hidden></entry><entry key="<hidden>">2</entry></map>'],
+        'XML in a CDATA section' => ['<r><![CDATA[<Login><Password>abc</Password><b>1</b></Login>]]></r>', '<r><![CDATA[<Login><Password><hidden></Password><b>1</b></Login>]]></r>'],
+        'escaped XML in a text' => ['<r>&lt;Password&gt;abc&lt;/Password&gt; &amp;amp; more</r>', '<r>&lt;Password&gt;&lt;hidden&gt;&lt;/Password&gt; &amp;amp; more</r>'],
     ];
 
     foreach ($rows as $name => [$body, $expected]) {
@@ -1781,12 +1787,21 @@ function callsOf(WebServer $server, string $action): array
 
 function laravelRedirects(WebServer $server): void
 {
-    [$order, $items, $loop] = callsOf($server, 'redirects');
+    [$order, $loop, $items] = callsOf($server, 'redirects');
 
     same(['POST', 'https://api.example/orders', '200'], [$order['label'], $order['text'], $order['detail']], 'A redirected call shows its first request and its last answer');
     same(['{"id":7}', 'Log in', 'https://api.example/login?token=<hidden>'], [$order['tree']['requestBody'], $order['tree']['body'], $order['tree']['finalAddress']], 'The data of the first request and the address of the answer');
     same(['https://api.example/items', '200', true, false], [$items['text'], $items['detail'], isset($items['ms']), isset($items['tree']['finalAddress'])], 'A later call of the same client is a call of its own');
-    same(['https://api.example/loop', 'no answer', false, 'https://api.example/loop/1'], [$loop['text'], $loop['detail'], isset($loop['ms']), $loop['tree']['finalAddress']], 'A call without an end event shows at the end of the request');
+    same(['https://api.example/loop', 'no answer', false, 'https://api.example/loop/1'], [$loop['text'], $loop['detail'], isset($loop['ms']), $loop['tree']['finalAddress']], 'A call without an end event shows before the next call of its client');
+}
+
+function laravelThrownCalls(WebServer $server): void
+{
+    [$busy, $gone, $export] = callsOf($server, 'thrown');
+
+    same(['503', 'Service Unavailable', 'Busy', 250.0], [$busy['detail'], $busy['tree']['reason'], $busy['tree']['body'], $busy['ms']], 'A call whose exception holds the answer shows the answer');
+    same(['404', 'Gone'], [$gone['detail'], $gone['tree']['body']], 'The last call of a client shows its answer too');
+    same(['no answer', curl_strerror(18), false], [$export['detail'], $export['tree']['error'], isset($export['tree']['body'])], 'A call that broke off shows the reason');
 }
 
 function laravelChangedRequests(WebServer $server): void
@@ -2527,6 +2542,7 @@ $webTests = [
         'parallel HTTP calls' => laravelParallelCalls(...),
         'the first 200 HTTP calls' => laravelCallLimit(...),
         'redirected HTTP calls' => laravelRedirects(...),
+        'HTTP calls with an exception that holds the answer' => laravelThrownCalls(...),
         'HTTP calls that a callback changes' => laravelChangedRequests(...),
         'an HTTP call that never ends' => laravelStoppedCall(...),
         'sync jobs with the switch for jobs off' => laravelSyncJobsWithoutJobs(...),

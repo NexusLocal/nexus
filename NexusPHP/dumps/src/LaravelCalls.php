@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nexus\Dumps;
 
+use GuzzleHttp\TransferStats;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
@@ -39,6 +40,7 @@ final class LaravelCalls
         $call = self::newest(static fn (OpenCall $open): bool => $attempt !== null && $open->attempt === $attempt);
 
         if ($call === null) {
+            self::settleCallsOf($client);
             $catcher->watchEnd();
             $call = new OpenCall(HttpCall::start(), $request, $client, $attempt);
         }
@@ -71,16 +73,71 @@ final class LaravelCalls
         self::end($event, $end, HttpCall::NO_ANSWER, null, static fn (): array => HttpCall::noAnswer($exception instanceof \Throwable ? $exception->getMessage() : null));
     }
 
-    // Laravel sent no end for these calls, or PHP stopped before it. Nexus does not know when they
-    // ended. So they have no duration.
     public static function endOpenCalls(): void
     {
-        $open = self::$open;
-        self::$open = [];
-
-        foreach ($open as $call) {
-            self::send($call, null, HttpCall::NO_ANSWER, $call->last, static fn (): array => []);
+        foreach (self::$open as $call) {
+            self::settle($call);
         }
+    }
+
+    // A client waits for each call, unless it is asynchronous. So when it starts a new call, its
+    // earlier call ended without an event.
+    private static function settleCallsOf(?object $client): void
+    {
+        if ($client === null || self::property($client, 'async') === true) {
+            return;
+        }
+
+        foreach (self::$open as $call) {
+            if ($call->client === $client) {
+                self::settle($call);
+            }
+        }
+    }
+
+    // Laravel sent no end for this call, or PHP stopped before it. Laravel sends none when an
+    // exception holds the answer, for example with the option http_errors. The client then still has the
+    // statistics of the call.
+    private static function settle(OpenCall $call): void
+    {
+        unset(self::$open[\spl_object_id($call->last)]);
+
+        $statistics = self::statistics($call);
+        $answer = $statistics?->getResponse();
+        $error = $statistics?->getHandlerErrorData();
+        $seconds = $call->isRedirected() ? null : $statistics?->getTransferTime();
+        $end = $seconds === null ? null : $call->start['time'] + $seconds;
+
+        if ($answer instanceof ResponseInterface && !$error && \intdiv($answer->getStatusCode(), 100) !== 3) {
+            self::send($call, $end, (string) $answer->getStatusCode(), $statistics->getRequest(), static fn (): array => HttpCall::answer($answer->getHeaders(), $answer->getBody(), $answer->getReasonPhrase()));
+
+            return;
+        }
+
+        $message = \is_int($error) && $error > 0 && \function_exists('curl_strerror') ? \curl_strerror($error) : null;
+
+        self::send($call, $end, HttpCall::NO_ANSWER, $call->last, static fn (): array => HttpCall::noAnswer($message));
+    }
+
+    // The statistics of the client belong to its last request. Only Guzzle makes them, so an answer of
+    // Http::fake() has none.
+    private static function statistics(OpenCall $call): ?object
+    {
+        $statistics = $call->client === null ? null : self::property($call->client, 'transferStats');
+
+        if (!$statistics instanceof TransferStats) {
+            return null;
+        }
+
+        $request = $statistics->getRequest();
+        $isOfCall = $request->getMethod() === $call->last->getMethod() && (string) $request->getUri() === (string) $call->last->getUri();
+
+        return $isOfCall ? $statistics : null;
+    }
+
+    private static function property(object $client, string $name): mixed
+    {
+        return \Closure::bind(static fn (): mixed => $client->{$name} ?? null, null, $client)();
     }
 
     /** @param \Closure(): array<string, mixed> $answer */
@@ -176,8 +233,7 @@ final class LaravelCalls
     private static function sentRequest(object $response): ?RequestInterface
     {
         $statistics = $response->transferStats ?? null;
-        $request = \is_object($statistics) && \method_exists($statistics, 'getRequest') ? $statistics->getRequest() : null;
 
-        return $request instanceof RequestInterface ? $request : null;
+        return $statistics instanceof TransferStats ? $statistics->getRequest() : null;
     }
 }

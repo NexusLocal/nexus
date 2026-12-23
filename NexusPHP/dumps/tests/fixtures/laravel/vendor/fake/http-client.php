@@ -183,6 +183,7 @@ namespace GuzzleHttp\Psr7 {
 }
 
 namespace Illuminate\Http\Client {
+    use GuzzleHttp\TransferStats;
     use Illuminate\Events\Dispatcher;
     use Illuminate\Http\Client\Events\ConnectionFailed;
     use Illuminate\Http\Client\Events\RequestSending;
@@ -252,33 +253,36 @@ namespace Illuminate\Http\Client {
     // the request before the callback of the site. The other events hold the request that went out.
     final class PendingRequest
     {
+        protected bool $async = false;
+        protected ?TransferStats $transferStats = null;
         private ?RequestInterface $request = null;
-        private ?RequestInterface $sent = null;
 
         public function __construct(private readonly Dispatcher $events, private readonly ?\Closure $beforeSending)
         {
         }
 
-        // The later requests are redirects. False is a call that ends without an event.
+        // The later requests are redirects. False is a call that ends without an event. held is the
+        // answer that the exception of such a call holds, and error is the number of its cURL error.
         /** @param list<RequestInterface> $requests */
-        public function send(array $requests, ResponseInterface|\Throwable|false $answer): void
+        public function send(array $requests, ResponseInterface|\Throwable|false $answer, ?ResponseInterface $held = null, int $error = 0): void
         {
-            $options = ['on_stats' => function (RequestInterface $request): void {
-                $this->sent = $request;
+            $options = ['on_stats' => function (TransferStats $statistics): void {
+                $this->transferStats = $statistics;
             }];
 
             foreach ($requests as $request) {
-                $options['on_stats']($this->runBeforeSendingCallbacks($request, $options));
+                $sent = $this->runBeforeSendingCallbacks($request, $options);
+                $options['on_stats'](new TransferStats($sent, $answer instanceof ResponseInterface ? $answer : $held, 0.25, $error));
             }
 
             if ($answer instanceof ResponseInterface) {
                 $response = new Response($answer);
-                $response->transferStats = new TransferStats($this->sent);
+                $response->transferStats = $this->transferStats;
                 $this->dispatchResponseReceivedEvent($response);
             }
 
             if ($answer instanceof \Throwable) {
-                $this->dispatchConnectionFailedEvent(new Request($this->sent), $answer);
+                $this->dispatchConnectionFailedEvent(new Request($this->transferStats->getRequest()), $answer);
             }
         }
 
@@ -300,16 +304,36 @@ namespace Illuminate\Http\Client {
             $this->events->dispatch(new ConnectionFailed($request, $exception));
         }
     }
+}
+
+namespace GuzzleHttp {
+    use Psr\Http\Message\RequestInterface;
+    use Psr\Http\Message\ResponseInterface;
 
     final class TransferStats
     {
-        public function __construct(private readonly RequestInterface $request)
+        public function __construct(private readonly RequestInterface $request, private readonly ?ResponseInterface $response, private readonly ?float $transferTime, private readonly mixed $handlerErrorData)
         {
         }
 
         public function getRequest(): RequestInterface
         {
             return $this->request;
+        }
+
+        public function getResponse(): ?ResponseInterface
+        {
+            return $this->response;
+        }
+
+        public function getTransferTime(): ?float
+        {
+            return $this->transferTime;
+        }
+
+        public function getHandlerErrorData(): mixed
+        {
+            return $this->handlerErrorData;
         }
     }
 }

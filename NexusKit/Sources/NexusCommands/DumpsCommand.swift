@@ -304,7 +304,28 @@ struct DumpsCommand: AsyncParsableCommand {
         }
 
         let handle = toErrors ? FileHandle.standardError : FileHandle.standardOutput
-        handle.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        handle.write(Data((terminalText(lines.joined(separator: "\n")) + "\n").utf8))
+    }
+
+    // The answer of an HTTP call and the body of a request through a public link come from another
+    // server. A control character in them can change the terminal, for example its title. So each
+    // one shows as its symbol: ␛ for the escape character. A line end of Windows becomes a normal one.
+    static func terminalText(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isControl) else {
+            return text
+        }
+
+        var shown = String.UnicodeScalarView()
+
+        for scalar in text.replacing("\r\n", with: "\n").unicodeScalars {
+            shown.append(isControl(scalar) ? Unicode.Scalar(scalar.value < 0x20 ? 0x2400 + scalar.value : 0x2421) ?? scalar : scalar)
+        }
+
+        return String(shown)
+    }
+
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .control && scalar != "\n" && scalar != "\t"
     }
 }
 
