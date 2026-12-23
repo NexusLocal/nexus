@@ -1,5 +1,5 @@
 {
-  "originHash" : "f6c52c854ec56f1fe8daeaa7cb02d6a07117de1db4907043ad70fd8680438388",
+  "originHash" : "92cff81382dbf182f245d15ef48cca21108f7260b5d0fef7d69a310235ff76d9",
   "pins" : [
     {
       "identity" : "sentry-cocoa",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-crypto",
       "state" : {
-        "revision" : "b0b1963823fe828065ef49c09c8c9489f43cf7be",
-        "version" : "5.2.0"
+        "revision" : "df01f95c89b1e93435419ed15ffd51c9d98293db",
+        "version" : "5.4.0"
       }
     }
   ],
