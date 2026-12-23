@@ -9,6 +9,7 @@ require ABSPATH.WPINC.'/plugin.php';
 require ABSPATH.WPINC.'/functions.php';
 require ABSPATH.WPINC.'/cron.php';
 require ABSPATH.WPINC.'/class-wpdb.php';
+require ABSPATH.WPINC.'/http.php';
 
 $wpdb = new wpdb();
 

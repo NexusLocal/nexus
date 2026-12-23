@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App;
 
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Stream;
 use Illuminate\Foundation\Application;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
 
-// The code of the site. Each query, log line and job starts here, outside vendor/.
+// The code of the site. Each query, log line, job and HTTP call starts here, outside vendor/.
 final class Actions
 {
     public static function run(Application $app, string $action): void
@@ -20,6 +24,10 @@ final class Actions
             'loop' => self::loop($app),
             'jobs' => self::jobs($app),
             'fatal' => self::fatal(),
+            'calls' => self::calls(new Factory($app->make('events'))),
+            'stream' => self::stream(new Factory($app->make('events'))),
+            'parallel' => self::parallel(new Factory($app->make('events'))),
+            'manycalls' => self::manyCalls(new Factory($app->make('events'))),
             default => null,
         };
     }
@@ -81,6 +89,48 @@ final class Actions
             }));
         } catch (\RuntimeException) {
             // The page goes on, as a controller that catches the exception.
+        }
+    }
+
+    private static function calls(Factory $http): void
+    {
+        $json = ['Content-Type' => ['application/json']];
+
+        $http->send(new Request('post', 'https://payments.example/v2/payments?api_key=abc&page=2', ['Accept' => ['application/json'], 'Authorization' => ['Bearer abc'], ...$json], '{"amount":"10.00","card_token":"abc"}'), new Response(200, $json, '{"id":7}', 'OK'));
+        $http->send(new Request('GET', 'https://stock.example/items'), new Response(500, ['Content-Type' => ['text/html; charset=UTF-8']], '<h1>Error</h1>', 'Internal Server Error'));
+        $http->send(new Request('GET', 'https://down.example/?token=abc'), new \RuntimeException('Could not resolve host: down.example for https://down.example/?token=abc'));
+        $http->send(new Request('DELETE', 'https://down.example/old'), null);
+    }
+
+    // The application reads its answers after the events, as each application does.
+    private static function stream(Factory $http): void
+    {
+        $streamed = new Stream('data: one, data: two', true);
+        $normal = new Stream('0123456789');
+        $normal->seek(4);
+
+        $http->send(new Request('GET', 'https://ai.example/chat'), new Response(200, ['Content-Type' => ['text/event-stream']], $streamed, 'OK'));
+        $http->send(new Request('GET', 'https://ai.example/rest'), new Response(200, ['Content-Type' => ['text/plain']], $normal, 'OK'));
+
+        $GLOBALS['bodies'] = [$streamed->getContents(), $normal->tell(), $normal->getContents()];
+    }
+
+    private static function parallel(Factory $http): void
+    {
+        $first = $http->start(new Request('GET', 'https://slow.example/1'), new Response(200));
+        usleep(2000);
+        $second = $http->start(new Request('GET', 'https://slow.example/2'), new Response(201));
+        usleep(2000);
+
+        foreach ([$second, $first] as $finish) {
+            $finish();
+        }
+    }
+
+    private static function manyCalls(Factory $http): void
+    {
+        for ($number = 1; $number <= 212; ++$number) {
+            $http->send(new Request('GET', "https://stock.example/items/{$number}"), new Response(200));
         }
     }
 }

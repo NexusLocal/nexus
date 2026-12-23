@@ -26,4 +26,5 @@ echo 'STATE:', json_encode([
     'loaders' => $loaders,
     'booted' => $app->booted,
     'written' => $GLOBALS['written'] ?? [],
+    'bodies' => $GLOBALS['bodies'] ?? [],
 ]), "\n";

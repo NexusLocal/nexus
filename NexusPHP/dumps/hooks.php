@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 /*
- * The hooks for queries, log lines and jobs. prepend.php loads this file only when one of these
- * switches is on. A file that names $_SERVER makes PHP build that array for each request that
- * loads the file, also when no code here runs. The hooks only add callbacks. No class of Nexus
+ * The hooks for queries, log lines, jobs and HTTP calls. prepend.php loads this file only when one
+ * of these switches is on. A file that names $_SERVER makes PHP build that array for each request
+ * that loads the file, also when no code here runs. The hooks only add callbacks. No class of Nexus
  * loads and no socket opens before the first event.
  */
 
@@ -16,6 +16,7 @@ function hook(): void
     $queries = catches('queries');
     $logs = catches('logs');
     $jobs = catches('jobs');
+    $http = catches('http');
 
     if (isTestRun($_SERVER)) {
         return;
@@ -33,8 +34,8 @@ function hook(): void
         return;
     }
 
-    if ($queries || $jobs) {
-        hookWordPress($queries, $jobs);
+    if ($queries || $jobs || $http) {
+        hookWordPress($queries, $jobs, $http);
     }
 }
 
@@ -185,6 +186,9 @@ function listenToLaravel(): void
         'Illuminate\Queue\Events\JobProcessed' => ['jobs', 'processed'],
         'Illuminate\Queue\Events\JobFailed' => ['jobs', 'failed'],
         'Illuminate\Queue\Events\JobReleasedAfterException' => ['jobs', 'released'],
+        'Illuminate\Http\Client\Events\RequestSending' => ['http', 'calling'],
+        'Illuminate\Http\Client\Events\ResponseReceived' => ['http', 'called'],
+        'Illuminate\Http\Client\Events\ConnectionFailed' => ['http', 'callFailed'],
     ];
 
     try {
@@ -240,7 +244,7 @@ function laravelLogsActive(?bool $active = null): bool
 
 // WordPress turns a global $wp_filter array into its hooks when it loads (WordPress 4.7 and later).
 // WP-CLI adds its early hooks in the same way. So no file of the site changes.
-function hookWordPress(bool $queries, bool $jobs): void
+function hookWordPress(bool $queries, bool $jobs, bool $http): void
 {
     $cli = isCli();
     $folder = wordPressFolder($cli);
@@ -262,6 +266,10 @@ function hookWordPress(bool $queries, bool $jobs): void
 
         if ($jobs) {
             hookWordPressJobs();
+        }
+
+        if ($http) {
+            hookWordPressCalls();
         }
     } catch (\Throwable) {
         // A site that changed $wp_filter in its own prepend file gets no hooks.
@@ -384,6 +392,21 @@ function hookWordPressJobs(): void
 
     addWordPressHook('action_scheduler_stored_action', \PHP_INT_MAX, 1, static function (mixed $id = null): void {
         forward('WordPress', 'actionQueued', $id);
+    });
+}
+
+// The last filter of the arguments runs just before the call. The first callback of the action runs
+// just after the answer. So the time of other plugins stays out of the time of the call.
+function hookWordPressCalls(): void
+{
+    addWordPressHook('http_request_args', \PHP_INT_MAX, 2, static function (mixed $arguments, mixed $url = null): mixed {
+        forward('WordPress', 'calling', $url);
+
+        return $arguments;
+    });
+
+    addWordPressHook('http_api_debug', \PHP_INT_MIN, 5, static function (mixed $response = null, mixed $context = null, mixed $class = null, mixed $arguments = null, mixed $url = null): void {
+        forward('WordPress', 'called', $response, $arguments, $url);
     });
 }
 

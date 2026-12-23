@@ -15,6 +15,12 @@ if (!class_exists('FakeComposerLoader', false)) {
                 return;
             }
 
+            if (str_starts_with($class, 'Illuminate\\Http\\Client\\') || str_starts_with($class, 'GuzzleHttp\\')) {
+                require_once __DIR__.'/fake/http-client.php';
+
+                return;
+            }
+
             if (str_starts_with($class, 'Illuminate\\')) {
                 require_once __DIR__.'/fake/framework.php';
 

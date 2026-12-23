@@ -1,0 +1,404 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nexus\Dumps;
+
+use Psr\Http\Message\StreamInterface;
+
+/*
+ * One HTTP call to another server as an entry of the wire format. Nexus hides the secrets of its
+ * address, its headers and its bodies here. So they never leave PHP.
+ */
+final class HttpCall
+{
+    public const NO_ANSWER = 'no answer';
+    public const NOT_AWAITED = 'not awaited';
+
+    // Nexus hides the secrets first and cuts the body after that. A hidden value can be shorter than
+    // the real value. So Nexus reads more of a body than it keeps.
+    public const READ_BYTES = 1024 * 1024;
+
+    private const HIDDEN = '<hidden>';
+    private const HIDDEN_HEADERS = ['cookie', 'set-cookie', 'authorization', 'proxy-authorization'];
+    private const SECRET_NAME = '/(?:key|pass|pwd)\z|secret|password|passwd|signature|token/i';
+
+    private const FORM = 'application/x-www-form-urlencoded';
+    private const TEXT_TYPES = '~\A\s*text/|json|xml|javascript|x-www-form-urlencoded~i';
+
+    // Compressed data and images almost always hold one of these characters. Text never holds them.
+    private const NOT_IN_TEXT = '/[\x00-\x08\x0E-\x1A\x1C-\x1F]/';
+
+    // A text of a JSON body. The read can end inside a text. That text then has no end quote.
+    private const JSON_TEXT = '"([^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+)(?:"|\\\\?+\z)';
+    private const JSON_NUMBER = '-?+\d[\d.eE+-]*+';
+
+    // The start of a call comes from another event than its end. A parallel call ends in another
+    // place of the code. So the start also keeps the source. The time comes after the trace. So the
+    // trace is no part of the time of the call.
+    /** @return array{source: array{file: ?string, line: ?int}, time: float} */
+    public static function start(): array
+    {
+        $source = Source::here();
+
+        return ['source' => $source, 'time' => \microtime(true)];
+    }
+
+    // A call without a known start has the time and the source of its end, and no duration.
+    /**
+     * @param array{source: array{file: ?string, line: ?int}, time: float}|null $start
+     * @param array<string, mixed> $data The keys of request() and the keys of the answer.
+     * @return array<string, mixed>
+     */
+    public static function fields(?array $start, float $end, string $method, string $address, ?string $outcome, array $data): array
+    {
+        $hasDuration = $start !== null && $outcome !== self::NOT_AWAITED;
+
+        return [
+            ...($start['source'] ?? []),
+            'time' => $start['time'] ?? $end,
+            'label' => \strtoupper($method),
+            'text' => self::address($address),
+            'ms' => $hasDuration ? \round(\max(0.0, $end - $start['time']) * 1000, 3) : null,
+            'detail' => $outcome,
+            'tree' => self::json($data),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public static function request(mixed $headers, mixed $body): array
+    {
+        $kept = self::body($body, self::header($headers, 'Content-Type') ?? '');
+
+        return [
+            'requestHeaders' => self::headers($headers),
+            'requestBody' => $kept['body'],
+            'requestType' => $kept['type'],
+            'requestBytes' => $kept['bytes'],
+            'requestCut' => $kept['cut'],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public static function answer(mixed $headers, mixed $body, mixed $reason): array
+    {
+        if ($body instanceof StreamInterface && !self::canReadAgain($body)) {
+            return self::streamedAnswer($headers, self::contentLength($headers), $reason);
+        }
+
+        return [
+            'reason' => self::text($reason),
+            ...self::body($body, self::header($headers, 'Content-Type') ?? ''),
+            'streamed' => false,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public static function streamedAnswer(mixed $headers, ?int $bytes, mixed $reason): array
+    {
+        return [
+            'reason' => self::text($reason),
+            'type' => self::mediaType(self::header($headers, 'Content-Type') ?? ''),
+            'bytes' => $bytes,
+            'streamed' => true,
+        ];
+    }
+
+    // The message of a failed connection can hold the address of the call.
+    /** @return array<string, mixed> */
+    public static function noAnswer(mixed $error): array
+    {
+        $message = self::text($error);
+
+        return ['error' => $message === null ? null : self::withoutSecretsInAddresses($message)];
+    }
+
+    // The password before the @ and the secrets of the query are hidden. The rest stays as it is.
+    public static function address(string $address): string
+    {
+        [$page, $fragment] = \explode('#', $address, 2) + [1 => null];
+        [$place, $query] = \explode('?', $page, 2) + [1 => null];
+
+        $place = \preg_replace('~\A([^:/]++://[^:/@]*+:)[^/]*@~', '${1}'.self::HIDDEN.'@', $place) ?? self::HIDDEN;
+
+        if ($query !== null) {
+            $place .= '?'.(self::withoutSecretPairs($query) ?? self::HIDDEN);
+        }
+
+        if ($fragment !== null) {
+            $place .= '#'.(self::withoutSecretPairs($fragment) ?? self::HIDDEN);
+        }
+
+        return $place;
+    }
+
+    // A limit such as max_tokens is no secret.
+    public static function isSecret(string $name): bool
+    {
+        if (\str_ends_with(\strtolower($name), 'tokens')) {
+            return false;
+        }
+
+        return \preg_match(self::SECRET_NAME, $name) === 1;
+    }
+
+    // A header with more values gives one pair for each value. A hidden header gives one pair.
+    /** @return list<array{0: string, 1: ?string}> */
+    private static function headers(mixed $headers): array
+    {
+        $pairs = [];
+
+        foreach (\is_iterable($headers) ? $headers : [] as $name => $values) {
+            $name = (string) $name;
+
+            if (\in_array(\strtolower($name), self::HIDDEN_HEADERS, true) || self::isSecret($name)) {
+                $pairs[] = [$name, null];
+
+                continue;
+            }
+
+            foreach (\is_array($values) ? $values : [$values] as $value) {
+                if (\is_scalar($value) || $value instanceof \Stringable) {
+                    $pairs[] = [$name, self::withoutSecretsInAddresses((string) $value)];
+                }
+            }
+        }
+
+        return $pairs;
+    }
+
+    public static function header(mixed $headers, string $wanted): ?string
+    {
+        foreach (\is_iterable($headers) ? $headers : [] as $name => $values) {
+            if (\strcasecmp((string) $name, $wanted) !== 0) {
+                continue;
+            }
+
+            $value = \is_array($values) ? \reset($values) : $values;
+
+            return \is_scalar($value) ? (string) $value : null;
+        }
+
+        return null;
+    }
+
+    private static function contentLength(mixed $headers): ?int
+    {
+        $length = self::header($headers, 'Content-Length') ?? '';
+
+        return \ctype_digit($length) ? (int) $length : null;
+    }
+
+    private static function mediaType(string $contentType): ?string
+    {
+        return self::text(\strtolower(\trim(\explode(';', $contentType, 2)[0])));
+    }
+
+    private static function text(mixed $value): ?string
+    {
+        return \is_string($value) && $value !== '' ? $value : null;
+    }
+
+    // A body that is no text and a body that Nexus cannot search keep only their type and size. A
+    // multipart body can hold the files of an upload.
+    /** @return array{body: ?string, type: ?string, bytes: ?int, cut: bool} */
+    private static function body(mixed $body, string $contentType): array
+    {
+        $type = self::mediaType($contentType);
+        $bytes = null;
+        $text = null;
+        $isWhole = true;
+
+        try {
+            $bytes = self::size($body);
+
+            if ($bytes > 0 && !\str_starts_with((string) $type, 'multipart/')) {
+                $start = self::startOf($body);
+                $isWhole = \strlen($start) >= $bytes;
+                $text = self::withoutSecretsInBody(self::utf8($isWhole ? $start : self::wholeCharacters($start), $contentType), $type);
+            }
+        } catch (\Throwable) {
+            // An application can close the stream of a body before the call ends.
+        }
+
+        if ($text === null) {
+            return ['body' => null, 'type' => $type, 'bytes' => $bytes, 'cut' => false];
+        }
+
+        [$kept, $isCut] = Renderer::cut($text);
+
+        return ['body' => $kept, 'type' => $type, 'bytes' => $bytes, 'cut' => $isCut || !$isWhole];
+    }
+
+    private static function size(mixed $body): ?int
+    {
+        return match (true) {
+            \is_string($body) => \strlen($body),
+            $body instanceof StreamInterface => $body->getSize(),
+            default => null,
+        };
+    }
+
+    // A read of a stream that cannot go back takes its text away from the application. The rest of a
+    // stream without a size can still be on its way. So Nexus reads neither of them.
+    private static function canReadAgain(StreamInterface $stream): bool
+    {
+        return $stream->isSeekable() && $stream->getSize() !== null;
+    }
+
+    // The application finds the stream at the position where it left it.
+    private static function startOf(mixed $body): string
+    {
+        if (\is_string($body)) {
+            return \substr($body, 0, self::READ_BYTES);
+        }
+
+        if (!self::canReadAgain($body) || !$body->isReadable()) {
+            return '';
+        }
+
+        $position = $body->tell();
+        $start = '';
+
+        try {
+            $body->rewind();
+
+            while (\strlen($start) < self::READ_BYTES && !$body->eof()) {
+                $part = $body->read(self::READ_BYTES - \strlen($start));
+
+                if ($part === '') {
+                    break;
+                }
+
+                $start .= $part;
+            }
+        } finally {
+            $body->seek($position);
+        }
+
+        return $start;
+    }
+
+    // The limit of the read can cut the last character.
+    private static function wholeCharacters(string $text): string
+    {
+        return \mb_strcut($text, 0, \max(0, \strlen($text) - 1), 'UTF-8');
+    }
+
+    // The body as UTF-8, or null when it is no text. Text in another encoding has a type that says
+    // so. A character that is not valid becomes a question mark.
+    private static function utf8(string $bytes, string $contentType): ?string
+    {
+        if (\preg_match('//u', $bytes) === 1) {
+            return \str_contains($bytes, "\0") ? null : self::text($bytes);
+        }
+
+        if (\preg_match(self::TEXT_TYPES, $contentType) !== 1 || \preg_match(self::NOT_IN_TEXT, $bytes) === 1) {
+            return null;
+        }
+
+        $encoding = \preg_match('/charset\s*=\s*["\']?([\w.:-]+)/i', $contentType, $match) === 1 ? $match[1] : 'UTF-8';
+
+        try {
+            return \mb_convert_encoding($bytes, 'UTF-8', $encoding);
+        } catch (\ValueError) {
+            return \mb_convert_encoding($bytes, 'UTF-8', 'UTF-8');
+        }
+    }
+
+    // A server can send JSON or a form with another type. So the text itself also decides. The
+    // search for JSON changes nothing in other text. Null when the search fails.
+    private static function withoutSecretsInBody(?string $text, ?string $type): ?string
+    {
+        if ($text === null) {
+            return null;
+        }
+
+        return self::isForm($text, $type) ? self::withoutSecretPairs($text) : self::withoutSecretsInJson($text);
+    }
+
+    private static function isForm(string $text, ?string $type): bool
+    {
+        if (self::startsAsJson($text)) {
+            return false;
+        }
+
+        return $type === self::FORM || \preg_match('/\A[^\s=&<>"{}]++=[^\s<>"{}]*+\s*+\z/', $text) === 1;
+    }
+
+    private static function startsAsJson(string $text): bool
+    {
+        return \preg_match('/\A(?:\s|\\\\[nrt])*+[{\[]/', $text) === 1;
+    }
+
+    // The pairs of a query or of a form.
+    private static function withoutSecretPairs(string $pairs): ?string
+    {
+        return \preg_replace_callback(
+            '/(?<![^&])([^=&]*+)=[^&]*+/',
+            static fn (array $match): string => self::isSecret(self::pairName($match[1])) ? "{$match[1]}=".self::HIDDEN : $match[0],
+            $pairs,
+        );
+    }
+
+    // The name login[api_key] ends with a secret name. The name api_key[0] is one value of a list.
+    private static function pairName(string $name): string
+    {
+        return \rtrim((string) \preg_replace('/(?:\[\d*\])+\z/', '', \urldecode($name)), ']');
+    }
+
+    // The search goes from text to text. So a quote inside a text never starts a name. PHP skips
+    // each text that is not the name of a text or a number.
+    private static function withoutSecretsInJson(string $json): ?string
+    {
+        return \preg_replace_callback(
+            '~'.self::JSON_TEXT.'(\s*+:\s*+)('.self::JSON_TEXT.'|'.self::JSON_NUMBER.')|'.self::JSON_TEXT.'(*SKIP)(*FAIL)~s',
+            static fn (array $match): string => "\"{$match[1]}\"{$match[2]}".self::jsonValue($match[1], $match[3], $match[4] ?? ''),
+            $json,
+        );
+    }
+
+    // A hidden number becomes a text. So the JSON stays valid. A text can hold JSON of its own, for
+    // example the arguments of a tool of an AI service. When that search fails the text is hidden.
+    private static function jsonValue(string $name, string $value, string $text): string
+    {
+        if (self::isSecret($name)) {
+            return '"'.self::HIDDEN.'"';
+        }
+
+        if (!\str_contains($text, '\\"') || !self::startsAsJson($text)) {
+            return $value;
+        }
+
+        $json = \json_decode("\"{$text}\"");
+        $hidden = \is_string($json) ? self::withoutSecretsInJson($json) : null;
+
+        if ($hidden === null) {
+            return '"'.self::HIDDEN.'"';
+        }
+
+        return $hidden === $json ? $value : (string) \json_encode($hidden, Catcher::JSON_FLAGS);
+    }
+
+    // The addresses in a header or in the message of an error.
+    private static function withoutSecretsInAddresses(string $text): string
+    {
+        if (!\str_contains($text, '://')) {
+            return $text;
+        }
+
+        return \preg_replace_callback(
+            '~(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*+://[^\s"\'<>]++~i',
+            static fn (array $match): string => self::address($match[0]),
+            $text,
+        ) ?? self::HIDDEN;
+    }
+
+    // The wire format leaves out a key without a value.
+    private static function json(array $data): ?string
+    {
+        $json = \json_encode(\array_filter($data, static fn (mixed $value): bool => $value !== null && $value !== []), Catcher::JSON_FLAGS);
+
+        return $json === false ? null : $json;
+    }
+}

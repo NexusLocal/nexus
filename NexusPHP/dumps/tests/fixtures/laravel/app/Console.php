@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App;
 
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\Connection;
 use Illuminate\Foundation\Application;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Log\LogManager;
 use Illuminate\Queue\Jobs\Job;
 use Illuminate\Queue\Jobs\RedisJob;
@@ -17,7 +20,7 @@ final class Console
     public static function run(Application $app, string $command, ?string $option): int
     {
         return match ($command) {
-            'queue:work' => self::work($app, $option === '--once'),
+            'queue:work' => $option === '--calls' ? self::workWithCalls($app) : self::work($app, $option === '--once'),
             'orders:import' => self::import($app),
             'test' => self::test($app),
             default => 0,
@@ -40,6 +43,21 @@ final class Console
 
         $worker->daemon([self::mailJob($mysql, $log), self::cardJob(), self::stockJob()]);
         $log->info('The worker stops.');
+
+        return 0;
+    }
+
+    // A worker that tells a monitor that it still runs, and a job that calls another server.
+    private static function workWithCalls(Application $app): int
+    {
+        $http = new Factory($app->make('events'));
+        $worker = new Worker($app->make('events'), $app->make('log'));
+
+        $http->send(new Request('GET', 'https://monitor.example/ping'), new Response(200));
+        $worker->daemon([new RedisJob('App\Jobs\SyncStock', 'redis', 'default', 'uuid-stock', 1, 3, static function () use ($http): void {
+            $http->send(new Request('GET', 'https://stock.example/items'), new Response(200));
+        })]);
+        $http->send(new Request('GET', 'https://monitor.example/ping'), new Response(200));
 
         return 0;
     }

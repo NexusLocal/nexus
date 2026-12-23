@@ -5,9 +5,9 @@ declare(strict_types=1);
 /*
  * Nexus runs this file before each PHP script through the stub of the PHP version (see "Stub
  * contract" in docs/dump-viewer-build.md). PHP runs it for every request of every site. So it only
- * defines dump() and dd(). It loads hooks.php only when a switch for queries, log lines or jobs is
- * on. The library loads at the first event. A request of a public link also gets the filters of
- * WooCommerce (group 4, 4c).
+ * defines dump() and dd(). It loads hooks.php only when a switch for queries, log lines, jobs or
+ * HTTP calls is on. The library loads at the first event. A request of a public link also gets the
+ * filters of WooCommerce (group 4, 4c).
  */
 
 namespace Nexus\Dumps {
@@ -219,6 +219,7 @@ namespace {
         (\Nexus\Dumps\SETTINGS['queries'] ?? false) === true
         || (\Nexus\Dumps\SETTINGS['logs'] ?? false) === true
         || (\Nexus\Dumps\SETTINGS['jobs'] ?? false) === true
+        || (\Nexus\Dumps\SETTINGS['http'] ?? false) === true
     ) {
         require __DIR__.'/hooks.php';
         \Nexus\Dumps\hook();

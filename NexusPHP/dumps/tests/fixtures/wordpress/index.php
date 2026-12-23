@@ -16,6 +16,8 @@ echo 'STATE:', json_encode([
     'saveQueries' => defined('SAVEQUERIES') ? SAVEQUERIES : null,
     'hooked' => has_filter('log_query_custom_data'),
     'queryFilter' => has_filter('query'),
+    'callHooks' => has_filter('http_request_args') || has_filter('http_api_debug'),
     'queries' => count($wpdb->queries),
     'scheduled' => $GLOBALS['scheduled'] ?? [],
+    'answers' => $GLOBALS['answers'] ?? [],
 ]), "\n";

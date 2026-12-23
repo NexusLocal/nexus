@@ -9,9 +9,9 @@ use Nexus\Dumps\VarDumper\Cloner\Data;
 use Nexus\Dumps\VarDumper\Dumper\HtmlDumper;
 
 /*
- * Sends each dump, query, log line and job row of this request or command to nexusd and decides if
- * a dump also shows in the page. One instance lives for the whole process. A job of a worker is a
- * request of its own for the time of the job.
+ * Sends each dump, query, log line, job row and HTTP call of this request or command to nexusd and
+ * decides if a dump also shows in the page. One instance lives for the whole process. A job of a
+ * worker is a request of its own for the time of the job.
  */
 final class Catcher
 {
@@ -103,9 +103,10 @@ final class Catcher
         exit(1);
     }
 
-    // One query, log line or job row. A missing or paused nexusd and a query after the first 500
-    // cost no text and no tree. So the fields come from a closure that runs only when the entry
-    // goes out. The source comes from a trace unless the fields hold a file.
+    // One query, log line, job row or HTTP call. A missing or paused nexusd, a query after the first
+    // 500 and a call after the first 200 cost no text and no tree. So the fields come from a closure
+    // that runs only when the entry goes out. The source comes from a trace unless the fields hold a
+    // file.
     /** @param \Closure(): array<string, mixed> $fields */
     public function entry(string $kind, \Closure $fields): void
     {
@@ -116,6 +117,10 @@ final class Catcher
         }
 
         if ($kind === 'query' && !$this->batch()->takesQuery()) {
+            return;
+        }
+
+        if ($kind === 'http' && !$this->batch()->takesCall()) {
             return;
         }
 

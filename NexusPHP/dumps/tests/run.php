@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Nexus\Dumps\Tests;
 
+use GuzzleHttp\Psr7\Stream;
 use Nexus\Dumps\Batch;
 use Nexus\Dumps\Catcher;
+use Nexus\Dumps\HttpCall;
 use Nexus\Dumps\PageMode;
 use Nexus\Dumps\Renderer;
 use Nexus\Dumps\Request;
@@ -1182,7 +1184,7 @@ function handlerThatCallsNexusAgain(WebServer $server): void
     same(2, count($daemon->ofType('dump')), 'Nexus sends each dump once');
 }
 
-const ALL_SWITCHES = ['queries' => true, 'logs' => true, 'jobs' => true];
+const ALL_SWITCHES = ['queries' => true, 'logs' => true, 'jobs' => true, 'http' => true];
 
 // A child PHP prints no error message. So the output stays clean for withoutPhpMessages().
 const QUIET = ['-d', 'display_errors=0', '-d', 'log_errors=0'];
@@ -1265,6 +1267,175 @@ function jobRequests(FakeNexusd $daemon): array
     }
 
     return $requests;
+}
+
+// An HTTP call without its duration and with its headers and bodies as an array.
+function stableCall(array $entry): array
+{
+    $entry = stable($entry);
+
+    if (isset($entry['ms'])) {
+        check($entry['ms'] >= 0, 'A call has its duration.');
+        unset($entry['ms']);
+    }
+
+    return array_replace($entry, ['tree' => json_decode($entry['tree'], true, 512, JSON_THROW_ON_ERROR)]);
+}
+
+// The body of a call as Nexus sends it.
+function sentBody(string $body, string $type = 'application/json'): ?string
+{
+    return HttpCall::request(['Content-Type' => $type], $body)['requestBody'];
+}
+
+function secretNames(): void
+{
+    foreach (['key', 'api_key', 'X-Api-Key', 'APIKEY', 'pass', 'db_pass', 'PWD', 'password', 'password_confirmation', 'passwd', 'client_secret', 'Signature', 'x-signature-v2', 'token', 'access_token', 'tokenValue', 'X-CSRF-TOKEN'] as $name) {
+        same(true, HttpCall::isSecret($name), "The name {$name}");
+    }
+
+    foreach (['max_tokens', 'maxTokens', 'prompt_tokens', 'keyboard', 'key_id', 'passenger', 'name', '', 'Accept'] as $name) {
+        same(false, HttpCall::isSecret($name), "The name {$name}");
+    }
+}
+
+function secretsInAnAddress(): void
+{
+    $rows = [
+        ['https://shop.example/items?page=2&sort=name#top', 'https://shop.example/items?page=2&sort=name#top'],
+        ['https://shop.example/items?api_key=abc&page=2', 'https://shop.example/items?api_key=<hidden>&page=2'],
+        ['https://shop.example/items?page=2&X-Amz-Signature=a%2Fb', 'https://shop.example/items?page=2&X-Amz-Signature=<hidden>'],
+        ['https://shop.example/?max_tokens=5&login%5Bapi_key%5D=abc&key[0]=abc&token', 'https://shop.example/?max_tokens=5&login%5Bapi_key%5D=<hidden>&key[0]=<hidden>&token'],
+        ['https://shop.example/callback#access_token=abc&state=1', 'https://shop.example/callback#access_token=<hidden>&state=1'],
+        ['https://tim:abc@shop.example:8443/a@b?x=1', 'https://tim:<hidden>@shop.example:8443/a@b?x=1'],
+        ['https://tim:a@b:c@shop.example/', 'https://tim:<hidden>@shop.example/'],
+        ['https://tim@shop.example/', 'https://tim@shop.example/'],
+        ['http://127.0.0.1:8000/path@x?y=z', 'http://127.0.0.1:8000/path@x?y=z'],
+        ['', ''],
+    ];
+
+    foreach ($rows as [$address, $expected]) {
+        same($expected, HttpCall::address($address), "The address {$address}");
+    }
+}
+
+function secretsInHeaders(): void
+{
+    $headers = ['Accept' => ['text/html', 'application/json'], 'authorization' => ['Bearer abc'], 'Proxy-Authorization' => 'abc', 'Cookie' => ['a=1', 'b=2'], 'Set-Cookie' => 'a=1', 'X-Api-Key' => 'abc', 'Referer' => 'https://shop.example/?token=abc&page=2', 'X-Number' => 7];
+
+    same([
+        ['Accept', 'text/html'],
+        ['Accept', 'application/json'],
+        ['authorization', null],
+        ['Proxy-Authorization', null],
+        ['Cookie', null],
+        ['Set-Cookie', null],
+        ['X-Api-Key', null],
+        ['Referer', 'https://shop.example/?token=<hidden>&page=2'],
+        ['X-Number', '7'],
+    ], HttpCall::request($headers, null)['requestHeaders'], 'The headers of a call');
+}
+
+function secretsInAJsonBody(): void
+{
+    $rows = [
+        'a text' => ['{"password":"abc","page":2}', '{"password":"<hidden>","page":2}'],
+        'a number' => ['{"pin_token" : -12.5e3, "page":2}', '{"pin_token" : "<hidden>", "page":2}'],
+        'a limit of tokens' => ['{"max_tokens":100,"usage":{"prompt_tokens":7,"token":"abc"}}', '{"max_tokens":100,"usage":{"prompt_tokens":7,"token":"<hidden>"}}'],
+        'nested objects and lists' => ["{\n  \"user\": {\"login\": [{\"apiKey\": \"abc\"}]},\n  \"token\": {\"id\": 1}\n}", "{\n  \"user\": {\"login\": [{\"apiKey\": \"<hidden>\"}]},\n  \"token\": {\"id\": 1}\n}"],
+        'a value with escaped quotes' => ['{"secret":"a\\"b\\\\","name":"say \\"hi\\"","key":"\\\\"}', '{"secret":"<hidden>","name":"say \\"hi\\"","key":"<hidden>"}'],
+        'a value that looks like a name' => ['["x",": \\"","password"],{"token":"abc","text":"\\"password\\": 1"}', '["x",": \\"","password"],{"token":"<hidden>","text":"\\"password\\": 1"}'],
+        'values without a text' => ['{"token":null,"password":true,"key":""}', '{"token":null,"password":true,"key":"<hidden>"}'],
+        'escaped characters stay' => ['{"url":"https:\\/\\/a.example","name":"\\u00e9","token":"abc"}', '{"url":"https:\\/\\/a.example","name":"\\u00e9","token":"<hidden>"}'],
+        'JSON inside a text' => ['{"arguments":"{\\"api_key\\":\\"abc\\",\\"page\\":2}"}', '{"arguments":"{\\"api_key\\":\\"<hidden>\\",\\"page\\":2}"}'],
+        'JSON inside a text without a secret' => ['{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}', '{"arguments":"{\\"url\\":\\"\\\\/a\\"}"}'],
+        'JSON inside a text that is not valid' => ['{"arguments":"{\\"api_key\\":\\"abc\\q"}', '{"arguments":"<hidden>"}'],
+    ];
+
+    foreach ($rows as $name => [$body, $expected]) {
+        same($expected, sentBody($body), "JSON, {$name}");
+    }
+
+    same('{"token":"<hidden>"}', sentBody('{"token":"abc"}', 'text/html'), 'JSON with another type');
+    same("data: {\"token\":\"<hidden>\"}\n\n", sentBody("data: {\"token\":\"abc\"}\n\n", 'text/event-stream'), 'JSON in other text');
+}
+
+function secretsInAFormBody(): void
+{
+    $form = 'application/x-www-form-urlencoded; charset=UTF-8';
+
+    same('grant_type=client&client_secret=<hidden>&login%5Bpass%5D=<hidden>&max_tokens=5', sentBody('grant_type=client&client_secret=a%26b#c&login%5Bpass%5D=abc&max_tokens=5', $form), 'A form');
+    same('oauth_token=<hidden>&user=tim', sentBody('oauth_token=abc&user=tim', 'text/html'), 'A form with another type');
+    same('{"token":"<hidden>"}', sentBody('{"token":"abc"}', $form), 'JSON with the type of a form');
+    same("a line = text\npassword=abc", sentBody("a line = text\npassword=abc", 'text/plain'), 'Other text is no form');
+}
+
+function bodiesAboveTheLimits(): void
+{
+    $long = HttpCall::request(['Content-Type' => 'text/plain'], str_repeat('é', 40_000));
+
+    same([80_000, true, str_repeat('é', 32_768)], [$long['requestBytes'], $long['requestCut'], $long['requestBody']], 'A body above 64 KB keeps its start');
+
+    $whole = HttpCall::request(['Content-Type' => 'application/json'], '{"token":"'.str_repeat('a', 70_000).'"}');
+
+    same([70_012, false, '{"token":"<hidden>"}'], [$whole['requestBytes'], $whole['requestCut'], $whole['requestBody']], 'Nexus hides the secrets before it cuts the body');
+
+    $huge = HttpCall::request(['Content-Type' => 'application/json'], '{"token":"'.str_repeat('\\"', 400_000).'","page":2,"password":"'.str_repeat('b', 900_000).'"}');
+
+    same([1_700_035, true, '{"token":"<hidden>","page":2,"password":"<hidden>"'], [$huge['requestBytes'], $huge['requestCut'], $huge['requestBody']], 'A secret that the limit of 1 MB cuts is hidden too');
+
+    $character = HttpCall::request(['Content-Type' => 'application/json'], '{"key":"'.str_repeat('a', HttpCall::READ_BYTES - 13).'","é":1}');
+
+    same('{"key":"<hidden>","', $character['requestBody'], 'The limit of 1 MB cuts no character');
+}
+
+function bodiesThatAreNoText(): void
+{
+    $image = HttpCall::answer(['Content-Type' => 'image/png'], "\x89PNG\r\n\x1a\n\0\0", 'OK');
+
+    same(['reason' => 'OK', 'body' => null, 'type' => 'image/png', 'bytes' => 10, 'cut' => false, 'streamed' => false], $image, 'An image keeps its type and size');
+
+    $upload = HttpCall::request(['Content-Type' => 'multipart/form-data; boundary=x'], "--x\r\ncontents\r\n--x--");
+
+    same([null, 'multipart/form-data', 20], [$upload['requestBody'], $upload['requestType'], $upload['requestBytes']], 'A multipart body keeps its type and size');
+    same(null, sentBody((string) gzencode('{"token":"abc"}')), 'A compressed body with the type of JSON');
+    same(null, sentBody("a\0b", 'text/plain'), 'A text with a null character');
+    same(null, sentBody("\xE9t\xE9", 'application/octet-stream'), 'Bytes without a type of text');
+    same('{"name":"?t?","token":"<hidden>"}', sentBody("{\"name\":\"\xE9t\xE9\",\"token\":\"abc\"}"), 'JSON with bytes that are not UTF-8');
+    same('été', sentBody("\xE9t\xE9", 'text/html; charset="ISO-8859-1"'), 'A text in another encoding');
+    same('?t?', sentBody("\xE9t\xE9", 'text/html; charset=nexus-unknown'), 'A text in an unknown encoding');
+    same(null, HttpCall::request([], '')['requestBody'], 'An empty body');
+}
+
+function streamsOfBodies(): void
+{
+    $stream = new Stream('{"page":2,"token":"abc"}');
+    $stream->seek(5);
+    $answer = HttpCall::answer(['Content-Type' => ['application/json']], $stream, 'OK');
+
+    same(['{"page":2,"token":"<hidden>"}', 24, false], [$answer['body'], $answer['bytes'], $answer['streamed']], 'Nexus reads the body from its start');
+    same([5, 'e":2,"token":"abc"}'], [$stream->tell(), $stream->getContents()], 'The body stays at its position');
+
+    $long = new Stream(str_repeat('a', 1_500_000));
+    $cut = HttpCall::answer(['Content-Type' => ['text/plain']], $long, 'OK');
+
+    same([Renderer::TEXT_BYTES, 1_500_000, true, 0], [strlen($cut['body']), $cut['bytes'], $cut['cut'], $long->tell()], 'Nexus reads the first part of a long body');
+
+    $streamed = new Stream('data: one', true);
+
+    same(['reason' => 'OK', 'type' => 'text/event-stream', 'bytes' => null, 'streamed' => true], HttpCall::answer(['Content-Type' => ['text/event-stream']], $streamed, 'OK'), 'A streamed answer');
+    same('data: one', $streamed->getContents(), 'Nexus reads nothing of a streamed answer');
+    same(null, HttpCall::request([], $streamed)['requestBody'], 'Nexus reads nothing of a body that it cannot read again');
+
+    $file = HttpCall::answer(['Content-Type' => ['text/plain']], new Stream('to a file', false, false), 'OK');
+
+    same([null, 9, false], [$file['body'], $file['bytes'], $file['streamed']], 'An answer that goes to a file that Nexus cannot read');
+}
+
+function secretsInAnError(): void
+{
+    same(['error' => 'cURL error 7 (see https://curl.se/errors.html) for https://tim:<hidden>@down.example/?token=<hidden>'], HttpCall::noAnswer('cURL error 7 (see https://curl.se/errors.html) for https://tim:abc@down.example/?token=abc'), 'The message of a failed connection');
+    same(['error' => null], HttpCall::noAnswer(null), 'A failed connection without a message');
 }
 
 function sqlWithBindings(): void
@@ -1390,7 +1561,7 @@ function batchesBySize(): void
 
 function plainSiteWithSwitchesOff(WebServer $server): void
 {
-    [$folder, $daemon] = scenario(['dumps' => false, 'queries' => false, 'logs' => false, 'jobs' => false], stub: $server->stub);
+    [$folder, $daemon] = scenario(SWITCHES_OFF, stub: $server->stub);
     $off = state($server->get('/index.php?action=none', ['Accept' => 'text/html'], $daemon)['body']);
 
     writeStub($server->stub, settings($folder, ALL_SWITCHES));
@@ -1467,6 +1638,83 @@ function laravelQueryLimit(WebServer $server): void
     foreach ($daemon->ofType('entries') as $event) {
         check(count($event['entries']) <= Batch::SEND_COUNT, 'A line holds at most 50 entries.');
     }
+}
+
+function laravelCalls(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $response = $server->get('/index.php?action=calls', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    $actions = realpath(Context::$fixtures.'/laravel/app/Actions.php');
+    $entries = entriesOf($daemon);
+    $empty = ['requestBytes' => 0, 'requestCut' => false];
+
+    same(200, $response['status'], 'The status of the page');
+    same([
+        ['seq' => 1, 'kind' => 'http', 'file' => $actions, 'line' => lineOf($actions, "new Request('post', 'https://payments.example"), 'label' => 'POST', 'text' => 'https://payments.example/v2/payments?api_key=<hidden>&page=2', 'tree' => [
+            'requestHeaders' => [['Accept', 'application/json'], ['Authorization', null], ['Content-Type', 'application/json']],
+            'requestBody' => '{"amount":"10.00","card_token":"<hidden>"}', 'requestType' => 'application/json', 'requestBytes' => 37, 'requestCut' => false,
+            'reason' => 'OK', 'body' => '{"id":7}', 'type' => 'application/json', 'bytes' => 8, 'cut' => false, 'streamed' => false,
+        ], 'detail' => '200', 'truncated' => false],
+        ['seq' => 2, 'kind' => 'http', 'file' => $actions, 'line' => lineOf($actions, 'https://stock.example/items'), 'label' => 'GET', 'text' => 'https://stock.example/items', 'tree' => $empty + ['reason' => 'Internal Server Error', 'body' => '<h1>Error</h1>', 'type' => 'text/html', 'bytes' => 14, 'cut' => false, 'streamed' => false], 'detail' => '500', 'truncated' => false],
+        ['seq' => 3, 'kind' => 'http', 'file' => $actions, 'line' => lineOf($actions, 'https://down.example/?token=abc'), 'label' => 'GET', 'text' => 'https://down.example/?token=<hidden>', 'tree' => $empty + ['error' => 'Could not resolve host: down.example for https://down.example/?token=<hidden>'], 'detail' => 'no answer', 'truncated' => false],
+        ['seq' => 4, 'kind' => 'http', 'file' => $actions, 'line' => lineOf($actions, 'https://down.example/old'), 'label' => 'DELETE', 'text' => 'https://down.example/old', 'tree' => $empty, 'detail' => 'no answer', 'truncated' => false],
+    ], array_map(stableCall(...), $entries), 'A normal call, status 500 and two failed connections');
+    same(4, count(array_column($entries, 'ms')), 'Each call has a duration');
+    check(!isset($daemon->ofType('end')[0]['droppedCalls']), 'A request with few calls drops none.');
+}
+
+function laravelStreamedCall(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $response = $server->get('/index.php?action=stream', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    $calls = array_map(stableCall(...), entriesOf($daemon, 'http'));
+
+    same(['data: one, data: two', 4, '456789'], state($response['body'])['bodies'], 'The application reads its answers in full and from their position');
+    same(['requestBytes' => 0, 'requestCut' => false, 'reason' => 'OK', 'type' => 'text/event-stream', 'streamed' => true], $calls[0]['tree'], 'A streamed answer has no body');
+    same(['0123456789', false], [$calls[1]['tree']['body'], $calls[1]['tree']['streamed']], 'A normal answer has its body');
+}
+
+function laravelParallelCalls(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $server->get('/index.php?action=parallel', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    $actions = realpath(Context::$fixtures.'/laravel/app/Actions.php');
+    [$second, $first] = entriesOf($daemon, 'http');
+
+    same(['https://slow.example/2', '201', lineOf($actions, 'https://slow.example/2')], [$second['text'], $second['detail'], $second['line']], 'The call that ended first');
+    same(['https://slow.example/1', '200', lineOf($actions, 'https://slow.example/1')], [$first['text'], $first['detail'], $first['line']], 'Each call has the line of its start');
+    check($first['time'] < $second['time'], 'Each call has the time of its start.');
+    check($first['ms'] >= 4 && $first['ms'] > $second['ms'] && $second['ms'] >= 2, 'Each call has its own duration.');
+}
+
+function laravelCallLimit(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $server->get('/index.php?action=manycalls', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    $calls = entriesOf($daemon, 'http');
+
+    same(range(1, Batch::MAX_CALLS), array_column($calls, 'seq'), 'A request keeps its first 200 calls');
+    same('https://stock.example/items/200', $calls[199]['text'], 'The last kept call');
+    same(12, $daemon->ofType('end')[0]['droppedCalls'] ?? null, 'The end event counts the other calls');
+    check(!isset($daemon->ofType('end')[0]['droppedQueries']), 'The calls do not count as queries.');
+}
+
+function laravelCallsSwitchOff(WebServer $server): void
+{
+    [, $daemon] = scenario(array_replace(ALL_SWITCHES, ['http' => false]), stub: $server->stub);
+    $response = $server->get('/index.php?action=calls', ['Accept' => 'text/html'], $daemon);
+    $daemon->close();
+
+    same([], state($response['body'])['nexusClasses'], 'With the switch off a call loads no class of Nexus');
+    same(0, $daemon->connectionCount, 'With the switch off a call does not connect');
 }
 
 function laravelLogs(WebServer $server): void
@@ -1607,6 +1855,20 @@ function laravelWorkerOnce(): void
     ], wireOrder($daemon, requestNames($daemon)), 'A job that is open at the end of the process ends');
 }
 
+function laravelWorkerCalls(): void
+{
+    [, $daemon, $stub] = scenario(ALL_SWITCHES);
+    $site = realpath(Context::$fixtures.'/laravel');
+    runCli($stub, ["{$site}/artisan", 'queue:work', '--calls'], $daemon, [], $site);
+    $daemon->close();
+
+    same([
+        'entries(1) App\Jobs\SyncStock',
+        'end:done App\Jobs\SyncStock',
+    ], wireOrder($daemon, requestNames($daemon)), 'A call belongs to its job, and a worker leaves out its calls outside a job');
+    same(['https://stock.example/items'], array_column(entriesOf($daemon, 'http'), 'text'), 'The call of the job');
+}
+
 function laravelJobsWithoutEntries(): void
 {
     [, $daemon, $stub] = scenario(['jobs' => true]);
@@ -1665,7 +1927,7 @@ function wordPressSwitchesOff(WebServer $server): void
     $state = state($server->get('/index.php?action=queries', ['Accept' => 'text/html'], $daemon)['body']);
     $daemon->close();
 
-    same(['nexusClasses' => [], 'saveQueries' => null, 'hooked' => false, 'queryFilter' => false, 'queries' => 0, 'scheduled' => []], $state, 'An old stub adds no hook to WordPress');
+    same(['nexusClasses' => [], 'saveQueries' => null, 'hooked' => false, 'queryFilter' => false, 'callHooks' => false, 'queries' => 0, 'scheduled' => [], 'answers' => []], $state, 'An old stub adds no hook to WordPress');
     same(0, $daemon->connectionCount, 'An old stub sends nothing');
 }
 
@@ -1683,6 +1945,46 @@ function wordPressQueries(WebServer $server): void
         ['seq' => 1, 'kind' => 'query', 'file' => $shop, 'line' => lineOf($shop, "\$wpdb->get_results(\"SELECT * FROM wp_posts"), 'label' => 'wpdb', 'text' => "SELECT * FROM wp_posts WHERE post_status = 'publish'", 'ms' => 2.1, 'truncated' => false],
         ['seq' => 2, 'kind' => 'query', 'file' => $shop, 'line' => lineOf($shop, "\$wpdb->get_results('SELECT * FROM wp_users')"), 'label' => 'wpdb', 'text' => 'SELECT * FROM wp_users', 'ms' => 2.1, 'truncated' => false],
     ], array_map(stable(...), entriesOf($daemon, 'query')), 'The queries of WordPress with the first frame in a plugin');
+}
+
+function wordPressCalls(WebServer $server): void
+{
+    [, $daemon] = scenario(['http' => true], stub: $server->stub);
+    $state = state($server->get('/index.php?action=calls', ['Accept' => 'text/html'], $daemon)['body']);
+    $daemon->close();
+
+    $shop = realpath(Context::$fixtures.'/wordpress/wp-content/plugins/shop/shop.php');
+    $answer = '{"id":7,"token":"abc"}';
+    $agent = ['User-Agent', 'WordPress/9.9'];
+    $form = ['Content-Type', 'application/x-www-form-urlencoded'];
+    $created = ['reason' => 'Created', 'body' => '{"id":7,"token":"<hidden>"}', 'type' => 'application/json', 'bytes' => 22, 'cut' => false, 'streamed' => false];
+    $entries = entriesOf($daemon);
+
+    same([$answer, 'cached', $answer, 'cURL error 6: Could not resolve host: down.example', '', '', ''], $state['answers'], 'The plugin gets each answer');
+    same([
+        ['seq' => 1, 'kind' => 'http', 'file' => $shop, 'line' => lineOf($shop, 'https://payments.example/v2/payments'), 'label' => 'POST', 'text' => 'https://payments.example/v2/payments?page=2', 'tree' => [
+            'requestHeaders' => [['Content-Type', 'application/json'], ['X-Api-Key', null], $agent],
+            'requestBody' => '{"password":"<hidden>","page":2}', 'requestType' => 'application/json', 'requestBytes' => 27, 'requestCut' => false,
+        ] + $created, 'detail' => '201', 'truncated' => false],
+        ['seq' => 2, 'kind' => 'http', 'file' => $shop, 'line' => lineOf($shop, 'https://payments.example/login'), 'label' => 'POST', 'text' => 'https://payments.example/login', 'tree' => [
+            'requestHeaders' => [$agent, $form, ['Cookie', null]],
+            'requestBody' => 'user=tim&login%5Bpass%5D=<hidden>', 'requestType' => 'application/x-www-form-urlencoded', 'requestBytes' => 28, 'requestCut' => false,
+        ] + $created, 'detail' => '201', 'truncated' => false],
+        ['seq' => 3, 'kind' => 'http', 'file' => $shop, 'line' => lineOf($shop, 'https://down.example/'), 'label' => 'GET', 'text' => 'https://down.example/', 'tree' => ['requestHeaders' => [$agent], 'requestCut' => false, 'error' => 'cURL error 6: Could not resolve host: down.example'], 'detail' => 'no answer', 'truncated' => false],
+        ['seq' => 4, 'kind' => 'http', 'file' => $shop, 'line' => lineOf($shop, 'https://log.example/'), 'label' => 'POST', 'text' => 'https://log.example/', 'tree' => ['requestHeaders' => [$agent], 'requestBody' => 'event=1', 'requestBytes' => 7, 'requestCut' => false], 'detail' => 'not awaited', 'truncated' => false],
+        ['seq' => 5, 'kind' => 'http', 'file' => $shop, 'line' => lineOf($shop, 'https://files.example/export'), 'label' => 'GET', 'text' => 'https://files.example/export', 'tree' => ['requestHeaders' => [$agent], 'requestCut' => false, 'reason' => 'Created', 'type' => 'application/json', 'bytes' => 22, 'streamed' => true], 'detail' => '201', 'truncated' => false],
+    ], array_map(stableCall(...), $entries), 'The calls of a plugin, without wp-cron.php and without a call that a plugin answers itself');
+    same([true, true, true, false, true], array_map(static fn (array $entry): bool => isset($entry['ms']), $entries), 'A call that the site does not wait for has no duration');
+}
+
+function wordPressCallsSwitchOff(WebServer $server): void
+{
+    [, $daemon] = scenario(['jobs' => true], stub: $server->stub);
+    $state = state($server->get('/index.php?action=calls', ['Accept' => 'text/html'], $daemon)['body']);
+    $daemon->close();
+
+    same([[], false], [$state['nexusClasses'], $state['callHooks']], 'With the switch off WordPress gets no hook for its calls');
+    same(0, $daemon->connectionCount, 'With the switch off a call does not connect');
 }
 
 function wordPressSiteSaveQueries(WebServer $server): void
@@ -1896,7 +2198,7 @@ function wordPressWithoutSaveQueries(WebServer $server): void
 
 const PUBLIC_HOST = 'calm-river-tree-lamp.trycloudflare.com';
 
-const SWITCHES_OFF = ['dumps' => false, 'queries' => false, 'logs' => false, 'jobs' => false];
+const SWITCHES_OFF = ['dumps' => false, 'queries' => false, 'logs' => false, 'jobs' => false, 'http' => false];
 
 function publicUrlOfALink(): void
 {
@@ -2006,6 +2308,7 @@ set_error_handler(static function (int $level, string $message, string $file, in
 writeCopyLoader(Context::$copyLoader, $copy);
 require Context::$copyLoader;
 require Context::$library.'/prepend.php';
+require Context::$fixtures.'/laravel/vendor/fake/http-client.php';
 \Nexus\Dumps\library();
 
 $tests = [
@@ -2031,6 +2334,15 @@ $tests = [
     'the pause after a failed connect' => pauseAfterAFailedConnect(...),
     'the deadline of a line' => writeDeadline(...),
     'the values of a query without toRawSql()' => sqlWithBindings(...),
+    'the names of secrets' => secretNames(...),
+    'the secrets in an address' => secretsInAnAddress(...),
+    'the secrets in the headers of a call' => secretsInHeaders(...),
+    'the secrets in a JSON body' => secretsInAJsonBody(...),
+    'the secrets in a form body' => secretsInAFormBody(...),
+    'the secrets in the message of a failed connection' => secretsInAnError(...),
+    'bodies above 64 KB and above 1 MB' => bodiesAboveTheLimits(...),
+    'bodies that are no text' => bodiesThatAreNoText(...),
+    'the streams of bodies' => streamsOfBodies(...),
     'the entries fit in lines of 1 MB' => entryLinesFit(...),
     'a command with the dumps switch off' => switchesOffInACommand(...),
     'the error handler' => errorHandler(...),
@@ -2040,6 +2352,7 @@ $tests = [
     'large batches in more lines' => batchesBySize(...),
     'the jobs of a Laravel worker' => laravelWorker(...),
     'a Laravel worker with --once' => laravelWorkerOnce(...),
+    'the HTTP calls of a Laravel worker' => laravelWorkerCalls(...),
     'a command that runs a job becomes a worker' => laravelCommandThatRunsAJob(...),
     'Laravel jobs without entries' => laravelJobsWithoutEntries(...),
     'Laravel test runs send nothing' => laravelTestRunsSendNothing(...),
@@ -2064,6 +2377,11 @@ $webTests = [
         'the Laravel hook without an event' => laravelHookWithoutEvents(...),
         'the queries of a Laravel request' => laravelQueries(...),
         'the first 500 queries' => laravelQueryLimit(...),
+        'the HTTP calls of a Laravel request' => laravelCalls(...),
+        'a streamed answer and the position of a body' => laravelStreamedCall(...),
+        'parallel HTTP calls' => laravelParallelCalls(...),
+        'the first 200 HTTP calls' => laravelCallLimit(...),
+        'Laravel with the switch for HTTP calls off' => laravelCallsSwitchOff(...),
         'the log lines of a Laravel request' => laravelLogs(...),
         'the route of a Laravel log line' => laravelLogRoute(...),
         'a log line that logs while Nexus reads it' => laravelLogThatLogs(...),
@@ -2073,6 +2391,8 @@ $webTests = [
     'wordpress' => [
         'WordPress with an old stub' => wordPressSwitchesOff(...),
         'the queries of WordPress' => wordPressQueries(...),
+        'the HTTP calls of WordPress' => wordPressCalls(...),
+        'WordPress with the switch for HTTP calls off' => wordPressCallsSwitchOff(...),
         'a site that defines SAVEQUERIES keeps its list' => wordPressSiteSaveQueries(...),
         'the PHP notices of WordPress' => wordPressErrors(...),
         'a scheduled event and a queued action' => wordPressScheduled(...),

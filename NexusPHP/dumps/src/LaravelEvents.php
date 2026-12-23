@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Nexus\Dumps;
 
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+
 /*
  * The listeners for the events of a Laravel application, Laravel 10 to 13. The prepend file adds
  * them when BootProviders loads. Nexus checks each property and each method first, because the
@@ -24,6 +27,11 @@ final class LaravelEvents
 
     // The first argument of artisan that is not an option. An empty text for none.
     private static ?string $command = null;
+
+    // The PSR request is the same object in each event of a call, also in a pool. So it is the key of
+    // the start of the call. PHP forgets the start together with the request.
+    /** @var \WeakMap<RequestInterface, array{source: array{file: ?string, line: ?int}, time: float}>|null */
+    private static ?\WeakMap $calls = null;
 
     public static function query(object $event): void
     {
@@ -157,6 +165,72 @@ final class LaravelEvents
     public static function looping(): void
     {
         Catcher::instance()->endOpenJob();
+    }
+
+    public static function calling(object $event): void
+    {
+        $request = self::psrRequest($event);
+
+        if ($request === null) {
+            return;
+        }
+
+        self::$calls ??= new \WeakMap();
+        self::$calls[$request] = HttpCall::start();
+    }
+
+    public static function called(object $event): void
+    {
+        $response = $event->response ?? null;
+        $answer = \is_object($response) ? self::call($response, 'toPsrResponse') : null;
+
+        if (!$answer instanceof ResponseInterface) {
+            return;
+        }
+
+        self::endCall($event, (string) $answer->getStatusCode(), static fn (): array => HttpCall::answer($answer->getHeaders(), $answer->getBody(), $answer->getReasonPhrase()));
+    }
+
+    // The event of Laravel 10 has no exception.
+    public static function callFailed(object $event): void
+    {
+        $exception = $event->exception ?? null;
+
+        self::endCall($event, HttpCall::NO_ANSWER, static fn (): array => HttpCall::noAnswer($exception instanceof \Throwable ? $exception->getMessage() : null));
+    }
+
+    // A worker can call a server each time that it loops, for example to say that it still runs. So
+    // its calls outside a job stay out of the list, as its queries.
+    /** @param \Closure(): array<string, mixed> $answer */
+    private static function endCall(object $event, string $outcome, \Closure $answer): void
+    {
+        $end = \microtime(true);
+        $request = self::psrRequest($event);
+
+        if ($request === null) {
+            return;
+        }
+
+        $start = self::$calls[$request] ?? null;
+        unset(self::$calls[$request]);
+        $catcher = Catcher::instance();
+
+        if (self::isWorkerPoll($catcher)) {
+            return;
+        }
+
+        $catcher->entry('http', static fn (): array => HttpCall::fields($start, $end, $request->getMethod(), (string) $request->getUri(), $outcome, [
+            ...HttpCall::request($request->getHeaders(), $request->getBody()),
+            ...$answer(),
+        ]));
+    }
+
+    private static function psrRequest(object $event): ?RequestInterface
+    {
+        $request = $event->request ?? null;
+        $psrRequest = \is_object($request) ? self::call($request, 'toPsrRequest') : null;
+
+        return $psrRequest instanceof RequestInterface ? $psrRequest : null;
     }
 
     private static function remember(object $event, string $outcome): void

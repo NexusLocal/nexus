@@ -6,11 +6,12 @@ namespace Nexus\Dumps;
 
 /*
  * The state of one request on the wire: its request object, its seq counter and the queries, log
- * lines and job rows that wait to go out. A job of a worker is a request of its own.
+ * lines, job rows and HTTP calls that wait to go out. A job of a worker is a request of its own.
  */
 final class Batch
 {
     public const MAX_QUERIES = 500;
+    public const MAX_CALLS = 200;
 
     // A long process sends its waiting entries when this many wait or when this time passed since
     // its last send. So its memory stays small and the app shows its entries soon.
@@ -28,6 +29,10 @@ final class Batch
     private int $queries = 0;
 
     private int $droppedQueries = 0;
+
+    private int $calls = 0;
+
+    private int $droppedCalls = 0;
 
     private float $sentAt;
 
@@ -59,6 +64,20 @@ final class Batch
         }
 
         ++$this->queries;
+
+        return true;
+    }
+
+    // A request keeps its first 200 HTTP calls and counts the rest.
+    public function takesCall(): bool
+    {
+        if ($this->calls >= self::MAX_CALLS) {
+            ++$this->droppedCalls;
+
+            return false;
+        }
+
+        ++$this->calls;
 
         return true;
     }
@@ -100,9 +119,9 @@ final class Batch
         return $this->sent;
     }
 
-    /** @return array{droppedQueries?: int} */
+    /** @return array{droppedQueries?: int, droppedCalls?: int} */
     public function dropped(): array
     {
-        return $this->droppedQueries > 0 ? ['droppedQueries' => $this->droppedQueries] : [];
+        return \array_filter(['droppedQueries' => $this->droppedQueries, 'droppedCalls' => $this->droppedCalls]);
     }
 }

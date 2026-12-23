@@ -27,11 +27,36 @@ function shop_page(string $action): void
         require ABSPATH.'wp-shop-export.php';
     }
 
+    if ($action === 'calls') {
+        shop_calls();
+    }
+
     if ($action === 'monitor') {
         require WP_CONTENT_DIR.'/plugins/query-monitor/db.php';
         $monitored = new QM_DB();
         $monitored->get_results('SELECT * FROM wp_options');
     }
+}
+
+// The answers go to the test. So the test sees that the plugin gets each answer unchanged.
+function shop_calls(): void
+{
+    $json = ['headers' => ['Content-Type' => 'application/json', 'X-Api-Key' => 'abc'], 'body' => '{"password":"abc","page":2}'];
+    $file = tempnam(sys_get_temp_dir(), 'nexus');
+
+    add_filter('pre_http_request', static fn (mixed $pre, array $args, string $url): mixed => str_contains($url, 'cache.example') ? ['body' => 'cached'] : $pre, 10, 3);
+
+    $GLOBALS['answers'] = [
+        wp_remote_request('https://payments.example/v2/payments?page=2', ['method' => 'POST'] + $json)['body'],
+        wp_remote_request('https://cache.example/items')['body'],
+        wp_remote_request('https://payments.example/login', ['method' => 'POST', 'body' => ['user' => 'tim', 'login' => ['pass' => 'abc']], 'cookies' => ['a' => 'b']])['body'],
+        wp_remote_request('https://down.example/')->get_error_message(),
+        wp_remote_request('https://log.example/', ['method' => 'POST', 'blocking' => false, 'body' => 'event=1'])['body'],
+        wp_remote_request('https://127.0.0.1/wp-cron.php?doing_wp_cron=1700000000.1', ['method' => 'POST', 'blocking' => false])['body'],
+        wp_remote_request('https://files.example/export', ['stream' => true, 'filename' => $file])['body'],
+    ];
+
+    unlink($file);
 }
 
 add_action('shop_cleanup', static function (): void {
