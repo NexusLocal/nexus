@@ -16,6 +16,8 @@ struct PointContent: Codable, Sendable, Equatable {
     var database: String?
     // CREATE DATABASE with the encoding and the sort order of the database, for PostgreSQL.
     var create: String?
+    // How many rows changed until the save, for PostgreSQL.
+    var changeCount: String?
     // The statements for what belongs to the database and not to its tables, such as its character
     // set. {database} stands for its name.
     var settings: [String] = []
@@ -309,7 +311,7 @@ enum DumpFile {
         defer { try? FileManager.default.removeItem(at: partial) }
 
         guard FileManager.default.createFile(atPath: partial.path(percentEncoded: false), contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw RuntimeError.unsupported("Nexus cannot write \(partial.path(percentEncoded: false)).")
+            throw RuntimeError.unsupported("Nexus cannot write into \(file.deletingLastPathComponent().path(percentEncoded: false)).")
         }
 
         let packer = Command(executable: command, arguments: ["pack-dump", "--plan", String(decoding: try JSONEncoder().encode(plan), as: UTF8.self)], name: "nexus pack-dump")
@@ -322,6 +324,23 @@ enum DumpFile {
             }
         }
 
-        try FileManager.default.moveItem(at: partial, to: file)
+        try place(partial, at: file)
+    }
+
+    // Takes the place of an older file with this name in one step. So the older one stays until the new
+    // one is complete.
+    static func place(_ partial: URL, at file: URL) throws {
+        guard rename(partial.path(percentEncoded: false), file.path(percentEncoded: false)) == 0 else {
+            throw RuntimeError.unsupported("Nexus cannot write \(file.path(percentEncoded: false)): \(String(cString: strerror(errno))).")
+        }
+    }
+
+    static func copy(_ source: URL, to file: URL) throws {
+        let partial = file.deletingLastPathComponent().appending(path: "\(file.lastPathComponent).partial")
+        defer { try? FileManager.default.removeItem(at: partial) }
+
+        try? FileManager.default.removeItem(at: partial)
+        try FileManager.default.copyItem(at: source, to: partial)
+        try place(partial, at: file)
     }
 }

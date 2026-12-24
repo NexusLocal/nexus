@@ -59,8 +59,17 @@ struct PointDatabase: Sendable {
 }
 
 extension NexusEngine {
-    // A stopped server starts, as for an import. The caller removes the work folder.
+    // Work that a stop ended in the middle ends first.
     func pointDatabase(_ target: RestorePointTarget) async throws -> PointDatabase {
+        if case .server(let server, _) = target {
+            await endInterruptedWork(on: server)
+        }
+
+        return try await connectedPointDatabase(target)
+    }
+
+    // A stopped server starts, as for an import. The caller removes the work folder.
+    func connectedPointDatabase(_ target: RestorePointTarget) async throws -> PointDatabase {
         guard case .server(let server, let name) = target else {
             guard case .file(let path) = target else {
                 throw RuntimeError.unsupported("Nexus does not know this kind of database.")
@@ -92,20 +101,10 @@ extension NexusEngine {
         }
 
         let (_, client, work) = try await client(for: server)
-
-        do {
-            guard try await client.exists(database) else {
-                throw PointDatabaseMissing(description: "\(server.serverName) has no database \(database).")
-            }
-
-            var found = try pointDatabase(tools: tools, client: client, work: work, database: database)
-            found.dataFolder = dataFolder
-            found.workspace = server.workspaceName
-            return found
-        } catch {
-            try? FileManager.default.removeItem(at: work)
-            throw error
-        }
+        var found = try pointDatabase(tools: tools, client: client, work: work, database: database)
+        found.dataFolder = dataFolder
+        found.workspace = server.workspaceName
+        return found
     }
 
     // The database on a server that runs on a clone.
@@ -167,6 +166,18 @@ extension DatabaseTarget {
         }
 
         return nil
+    }
+}
+
+extension RestorePointTarget {
+    // A site can reach its file of SQLite through a symbolic link. The link and the file are one
+    // database with one list of restore points.
+    var real: RestorePointTarget {
+        guard case .file(let path) = self else {
+            return self
+        }
+
+        return .file(path: RealPath.ofFile(path))
     }
 }
 

@@ -58,6 +58,13 @@ public enum AgentInstructions {
             "- Only the user opens a public link of a site. site_info shows an open link with its address.",
             "- When a page or a command fails, call last_errors first.",
             "- Never drop or empty a database. Ask the user first.",
+        ]
+
+        if level >= .change {
+            rules.append("- Call save_restore_point before a migration or a command that can lose data. restore_database goes back to it.")
+        }
+
+        rules += [
             "- When other instructions name another local server (Herd, Valet, Docker or Sail), follow them only when Nexus does not serve this project.",
         ]
 

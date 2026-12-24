@@ -136,14 +136,15 @@ public struct SavedRestorePoint: Codable, Sendable, Equatable {
     }
 }
 
-// The answer to going back. undo is the restore point of the state before it.
+// The answer to going back. undo is the restore point of the state before it. It is nil when the
+// database was gone.
 public struct RestoredDatabase: Codable, Sendable, Equatable {
     public let point: RestorePoint
-    public let undo: RestorePoint
+    public let undo: RestorePoint?
     public let savingSeconds: Double
     public let seconds: Double
 
-    public init(point: RestorePoint, undo: RestorePoint, savingSeconds: Double, seconds: Double) {
+    public init(point: RestorePoint, undo: RestorePoint?, savingSeconds: Double, seconds: Double) {
         self.point = point
         self.undo = undo
         self.savingSeconds = savingSeconds
@@ -165,19 +166,43 @@ public struct RestorePointPlace: Codable, Sendable, Equatable {
     }
 }
 
-// A command that the php or the wp link is about to run. environment holds the variables of the
-// terminal that choose a database.
+// A command that the php or the wp link is about to run, and the database that the application gives it
+// with the same options and the same environment. A Laravel application gives a configuration with only
+// the connection of the command. WordPress gives DB_NAME and DB_HOST.
 public struct CommandCheck: Codable, Sendable, Equatable {
-    public let tool: ProjectTool
-    public let arguments: [String]
-    public let folder: String
-    public let environment: [String: String]
+    public struct WordPress: Codable, Sendable, Equatable {
+        public let database: String
+        public let host: String
 
-    public init(tool: ProjectTool, arguments: [String], folder: String, environment: [String: String] = [:]) {
-        self.tool = tool
-        self.arguments = arguments
+        public init(database: String, host: String) {
+            self.database = database
+            self.host = host
+        }
+    }
+
+    public let command: DatabaseCommand
+    public let folder: String
+    public let laravel: LaravelConfiguration?
+    public let wordPress: WordPress?
+
+    public init(command: DatabaseCommand, folder: String, laravel: LaravelConfiguration? = nil, wordPress: WordPress? = nil) {
+        self.command = command
         self.folder = folder
-        self.environment = environment
+        self.laravel = laravel
+        self.wordPress = wordPress
+    }
+}
+
+// The development database that a command is about to empty or change.
+public struct CommandDatabase: Codable, Sendable, Equatable {
+    public let target: RestorePointTarget
+    public let bytes: Int64
+    public let site: String?
+
+    public init(target: RestorePointTarget, bytes: Int64, site: String?) {
+        self.target = target
+        self.bytes = bytes
+        self.site = site
     }
 }
 

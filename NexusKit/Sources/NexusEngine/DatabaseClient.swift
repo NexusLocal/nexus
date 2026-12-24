@@ -39,6 +39,12 @@ struct DatabaseClient {
         return try await query(sql) == "1"
     }
 
+    func checkExists(_ name: String) async throws {
+        guard try await exists(name) else {
+            throw PointDatabaseMissing(description: "\(tools.id) has no database \(name).")
+        }
+    }
+
     @discardableResult
     func query(_ sql: String, database: String? = nil) async throws -> String {
         guard kind.usesMySQLProtocol else {

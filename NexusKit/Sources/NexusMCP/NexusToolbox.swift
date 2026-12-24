@@ -176,7 +176,10 @@ public struct NexusToolbox: MCPHandler {
         case "start_service": try await startService(arguments, agent: agent)
         case "install_package": try .message(try await done(.install(name: try arguments.required("package"), line: try arguments.required("version")), agent: agent))
         case "set_php_extension": try await setExtension(arguments, agent: agent)
+        case "list_restore_points": try await listRestorePoints(arguments)
         case "create_database": try await createDatabase(arguments, agent: agent)
+        case "save_restore_point": try await saveRestorePoint(arguments, agent: agent)
+        case "restore_database": try await restoreDatabase(arguments, agent: agent)
         case "create_workspace": try await createWorkspace(arguments, agent: agent)
         case "stop_workspace": try await stopWorkspace(arguments, agent: agent)
         case "start_workspace": try await startWorkspace(arguments, agent: agent)
@@ -830,6 +833,99 @@ public struct NexusToolbox: MCPHandler {
         return try .message(try await done(.createDatabase(server, name: name), agent: agent))
     }
 
+    // MARK: Restore points
+
+    private func restorePointPlaces(_ target: SiteTarget, database: String?) async throws -> [RestorePointPlace] {
+        let response = try await send(.restorePointTargets(host: target.siteHost, workspace: target.workspace?.name))
+
+        guard case .restorePointPlaces(let places) = response else {
+            throw failure(response)
+        }
+
+        guard let database else {
+            return places
+        }
+
+        let found = places.filter { $0.target.displayName == database }
+
+        guard !found.isEmpty else {
+            throw ToolFailure("\(target.host) has no database \(database). It has: \(places.map(\.target.displayName).joined(separator: ", ")).")
+        }
+
+        return found
+    }
+
+    // The default connection comes first.
+    private func restorePointPlace(_ arguments: CallArguments) async throws -> (place: RestorePointPlace, site: String) {
+        let target = try await target(arguments.string("site"))
+
+        guard let place = try await restorePointPlaces(target, database: arguments.string("database")).first else {
+            throw ToolFailure("Nexus finds no database of \(target.host) on a server of Nexus. So it has no restore points.")
+        }
+
+        return (place, target.siteHost)
+    }
+
+    private func restorePoints(of target: RestorePointTarget) async throws -> [RestorePoint] {
+        let response = try await send(.restorePoints(target))
+
+        guard case .restorePoints(let list) = response else {
+            throw failure(response)
+        }
+
+        return list.points
+    }
+
+    private func listRestorePoints(_ arguments: CallArguments) async throws -> MCPToolResult {
+        let target = try await target(arguments.string("site"))
+        var databases: [RestorePointRows] = []
+
+        for place in try await restorePointPlaces(target, database: arguments.string("database")) {
+            databases.append(RestorePointRows(database: place.target.displayName, restorePoints: try await restorePoints(of: place.target).map(RestorePointRow.init)))
+        }
+
+        return try .value(RestorePointDatabases(site: target.host, databases: databases))
+    }
+
+    private func saveRestorePoint(_ arguments: CallArguments, agent: String) async throws -> MCPToolResult {
+        let name = try arguments.required("name")
+        let (place, site) = try await restorePointPlace(arguments)
+        let response = try await send(.fromAgent(agent: agent, request: .saveRestorePoint(place.target, name: name, site: site)))
+
+        guard case .restorePointSaved(let saved) = response else {
+            throw failure(response)
+        }
+
+        let wait = saved.point.state == .writing ? " Nexus still makes its file in the background. You can go back to it when list_restore_points shows it as ready." : ""
+        let notice = saved.point.notice.map { " \($0)" } ?? ""
+
+        return try .message("Nexus saved the restore point \(saved.point.number) of \(place.target.displayName), \"\(saved.point.name)\". To go back, call restore_database with number \(saved.point.number).\(wait)\(notice)")
+    }
+
+    private func restoreDatabase(_ arguments: CallArguments, agent: String) async throws -> MCPToolResult {
+        guard let number = arguments.int("number") else {
+            throw ToolFailure("Give the number of the restore point. list_restore_points shows it.")
+        }
+
+        let (place, _) = try await restorePointPlace(arguments)
+        let name = place.target.displayName
+
+        guard let point = try await restorePoints(of: place.target).first(where: { $0.number == number }) else {
+            throw ToolFailure("\(name) has no restore point \(number). Call list_restore_points for the numbers.")
+        }
+
+        let response = try await send(.fromAgent(agent: agent, request: .goBackToRestorePoint(id: point.id)))
+
+        guard case .wentBack(let result) = response else {
+            throw failure(response)
+        }
+
+        let undo = result.undo.map { " The state before it is the restore point \($0.number), \"\($0.name)\". To undo this, call restore_database with number \($0.number)." } ?? ""
+        let notice = result.point.notice.map { " \($0)" } ?? ""
+
+        return try .message("\(name) has the data of \"\(point.name)\" again.\(undo)\(notice)")
+    }
+
     private func createWorkspace(_ arguments: CallArguments, agent: String) async throws -> MCPToolResult {
         let branch = try arguments.required("branch")
         let target = try await target(arguments.string("site"))
@@ -1190,6 +1286,50 @@ struct ServiceRow: Encodable {
         case .restarting: state = "restarting"
         case .stopped: state = "stopped"
         case .failed: state = "failed"
+        }
+    }
+}
+
+struct RestorePointDatabases: Encodable {
+    let site: String
+    let databases: [RestorePointRows]
+}
+
+struct RestorePointRows: Encodable {
+    let database: String
+    // The newest first.
+    let restorePoints: [RestorePointRow]
+}
+
+struct RestorePointRow: Encodable {
+    let number: Int
+    let name: String
+    let saved: Date
+    let savedBy: String
+    // nil when it stays until the user removes it.
+    let keptUntil: Date?
+    let bytes: Int64?
+    let state: String
+    let notice: String?
+
+    init(_ point: RestorePoint) {
+        number = point.number
+        name = point.name
+        saved = point.saved
+        keptUntil = point.keptUntil
+        bytes = point.bytes
+        notice = point.notice
+
+        savedBy = switch point.reason {
+        case .user: "the user"
+        case .agent(let name): name
+        case .command, .goingBack, .dumpImport, .daily: "Nexus"
+        }
+
+        state = switch point.state {
+        case .ready: "ready"
+        case .writing: "Nexus still makes the file"
+        case .failed(let message): "failed: \(message)"
         }
     }
 }

@@ -31,7 +31,7 @@ enum HelperDatabase {
 
 // Puts the tables of a new database in the place of the tables of the database of a site, with one
 // RENAME TABLE. MySQL and MariaDB move all tables or none, also after a stop of the server in the
-// middle. A table with a trigger cannot move. So the triggers go first and come back after it.
+// middle (LateTable has the exception). A table with a trigger cannot move. So the triggers go first and come back after it.
 // Views, routines and events cannot move at all, so the restore point makes them again.
 //
 // MySQL does the triggers and the tables under one lock. So a site never writes a row without its
@@ -53,11 +53,25 @@ struct MySQLSwap: Sendable {
         // The objects of live before the swap, and the objects of the dump.
         let oldObjects: [SQLObject]
         let newObjects: [SQLObject]
+        let lateTables: [LateTable]
+    }
+
+    // MySQL moves all tables of one RENAME TABLE or none, but only when each one is InnoDB. The first
+    // table of another engine, such as MyISAM or MEMORY, makes it commit each move by itself. So these
+    // tables move in a second statement. After a stop between the two, finish moves the rest.
+    // MariaDB has a log of its own for this, and it covers each engine.
+    struct LateTable: Codable, Sendable, Equatable {
+        let name: String
+        // It is in live, and goes to old.
+        let leaves: Bool
+        // It is in new, and goes to live.
+        let arrives: Bool
     }
 
     // This table moves from new to old in the same statement as the others. Its place tells whether
     // the tables moved.
     static let mark = "nexus_mark"
+    private static let oldView = "nexus_old_view_"
 
     let tools: DatabaseTools
     let client: DatabaseClient
@@ -132,36 +146,31 @@ struct MySQLSwap: Sendable {
 
         do {
             try await runScript(try await movingScript(note), in: note.live)
-        } catch {
-            try await afterProblem(note, error: error)
+        } catch CommandError.failed(_, _, let output) where output.contains("Lock wait timeout") {
+            throw RuntimeError.unsupported("Another program holds a lock on a table of \(note.live) for longer than \(lockSeconds) seconds, for example an open transaction. Nothing changed in \(note.live). Stop that program, and try again.")
         }
 
         return try await finish(note)
     }
 
-    // The error can come before or after the tables moved. Before it, live gets its triggers back and
-    // nothing changed.
-    private func afterProblem(_ note: Note, error: any Error) async throws {
-        guard try await placeOfMark(note) != .old else {
-            return
-        }
-
-        try await undo(note)
-
-        if case CommandError.failed(_, _, let output) = error, output.contains("Lock wait timeout") {
-            throw RuntimeError.unsupported("Another program holds a lock on a table of \(note.live) for longer than \(lockSeconds) seconds, for example an open transaction. Nothing changed in \(note.live). Stop that program, and try again.")
-        }
-
-        throw error
+    enum End: Sendable, Equatable {
+        // The database has its old tables, triggers and views.
+        case undone
+        // The database has the new ones. problem is about the objects that do not work.
+        case moved(problem: String?)
     }
 
-    // After a stop of nexusd or of the server. The tables moved all or not at all. Without the mark,
-    // the swap did not begin yet, or it was ready and only the helper databases can still be there.
-    func recover(_ note: Note) async throws {
+    // After an error, or after a stop of nexusd or of the server. The tables moved all or not at all.
+    // Without the mark, the swap did not begin yet, or it was complete. finish removes the new
+    // database first. So the new database is there only when the swap did not begin.
+    func recover(_ note: Note) async throws -> End {
+        try await waitForStatements(of: note)
+
         switch try await placeOfMark(note) {
         case .old:
-            _ = try await finish(note)
-            return
+            return .moved(problem: try await finish(note))
+        case nil where try await !client.exists(note.new):
+            return .moved(problem: nil)
         case .new:
             try await undo(note)
         case nil:
@@ -170,6 +179,23 @@ struct MySQLSwap: Sendable {
 
         try await drop(note.new)
         try await drop(note.old)
+        return .undone
+    }
+
+    // The server goes on with a statement after its client stopped. The place of the mark is certain
+    // only after that.
+    private func waitForStatements(of note: Note) async throws {
+        for _ in 1...600 {
+            let running = try await client.query("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND (INSTR(INFO, '\(note.old)') > 0 OR INSTR(INFO, '\(note.new)') > 0)")
+
+            guard running != "0" else {
+                return
+            }
+
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        throw RuntimeError.unsupported("\(tools.id) still moves the tables of \(note.live).")
     }
 
     private enum MarkPlace {
@@ -206,27 +232,96 @@ struct MySQLSwap: Sendable {
         let triggers = try await triggers(of: note.live, on: note.onlyTables)
         let arriving = ObjectScript(note.newObjects)
 
-        let moves = going.map { "\(Self.place(note.live, $0)) TO \(Self.place(note.old, $0))" }
-            + new.filter { $0 != Self.mark }.map { "\(Self.place(note.new, $0)) TO \(Self.place(note.live, $0))" }
+        // A table cannot take the name of a view. A view cannot move to another database, but it can get
+        // another name. finish then removes it. The disk of a Mac does not tell Orders from orders.
+        let newNames = Set(new.map { $0.lowercased() })
+        let views = try await existingObjects(of: note.live).filter { $0.kind == .view && newNames.contains($0.name.lowercased()) }.map(\.name)
+
+        let late = Set(note.lateTables.map(\.name))
+        let moves = views.enumerated().map { "\(Self.place(note.live, $1)) TO \(Self.place(note.live, "\(Self.oldView)\($0)"))" }
+            + going.filter { !late.contains($0) }.map { "\(Self.place(note.live, $0)) TO \(Self.place(note.old, $0))" }
+            + new.filter { $0 != Self.mark && !late.contains($0) }.map { "\(Self.place(note.new, $0)) TO \(Self.place(note.live, $0))" }
             + ["\(Self.place(note.new, Self.mark)) TO \(Self.place(note.old, Self.mark))"]
+        let lateMoves = note.lateTables.flatMap { Self.moves(of: $0, leaves: $0.leaves, arrives: $0.arrives, note) }
 
         var script = "SET SESSION lock_wait_timeout = \(lockSeconds);\n"
 
         if tools.kind == .mysql {
-            let locks = going.map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) }
+            let locks = (going + views).map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) }
             script += "LOCK TABLES \(locks.map { "\($0) WRITE" }.joined(separator: ", "));\n"
         }
 
         script += triggers.map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
-        script += "RENAME TABLE \(moves.joined(separator: ",\n"));\n"
+        script += Self.rename(moves) + Self.rename(lateMoves)
 
         // finish makes the triggers again when this part does not run. So each one drops first.
         let again = arriving.names(of: .trigger).map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
         return [Data((script + again).utf8), arriving.triggers(), Data((tools.kind == .mysql ? "UNLOCK TABLES;\n" : "").utf8)]
     }
 
+    private static func rename(_ moves: [String]) -> String {
+        moves.isEmpty ? "" : "RENAME TABLE \(moves.joined(separator: ",\n"));\n"
+    }
+
+    private static func moves(of table: LateTable, leaves: Bool, arrives: Bool, _ note: Note) -> [String] {
+        (leaves ? ["\(place(note.live, table.name)) TO \(place(note.old, table.name))"] : [])
+            + (arrives ? ["\(place(note.new, table.name)) TO \(place(note.live, table.name))"] : [])
+    }
+
+    func lateTables(live: String, new: String, onlyTables: [String]?) async throws -> [LateTable] {
+        guard tools.kind == .mysql else {
+            return []
+        }
+
+        let all = try await engines(of: live)
+        let leaving = onlyTables.map { only in all.filter { Set(only).contains($0.key) } } ?? all
+        let arriving = try await engines(of: new)
+
+        return Set(leaving.keys).union(arriving.keys).sorted().compactMap { name in
+            guard [leaving[name], arriving[name]].contains(where: { $0 != nil && $0 != "InnoDB" }) else {
+                return nil
+            }
+
+            return LateTable(name: name, leaves: leaving[name] != nil, arrives: arriving[name] != nil)
+        }
+    }
+
+    private func engines(of database: String) async throws -> [String: String] {
+        let rows = try await client.rows("SELECT TABLE_NAME, COALESCE(ENGINE, '-') FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(SQLName.string(database)) AND TABLE_TYPE = 'BASE TABLE'")
+
+        return Dictionary(rows.filter { $0.count == 2 }.map { (MySQLPoint.unescaped($0[0]), $0[1]) }) { first, _ in first }
+    }
+
+    // What a stop left between the first RENAME TABLE and the end of the second one. finish removes the
+    // new database only after all moves. After that, a table that is not in old did move: a stop in the
+    // middle of DROP DATABASE leaves old without its tables of other engines than InnoDB.
+    private func moveLateTables(_ note: Note) async throws {
+        guard !note.lateTables.isEmpty, try await client.exists(note.new) else {
+            return
+        }
+
+        let old = Set(try await tables(of: note.old))
+        let new = Set(try await tables(of: note.new))
+        let live = Set(try await tables(of: note.live))
+
+        let moves = note.lateTables.flatMap { table in
+            Self.moves(
+                of: table,
+                leaves: table.leaves && !old.contains(table.name) && live.contains(table.name),
+                arrives: table.arrives && new.contains(table.name),
+                note
+            )
+        }
+
+        if !moves.isEmpty {
+            try await runScript([Data("SET SESSION lock_wait_timeout = \(lockSeconds);\n\(Self.rename(moves))".utf8)], in: note.live)
+        }
+    }
+
     // Everything after the move. It can run again after a stop.
     private func finish(_ note: Note) async throws -> String? {
+        try await moveLateTables(note)
+
         let arriving = ObjectScript(note.newObjects)
         let leaving = ObjectScript(note.oldObjects)
         let existing = try await existingObjects(of: note.live)
@@ -245,8 +340,8 @@ struct MySQLSwap: Sendable {
         }.map { ObjectScript.key($0.kind, $0.name) })
 
         // An import that replaces some tables keeps the other objects.
-        if note.onlyTables == nil {
-            for object in existing where arriving.statement(object.kind, object.name) == nil {
+        for object in existing where arriving.statement(object.kind, object.name) == nil {
+            if note.onlyTables == nil || object.kind == .view && object.name.hasPrefix(Self.oldView) {
                 script += Data("DROP \(object.kind.rawValue.uppercased()) IF EXISTS \(SQLName.quoted(object.name));\n".utf8)
             }
         }
@@ -268,8 +363,9 @@ struct MySQLSwap: Sendable {
             try? await runScript([script], in: note.live, goesOn: true)
         }
 
-        try await drop(note.old)
+        // The mark is in the old one. So that one goes last.
         try await drop(note.new)
+        try await drop(note.old)
         return problem
     }
 

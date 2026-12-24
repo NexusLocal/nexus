@@ -234,6 +234,12 @@ public actor NexusEngine {
     var restorePoints: [String: RestorePointRecord] = [:]
     var restorePointWrites: [String: Task<Void, Never>] = [:]
     var restorePointQueues: [String: SerialQueue] = [:]
+    // The saves and the ways back that run now. Another journal on the disk is of work that stopped.
+    var runningJournals: Set<String> = []
+    // The interrupted swaps whose server started normally again.
+    var cleanStarts: Set<String> = []
+    var restorePointCheck: Task<Void, Never>?
+    var restorePointCheckWait: Duration = .seconds(3600)
     var restorePointStore: RestorePointStore { RestorePointStore(root: paths.restorePoints) }
     var freeDiskSpace: @Sendable (URL) -> Int64 = NexusEngine.volumeSpace
     // The idle stop of workspaces (owner, 2026-11-15). The key of each map is the owner of the
@@ -744,7 +750,9 @@ public actor NexusEngine {
             case .exportDatabase(let export):
                 return .exported(try await exportDatabase(export))
             case .prepareCommand(let check):
-                return .commandPrepared(try await prepareCommand(check))
+                return .commandDatabase(try await commandDatabase(check))
+            case .saveBeforeCommand(let database, let command):
+                return .restorePointSaved(try await saveRestorePoint(database.target, name: nil, reason: .command(command), site: database.site))
             case .keepRestorePoint(let id, let stays):
                 return .done(message: try setStays(stays, restorePoint: id))
             case .removeRestorePoint(let id):
@@ -867,6 +875,7 @@ public actor NexusEngine {
     // for "Start stopped services" (D63).
     public func startEnabledServices() async {
         await observeSupervisor()
+        readRestorePoints()
         // A database server of a workspace uses the program of its instance. So the clean stop of
         // the services also reaches it, before the background processes get SIGKILL.
         await endServicesOfEarlierRun()
@@ -894,6 +903,8 @@ public actor NexusEngine {
 
         sitesChanged()
         startDevServerChecks()
+        resumeRestorePointWrites()
+        startRestorePointChecks()
         // A watcher from before the start has the list without the receiver and the library.
         await publishDumpList()
     }
@@ -926,6 +937,7 @@ public actor NexusEngine {
         parkedWatcher?.stop()
         parkedWatcher = nil
         stopWatchingWorktrees()
+        await stopRestorePointWrites()
         await serverGate.end(reason: Self.gateEndText)
         await processSupervisor.closeForGood()
         await ProcessSupervisor.stopAll(of: [processSupervisor, supervisor], cause: cause)
@@ -1187,6 +1199,7 @@ public actor NexusEngine {
         try await waitForConnections(definition)
         try await waitForQueries(id, definition)
         try await openMongoDB(id, definition)
+        await endInterruptedWork(on: .instance(id))
         return "\(definition.displayName) runs on port \(EnglishList.joined(definition.ports.map(String.init)))."
     }
 
@@ -1815,6 +1828,8 @@ extension NexusEngine {
 
         let dumpHead = dumpState(place: nil, settings: await stateStore.current().dumpSettings)
         continuation.yield(.dumpList(dumpHead.list(of: dumpStore.listAndCursor())))
+
+        continuation.yield(.restorePoints(await restorePointList(nil)))
 
         // The other watchers can have an older list. Then the next dump list goes to all watchers.
         if watchers.count == 1 {

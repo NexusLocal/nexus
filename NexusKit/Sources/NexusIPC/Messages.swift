@@ -1516,8 +1516,10 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     case exportDatabase(DatabaseExport)
     case restorePointSettings
     case setRestorePointSettings(RestorePointSettings)
-    // The php and wp links ask this before a command that can empty a database.
+    // The php and wp links ask this before a command that can empty a database. The answer has the
+    // database to save, if any. The second request saves it.
     case prepareCommand(CommandCheck)
+    case saveBeforeCommand(CommandDatabase, command: String)
     // The mail service (Phase 3): its ports, the outbox and the settings.
     case mailStatus
     case clearOutbox
@@ -2095,8 +2097,8 @@ public enum NexusResponse: Codable, Sendable, Equatable {
     case wentBack(RestoredDatabase)
     case exported(ExportedDatabase)
     case restorePointSettings(RestorePointSettings)
-    // The restore points that Nexus saved before the command. Empty when there is nothing to save.
-    case commandPrepared([SavedRestorePoint])
+    // nil when there is nothing to save.
+    case commandDatabase(CommandDatabase?)
     case backgroundPreset([String])
     case mailStatus(MailStatus)
     case siteMail(SiteMail)

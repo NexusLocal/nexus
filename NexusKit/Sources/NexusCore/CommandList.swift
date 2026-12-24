@@ -92,6 +92,11 @@ extension CommandSection {
             CommandItem(command: "nexus db open mysql-8.4 shop", help: "Opens a database in your database app."),
             CommandItem(command: "nexus db dumps", help: "Lists the dumps of removed workspaces in the Nexus trash."),
             CommandItem(command: "nexus db restore <dump> --to mysql-8.4 --as shop_ticket_1", help: "Restores a dump into a new database."),
+            CommandItem(command: "nexus db export shop", help: "Writes a database to a file that also loads without Nexus."),
+            CommandItem(command: "nexus db point save \"Before the upgrade\"", help: "Saves a restore point of the database of the current site."),
+            CommandItem(command: "nexus db point list", help: "Lists the restore points of the current site."),
+            CommandItem(command: "nexus db point restore", help: "Goes back to the newest restore point, or to the one that you name."),
+            CommandItem(command: "nexus db point remove <number>", help: "Removes a restore point."),
             CommandItem(command: "nexus db account mysql-8.4 root", help: "Changes the user of an instance. --password gives it a password."),
         ]),
         CommandSection(title: "PHP and tools", commands: [

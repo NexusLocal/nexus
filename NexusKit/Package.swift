@@ -66,9 +66,11 @@ let package = Package(
         .target(name: "NexusCommands", dependencies: [
             "NexusCore",
             "NexusIPC",
+            "NexusLaravel",
             "NexusMail",
             "NexusMCP",
             "NexusSQL",
+            "NexusSupervisor",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
         ]),
         .testTarget(name: "NexusSQLTests", dependencies: ["NexusSQL", "NexusTestSupport"]),

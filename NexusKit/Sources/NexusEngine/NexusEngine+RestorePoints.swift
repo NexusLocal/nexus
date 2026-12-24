@@ -20,7 +20,8 @@ extension NexusEngine {
 
     func restorePointList(_ target: RestorePointTarget?) async -> RestorePointList {
         let days = await stateStore.current().restorePointSettings.days
-        let records = restorePoints.values.filter { target == nil || $0.target == target }
+        let wanted = target?.real
+        let records = restorePoints.values.filter { wanted == nil || $0.target == wanted }
 
         return RestorePointList(points: records.sorted { ($0.saved, $0.number) > ($1.saved, $1.number) }.map { info($0, days: days) })
     }
@@ -37,7 +38,7 @@ extension NexusEngine {
             site: record.site,
             workspace: record.workspace,
             saved: record.saved,
-            keptUntil: record.stays ? nil : record.saved.addingTimeInterval(Double(days) * 86_400),
+            keptUntil: record.end(days: days),
             bytes: record.bytes,
             state: state,
             notice: record.content?.notice
@@ -97,8 +98,10 @@ extension NexusEngine {
 
     // MARK: Save
 
-    func saveRestorePoint(_ target: RestorePointTarget, name: String?, reason: RestorePointReason, site: String? = nil) async throws -> SavedRestorePoint {
-        try await inTurn(target) {
+    func saveRestorePoint(_ typed: RestorePointTarget, name: String?, reason: RestorePointReason, site: String? = nil) async throws -> SavedRestorePoint {
+        let target = typed.real
+
+        return try await inTurn(target) {
             let reserved = try await self.reserve(target, for: "save")
 
             do {
@@ -152,8 +155,7 @@ extension NexusEngine {
                 try keep(record)
                 writeFromClone(record)
             } else {
-                record = try await writeNow(record, with: database.engine, measure: measure)
-                try keep(record)
+                record = try await writeWithJournal(record, with: database.engine, measure: measure)
             }
         } catch {
             restorePoints[id] = nil
@@ -167,14 +169,35 @@ extension NexusEngine {
         return SavedRestorePoint(point: info(record, days: await stateStore.current().restorePointSettings.days), databaseBytes: measure.bytes, seconds: (ContinuousClock.now - begin).inSeconds)
     }
 
-    private func writeNow(_ record: RestorePointRecord, with engine: any PointEngine, measure: DatabaseMeasure) async throws -> RestorePointRecord {
+    // PostgreSQL makes a helper database. After a stop in the middle, the journal tells that this one is
+    // not complete.
+    private func writeWithJournal(_ record: RestorePointRecord, with engine: any PointEngine, measure: DatabaseMeasure) async throws -> RestorePointRecord {
+        let helper = HelperDatabase.newID()
+        let journal = try startJournal(PointJournal(work: .save, record: record, databaseBytes: nil), id: helper)
+
+        do {
+            let finished = try await writeNow(record, with: engine, measure: measure, helper: helper)
+            try keep(finished)
+            endJournal(helper)
+            return finished
+        } catch {
+            if case .failure = await Task(operation: { try await engine.recover(from: journal, id: helper) }).result {
+                endJournal(helper, isOpen: true)
+            } else {
+                endJournal(helper)
+            }
+
+            throw error
+        }
+    }
+
+    private func writeNow(_ record: RestorePointRecord, with engine: any PointEngine, measure: DatabaseMeasure, helper: String = HelperDatabase.newID()) async throws -> RestorePointRecord {
         let folder = restorePointStore.folder(record.id)
-        let helper = freeHelperID()
         let database = record.target.displayName
         let progress = TaskProgress()
         progress.start(total: measure.bytes, tables: measure.tables)
 
-        let content = try await runTask(.saveRestorePoint(id: record.id, name: record.name, target: record.target), progress: progress, stopped: { "The save of \(database) stopped. There is no restore point." }) { progress in
+        let content = try await runTask(.saveRestorePoint(id: record.id, name: record.name, target: record.target), id: record.id, progress: progress, stopped: { "The save of \(database) stopped. There is no restore point." }) { progress in
             try await engine.save(into: folder, id: helper, progress: progress)
         }
 
@@ -237,6 +260,11 @@ extension NexusEngine {
                 self.failWrite(id, reason: stopped.description)
             } catch {
                 self.failWrite(id, reason: ErrorText.plain(error))
+            }
+
+            // nexusd stops, and its next start makes the file from the clone again.
+            if self.restorePoints[id]?.isWriting == true {
+                return
             }
 
             self.restorePointWrites[id] = nil
@@ -345,47 +373,79 @@ extension NexusEngine {
         defer { database.removeWork() }
 
         let name = record.target.displayName
-        let measure = try await database.engine.measure()
+        let existing = try await Self.measureIfThere(database.engine)
+        let measure = existing ?? DatabaseMeasure(bytes: 0, diskBytes: 0, tables: 0)
 
         try checkSpace(for: database.needsForGoingBack(measure, stored: record.databaseBytes ?? measure.bytes), at: paths.data, work: "Going back")
 
-        let saved = database.engine.keepsOldState ? nil : try await save(record.target, name: nil, reason: .goingBack, site: record.site)
+        if existing == nil {
+            try await database.engine.createEmpty()
+        }
+
+        let saved = existing == nil || database.engine.keepsOldState ? nil : try await save(record.target, name: nil, reason: .goingBack, site: record.site)
         let begin = ContinuousClock.now
-        let helper = freeHelperID()
-        let journal = try createJournal(helper)
-        let folder = restorePointStore.folder(record.id)
+        let helper = HelperDatabase.newID()
+        let journal = try startJournal(PointJournal(work: .goBack, record: record, databaseBytes: measure.bytes), id: helper)
         let progress = TaskProgress()
         progress.start(total: record.databaseBytes, tables: measure.tables)
 
-        defer { finishJournal(helper) }
+        let result = try await load(record, content: content, with: database.engine, helper: helper, journal: journal, progress: progress)
+        let seconds = (ContinuousClock.now - begin).inSeconds
+        let days = await stateStore.current().restorePointSettings.days
+        var shown = record
+        shown.content?.notice = result.problem ?? content.notice
+
+        activity?.write("restore point", "\(name) went back to \"\(record.name)\"")
+
+        var undo = saved?.point
+
+        if let old = result.undo, existing != nil {
+            undo = info(try keepOldState(old, of: record, databaseBytes: measure.bytes), days: days)
+        } else if let old = result.undo {
+            try? await database.engine.remove(old)
+        }
+
+        endJournal(helper)
+        removeOldRestorePoints(of: record.target, days: days)
+        return RestoredDatabase(point: info(shown, days: days), undo: undo, savingSeconds: saved?.seconds ?? 0, seconds: seconds)
+    }
+
+    private func load(_ record: RestorePointRecord, content: PointContent, with engine: any PointEngine, helper: String, journal: URL, progress: TaskProgress) async throws -> PointReturn {
+        let name = record.target.displayName
+        let folder = restorePointStore.folder(record.id)
 
         do {
-            let engine = database.engine
-            let result = try await runTask(.goBack(id: record.id, name: record.name, target: record.target), progress: progress, stopped: { "Going back stopped. Nothing changed in \(name)." }) { progress in
-                try await engine.goBack(to: content, in: folder, id: helper, journal: journal, progress: progress)
+            return try await runTask(.goBack(id: record.id, name: record.name, target: record.target), progress: progress, stopped: { "Going back stopped. Nothing changed in \(name)." }) { progress in
+                try await engine.goBackOrRecover(to: content, in: folder, id: helper, journal: journal, progress: progress)
+            }
+        } catch let interrupted as WayBackInterrupted {
+            endJournal(helper, isOpen: true)
+
+            if case .server(let server, _) = record.target {
+                endInterruptedWorkLater(on: server)
             }
 
-            let seconds = (ContinuousClock.now - begin).inSeconds
-            let days = await stateStore.current().restorePointSettings.days
-            var shown = record
-            shown.content?.notice = result.problem ?? content.notice
-
-            activity?.write("restore point", "\(name) went back to \"\(record.name)\"")
-
-            let undo = try result.undo.map { info(try keepOldState($0, of: record, databaseBytes: measure.bytes), days: days) } ?? saved?.point
-
-            guard let undo else {
-                throw RuntimeError.unsupported("\(name) went back, but Nexus did not keep the state before it.")
-            }
-
-            removeOldRestorePoints(of: record.target, days: days)
-            return RestoredDatabase(point: info(shown, days: days), undo: undo, savingSeconds: saved?.seconds ?? 0, seconds: seconds)
-        } catch let damaged as RestorePointDamaged {
-            throw RuntimeError.unsupported("\(damaged.description) Nothing changed in \(name).")
-        } catch let stopped as TaskStopped {
-            throw stopped
+            throw interrupted
         } catch {
-            throw RuntimeError.unsupported("Nexus could not load this restore point. Nothing changed in \(name). \(ErrorText.plain(error))")
+            endJournal(helper)
+
+            switch error {
+            case let damaged as RestorePointDamaged:
+                throw RuntimeError.unsupported("\(damaged.description) Nothing changed in \(name).")
+            case let stopped as TaskStopped:
+                throw stopped
+            default:
+                throw RuntimeError.unsupported("Nexus could not load this restore point. Nothing changed in \(name). \(ErrorText.plain(error))")
+            }
+        }
+    }
+
+    // nil when the database is gone, for example after wp db drop. There is no state of now then.
+    static func measureIfThere(_ engine: any PointEngine) async throws -> DatabaseMeasure? {
+        do {
+            return try await engine.measure()
+        } catch is PointDatabaseMissing {
+            return nil
         }
     }
 
@@ -432,26 +492,45 @@ extension NexusEngine {
         return "Nexus removed \"\(record.name)\" of \(record.target.displayName)."
     }
 
-    // A restore point of PostgreSQL is a database on the server. That server must run for its removal.
+    // A way back to this point ends first.
     private func discard(_ record: RestorePointRecord) async throws {
-        if let content = record.content, content.database != nil {
+        try await inTurn(record.target) { try await self.discardNow(record) }
+    }
+
+    // A restore point of PostgreSQL is a database on the server. That server must run for its removal.
+    private func discardNow(_ record: RestorePointRecord) async throws {
+        if let content = record.content, content.database != nil, await hasServer(of: record.target) {
             let database = try await pointDatabase(record.target)
             defer { database.removeWork() }
             try await database.engine.remove(content)
         }
 
         restorePointWrites.removeValue(forKey: record.id)?.cancel()
+        _ = stopTask(record.id)
         restorePoints[record.id] = nil
         restorePointStore.remove(record.id)
         publishRestorePoints()
+    }
+
+    // Without its server, for example after the removal of a workspace, the database of the point is
+    // gone too.
+    private func hasServer(of target: RestorePointTarget) async -> Bool {
+        guard case .server(let server, _) = target, await databaseRuntime(server.instanceID) != nil else {
+            return false
+        }
+
+        guard case .workspace(let site, let name, let instance) = server else {
+            return true
+        }
+
+        return (try? await workspaceOfSite(host: site, name: name))?.workspace.servers.contains { $0.instance == instance } == true
     }
 
     // Only the points that Nexus or an agent made go by themselves. Before a command, the newest 10 of
     // each database stay.
     func removeOldRestorePoints(of target: RestorePointTarget? = nil, days: Int, now: Date = .now) {
         let own = restorePoints.values.filter { !$0.stays && !$0.isWriting && (target == nil || $0.target == target) }
-        let limit = now.addingTimeInterval(-Double(days) * 86_400)
-        var gone = own.filter { $0.saved < limit }
+        var gone = own.filter { record in record.end(days: days).map { $0 < now } == true }
 
         for (_, points) in Dictionary(grouping: own, by: { Self.key(of: $0.target) }) {
             let ofCommands = points.filter { if case .command = $0.reason { true } else { false } }
@@ -516,13 +595,20 @@ extension NexusEngine {
 
     // MARK: Start and stop of nexusd
 
-    // A file that a stop of nexusd ended starts again from its clone. A swap that it ended goes on when
-    // the server of the database runs.
-    func resumeRestorePoints() {
+    func readRestorePoints() {
         restorePointStore.removeLeftovers()
         restorePoints = Dictionary(restorePointStore.records().map { ($0.id, $0) }) { first, _ in first }
+        publishRestorePoints()
+    }
 
-        for record in restorePoints.values where record.isWriting {
+    // A file that a stop of nexusd ended starts again from its clone.
+    func resumeRestorePointWrites() {
+        for record in restorePoints.values {
+            guard record.isWriting else {
+                removeClone(of: record.id)
+                continue
+            }
+
             if let clone = record.clone, FileManager.default.fileExists(atPath: clone) {
                 writeFromClone(record)
             } else {
@@ -531,36 +617,68 @@ extension NexusEngine {
         }
     }
 
-    func stopRestorePointWrites() {
-        restorePointWrites.values.forEach { $0.cancel() }
-    }
+    // The clones stay for the next start of nexusd.
+    func stopRestorePointWrites() async {
+        restorePointCheck?.cancel()
 
-    private func freeHelperID() -> String {
-        HelperDatabase.newID()
-    }
+        for (id, write) in restorePointWrites {
+            write.cancel()
+            _ = stopTask(id)
+        }
 
-    private var journals: URL {
-        paths.restorePoints.appending(path: ".journals", directoryHint: .isDirectory)
-    }
-
-    private func createJournal(_ id: String) throws -> URL {
-        let folder = journals.appending(path: id, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return folder
-    }
-
-    // A note that is still there needs the next start of the server.
-    private func finishJournal(_ id: String) {
-        let folder = journals.appending(path: id, directoryHint: .isDirectory)
-
-        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)))?.isEmpty == true {
-            try? FileManager.default.removeItem(at: folder)
+        for write in restorePointWrites.values {
+            await write.value
         }
     }
 
-    var openJournals: [URL] {
-        (try? FileManager.default.contentsOfDirectory(at: journals, includingPropertiesForKeys: nil)) ?? []
+    // Each hour: the points that go away by themselves, and the save of each day.
+    func startRestorePointChecks() {
+        guard restorePointCheck == nil else {
+            return
+        }
+
+        restorePointCheck = Task { [weak self, wait = restorePointCheckWait] in
+            repeat {
+                await self?.checkRestorePoints()
+            } while (try? await Task.sleep(for: wait)) != nil && self != nil
+        }
     }
+
+    // The restore points of a workspace go some days after it. A database inside a server of
+    // PostgreSQL is gone with that server. A site that is not in Nexus now can come back, so its
+    // points stay as they are.
+    func updatePointsOfGoneWorkspaces() async {
+        let state = await stateStore.current()
+        let sites = resolvedSites(state).map(\.site)
+
+        for record in restorePoints.values where record.workspaceGone == nil && !record.isWriting {
+            guard case .server(.workspace(let host, let name, _), _) = record.target,
+                  let site = sites.first(where: { $0.hosts.contains(host) }),
+                  let worktrees = state.worktrees[ProjectFolder.workspaceKey(of: site)],
+                  !worktrees.workspaces.contains(where: { $0.name == name }) else {
+                continue
+            }
+
+            guard record.content?.database == nil else {
+                try? await discard(record)
+                continue
+            }
+
+            var changed = record
+            changed.workspaceGone = .now
+            changed.stays = false
+            try? keep(changed)
+        }
+    }
+
+    private func checkRestorePoints() async {
+        let settings = await stateStore.current().restorePointSettings
+        await endAllInterruptedWork()
+        await updatePointsOfGoneWorkspaces()
+        removeOldRestorePoints(days: settings.days)
+        await saveOfToday(settings)
+    }
+
 }
 
 extension Duration {

@@ -33,6 +33,11 @@ public enum NexusTools {
         "description": "A host such as shop.test, or a folder of a site or of a git worktree. The default is the project folder of this session.",
     ]
 
+    static let database: JSONValue = [
+        "type": "string",
+        "description": "The name of the database, for a site with more than one. The default is the default connection of the site.",
+    ]
+
     static let mailSite: JSONValue = [
         "type": "string",
         "description": "A host or a folder of a site, or all for the whole inbox. A site includes the mail of its workspaces. The default is the project folder of this session.",
@@ -78,6 +83,18 @@ public enum NexusTools {
             level: .read,
             description: "The installed and the available versions of PHP, Node.js and the services.",
             properties: [:],
+            required: []
+        ),
+        NexusToolSpec(
+            name: "list_restore_points",
+            title: "List restore points",
+            summary: "The restore points of the databases of a site.",
+            level: .read,
+            description: "The restore points of the databases of a site, newest first: the number, the name, when and by whom it was saved, and until when Nexus keeps it. A restore point is the state of a database at one moment. Nexus also saves one before a command that empties the development database, for example php artisan migrate:fresh.",
+            properties: [
+                "database": database,
+                "site": site,
+            ],
             required: []
         ),
         NexusToolSpec(
@@ -229,6 +246,32 @@ public enum NexusTools {
                 "site": site,
             ],
             required: ["name"]
+        ),
+        NexusToolSpec(
+            name: "save_restore_point",
+            title: "Save a restore point",
+            summary: "Saves the state of a database, for example before a migration.",
+            level: .change,
+            description: "Saves the state of a database of the site as a restore point. The database does not change, and the site keeps working. Call this before a migration, a data fix or another command that can lose data. restore_database goes back to it. Nexus removes a restore point of an agent after some days.",
+            properties: [
+                "name": ["type": "string", "description": "What comes after it, for example Before the new orders table."],
+                "database": database,
+                "site": site,
+            ],
+            required: ["name"]
+        ),
+        NexusToolSpec(
+            name: "restore_database",
+            title: "Go back to a restore point",
+            summary: "Loads a restore point. Nexus saves the state of now first.",
+            level: .change,
+            description: "Gives a database of the site the state of a restore point again. All changes after that restore point go away. Nexus saves the state of now first, so the same tool can undo this. Call list_restore_points for the numbers. Ask the user before you go back to a restore point that you did not save yourself.",
+            properties: [
+                "number": ["type": "integer", "minimum": 1, "description": "The number of the restore point, as list_restore_points gives it."],
+                "database": database,
+                "site": site,
+            ],
+            required: ["number"]
         ),
         NexusToolSpec(
             name: "create_workspace",

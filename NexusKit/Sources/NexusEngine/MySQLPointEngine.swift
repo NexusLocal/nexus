@@ -21,7 +21,31 @@ struct MySQLPointEngine: PointEngine {
         MySQLSwap(tools: tools, client: client, command: command, work: work)
     }
 
+    // The server forgets the times of the changes at its stop, and the files of the tables keep them.
+    // The server writes a change into the file some time after it. So a change just before a save can
+    // count as one after it.
+    func hasChanged(since date: Date, content: PointContent) async throws -> Bool {
+        let folder = "\(try await client.query("SELECT @@datadir"))\(Self.folderName(of: database))"
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+
+        return FileTime.newest(of: files.map { "\(folder)/\($0)" }).map { $0 > date } ?? true
+    }
+
+    // The server writes other characters than letters, digits and _ as @ with 4 hexadecimal digits.
+    static func folderName(of database: String) -> String {
+        database.unicodeScalars.map { scalar in
+            scalar.properties.isAlphabetic || scalar.properties.numericType != nil || scalar == "_" ? String(scalar) : String(format: "@%04x", scalar.value)
+        }.joined()
+    }
+
+    // The settings of the point give it its character set and its comment.
+    func createEmpty() async throws {
+        try await swap.createDatabase(database, like: nil)
+    }
+
     func measure() async throws -> DatabaseMeasure {
+        try await client.checkExists(database)
+
         let answer = try await client.queryWithCurrentSizes("SELECT COALESCE(SUM(DATA_LENGTH), 0), COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0), COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(SQLName.string(database)) AND TABLE_TYPE = 'BASE TABLE'")
         let values = answer.split(separator: "\t").compactMap { Int64($0) }
 
@@ -71,51 +95,63 @@ struct MySQLPointEngine: PointEngine {
         return PointReturn(problem: problem)
     }
 
-    // Loads into a database next to the one of the user, and then puts the tables of it in place. Until
-    // the swap, an error only removes the new database.
+    // Loads into a database next to the one of the user, and then puts the tables of it in place. After
+    // an error, recover removes the new database.
     func replace(new: String, id: String, onlyTables: [String]?, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
         let limit = try await MySQLLoad.allowLargePackets(client)
-        let note: MySQLSwap.Note
 
         do {
-            let objects = try await load()
-
-            note = MySQLSwap.Note(
-                instance: tools.id,
-                live: database,
-                new: new,
-                old: HelperDatabase.name(.old, id: id),
-                onlyTables: onlyTables,
-                settings: settings,
-                oldObjects: try await swap.objects(of: database),
-                newObjects: objects
-            )
-            try JSONEncoder().encode(note).write(to: journal.appending(path: MySQLSwap.Note.file), options: .atomic)
-            try Task.checkCancellation()
+            let problem = try await loadAndSwap(new: new, id: id, onlyTables: onlyTables, settings: settings, journal: journal, load: load)
+            await MySQLLoad.restorePacketLimit(limit, client)
+            return problem
         } catch {
-            // A stopped task stops each program that it starts. So the cleanup has a task of its own.
-            await Task {
-                try? await swap.drop(new)
-                await MySQLLoad.restorePacketLimit(limit, client)
-            }.value
+            // A stopped task stops each program that it starts. So this has a task of its own.
+            await Task { await MySQLLoad.restorePacketLimit(limit, client) }.value
             throw error
         }
+    }
+
+    private func loadAndSwap(new: String, id: String, onlyTables: [String]?, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
+        let objects = try await load()
+
+        let note = MySQLSwap.Note(
+            instance: tools.id,
+            live: database,
+            new: new,
+            old: HelperDatabase.name(.old, id: id),
+            onlyTables: onlyTables,
+            settings: settings,
+            oldObjects: try await swap.objects(of: database),
+            newObjects: objects,
+            lateTables: try await swap.lateTables(live: database, new: new, onlyTables: onlyTables)
+        )
+        try JSONEncoder().encode(note).write(to: journal.appending(path: MySQLSwap.Note.file), options: .atomic)
+        try Task.checkCancellation()
 
         // The swap takes a moment, and a stop in the middle would only make it longer.
-        return try await Task {
-            defer { try? FileManager.default.removeItem(at: journal.appending(path: MySQLSwap.Note.file)) }
+        return try await Task { try await swap.run(note) }.value
+    }
 
-            do {
-                let problem = try await swap.run(note)
-                await MySQLLoad.restorePacketLimit(limit, client)
-                return problem
-            } catch {
-                try? await swap.drop(new)
-                try? await swap.drop(note.old)
-                await MySQLLoad.restorePacketLimit(limit, client)
-                throw error
-            }
-        }.value
+    func hasStopped(since begin: ContinuousClock.Instant) async -> Bool {
+        guard let answer = try? await client.rows("SHOW GLOBAL STATUS LIKE 'Uptime'").first?.last, let uptime = Double(answer) else {
+            return true
+        }
+
+        // The server counts whole seconds.
+        return uptime + 1 < (ContinuousClock.now - begin).inSeconds
+    }
+
+    func recover(from journal: URL, id: String) async throws -> PointReturn? {
+        guard let note = try PointJournal.note(MySQLSwap.Note.self, at: journal.appending(path: MySQLSwap.Note.file)) else {
+            try await swap.drop(HelperDatabase.name(.new, id: id))
+            return nil
+        }
+
+        guard case .moved(let problem) = try await swap.recover(note) else {
+            return nil
+        }
+
+        return PointReturn(problem: problem)
     }
 
     func export(to file: URL, format: ExportFormat, progress: TaskProgress) async throws -> PointExport {

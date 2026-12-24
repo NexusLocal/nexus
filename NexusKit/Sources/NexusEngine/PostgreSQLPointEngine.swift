@@ -25,10 +25,8 @@ struct PostgreSQLPointEngine: PointEngine {
 
     // What the swap needs after a stop of nexusd. The renames are both done or both not done.
     struct Note: Codable, Sendable, Equatable {
-        let instance: String
-        let live: String
-        let new: String
-        let old: String
+        // The state before the way back, in the old database.
+        let undo: PointContent
     }
 
     var keepsOldState: Bool { true }
@@ -45,7 +43,22 @@ struct PostgreSQLPointEngine: PointEngine {
         PostgreSQLAccess.string(value)
     }
 
+    // PostgreSQL counts the changed rows of each database, and keeps the counts after a normal stop.
+    private func changeCount() async throws -> String {
+        try await client.query("SELECT concat_ws(' ', tup_inserted, tup_updated, tup_deleted) FROM pg_stat_database WHERE datname = \(literal(database))")
+    }
+
+    func hasChanged(since date: Date, content: PointContent) async throws -> Bool {
+        try await content.changeCount != changeCount()
+    }
+
+    func createEmpty() async throws {
+        try await client.query("CREATE DATABASE \(quoted(database))")
+    }
+
     func measure() async throws -> DatabaseMeasure {
+        try await client.checkExists(database)
+
         let answer = try await client.query("SELECT COALESCE(SUM(pg_table_size(c.oid)), 0), pg_database_size(current_database()), COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'", database: database)
         let values = answer.split(separator: "\t").compactMap { Int64($0) }
 
@@ -61,6 +74,7 @@ struct PostgreSQLPointEngine: PointEngine {
     func save(into folder: URL, id: String, progress: TaskProgress) async throws -> PointContent {
         var content = PointContent(settings: try await settings(), serverVersion: try await client.query("SHOW server_version"))
         content.create = try await createStatement()
+        content.changeCount = try await changeCount()
 
         // A crash of the server empties an unlogged table, also in a copy of the database.
         let hasUnloggedTables = try await client.query("SELECT EXISTS(SELECT 1 FROM pg_class WHERE relpersistence = 'u' AND relkind = 'r')", database: database) == "t"
@@ -96,7 +110,7 @@ struct PostgreSQLPointEngine: PointEngine {
         defer { watch.cancel() }
 
         try await CommandRunner.run(program("pg_dump", ["-d", database] + arguments + ["-f", partial.path(percentEncoded: false)]))
-        try FileManager.default.moveItem(at: partial, to: file)
+        try DumpFile.place(partial, at: file)
     }
 
     private func program(_ name: String, _ arguments: [String]) -> Command {
@@ -220,40 +234,43 @@ struct PostgreSQLPointEngine: PointEngine {
         let old = HelperDatabase.name(.point, id: id)
         let undo = PointContent(database: old, create: try await createStatement(), settings: try await settings(), serverVersion: content.serverVersion)
 
-        do {
-            if let point = content.database {
-                guard try await client.exists(point) else {
-                    throw RestorePointDamaged()
-                }
-
-                try await copy(point, to: new)
-            } else {
-                try await load(content, in: folder, into: new, progress: progress)
+        if let point = content.database {
+            guard try await client.exists(point) else {
+                throw RestorePointDamaged()
             }
 
-            for setting in content.settings {
-                try await client.query(statement(setting, for: new))
-            }
-
-            try Task.checkCancellation()
-        } catch {
-            await Task { await dropDatabase(new) }.value
-            throw error
+            try await copy(point, to: new)
+        } else {
+            try await load(content, in: folder, into: new, progress: progress)
         }
 
-        let note = Note(instance: tools.id, live: database, new: new, old: old)
-        let file = journal.appending(path: Self.noteFile)
-        try JSONEncoder().encode(note).write(to: file, options: .atomic)
-        defer { try? FileManager.default.removeItem(at: file) }
-
-        do {
-            try await run("ALTER DATABASE \(quoted(database)) RENAME TO \(quoted(old)); ALTER DATABASE \(quoted(new)) RENAME TO \(quoted(database))", closingConnectionsTo: [database, new])
-        } catch {
-            await dropDatabase(new)
-            throw error
+        for setting in content.settings {
+            try await client.query(statement(setting, for: new))
         }
+
+        try JSONEncoder().encode(Note(undo: undo)).write(to: journal.appending(path: Self.noteFile), options: .atomic)
+        try Task.checkCancellation()
+        try await run("ALTER DATABASE \(quoted(database)) RENAME TO \(quoted(old)); ALTER DATABASE \(quoted(new)) RENAME TO \(quoted(database))", closingConnectionsTo: [database, new])
 
         return PointReturn(undo: undo)
+    }
+
+    // The old database has its new name only after both renames. The server can still do them after its
+    // client stopped. The first DROP then waits for the renames, and finds nothing after them. So the
+    // look at the old database comes second, and that one never goes away with a note.
+    func recover(from journal: URL, id: String) async throws -> PointReturn? {
+        let old = HelperDatabase.name(.point, id: id)
+        let note = try PointJournal.note(Note.self, at: journal.appending(path: Self.noteFile))
+
+        try await client.query("DROP DATABASE IF EXISTS \(quoted(HelperDatabase.name(.new, id: id))) WITH (FORCE)")
+
+        if let note {
+            return try await client.exists(old) ? PointReturn(undo: note.undo) : nil
+        }
+
+        // A save that did not end.
+        try await client.query("DROP DATABASE IF EXISTS \(quoted(old)) WITH (FORCE)")
+        return nil
     }
 
     private func load(_ content: PointContent, in folder: URL, into new: String, progress: TaskProgress) async throws {
@@ -291,18 +308,6 @@ struct PostgreSQLPointEngine: PointEngine {
         try await client.query("ANALYZE", database: new)
     }
 
-    // After a stop of nexusd. Returns the content of the state before the way back when the swap was
-    // done.
-    func recover(_ note: Note) async throws -> PointContent? {
-        await dropDatabase(note.new)
-
-        guard try await client.exists(note.old) else {
-            return nil
-        }
-
-        return PointContent(database: note.old, create: try await createStatement(), settings: try await settings(), serverVersion: try await client.query("SHOW server_version"))
-    }
-
     // MARK: Export
 
     private static let exportOptions = ["--no-owner", "--no-privileges"]
@@ -328,9 +333,10 @@ struct PostgreSQLPointEngine: PointEngine {
         }
 
         guard format != .postgresqlArchive else {
-            try? FileManager.default.removeItem(at: file)
-            try FileManager.default.copyItem(atPath: source, toPath: file.path(percentEncoded: false))
-            return PointExport()
+            try DumpFile.copy(URL(filePath: source), to: file)
+            // This file still has the owner and the rights of each table, and another server may not
+            // know those users.
+            return PointExport(loadCommand: "pg_restore --no-owner --no-privileges -d '\(database)' '\(file.lastPathComponent)'")
         }
 
         let restore = Command(executable: tools.bin("pg_restore"), arguments: ["-f", "-", "--clean", "--if-exists"] + Self.exportOptions + [source])

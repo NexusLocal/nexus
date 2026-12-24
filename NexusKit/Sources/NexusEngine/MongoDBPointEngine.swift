@@ -12,6 +12,7 @@ import NexusSupervisor
 struct MongoDBPointEngine: PointEngine {
     static let dumpFile = "database.archive.gz"
     static let noteFile = "mongodb-swap.json"
+    private static let buckets = "system.buckets."
 
     let address: MongoDBAddress
     let database: String
@@ -20,16 +21,12 @@ struct MongoDBPointEngine: PointEngine {
 
     // What the renames need to go on after a stop of nexusd or of the server.
     struct Note: Codable, Sendable, Equatable {
-        let target: RestorePointTarget?
-        let instance: String
         let database: String
         // The start of the new names.
         let prefix: String
         let source: String
         let file: String
         let collections: [MongoDBCollection]
-        // The load is complete, and the renames began.
-        var isLoaded: Bool
     }
 
     private func withServer<Value: Sendable>(_ work: (MongoDBServer) async throws -> Value) async throws -> Value {
@@ -54,6 +51,13 @@ struct MongoDBPointEngine: PointEngine {
 
         return DatabaseMeasure(bytes: size.documents, diskBytes: size.disk, tables: size.collections)
     }
+
+    func hasChanged(since date: Date, content: PointContent) async throws -> Bool {
+        try await withServer { try await $0.hasWrites(to: database, since: date) }
+    }
+
+    // MongoDB makes a database with its first collection.
+    func createEmpty() async throws {}
 
     // MARK: Save
 
@@ -84,25 +88,28 @@ struct MongoDBPointEngine: PointEngine {
         try await MySQLPointEngine.checkFile(file)
         progress.start(total: await NexusEngine.sqlSize(of: file, container: .gzip), tables: collections.count)
 
-        var note = Note(target: nil, instance: address.tools.id, database: database, prefix: "\(HelperDatabase.name(.new, id: id)).", source: source, file: file.path(percentEncoded: false), collections: collections, isLoaded: false)
-        let noteFile = journal.appending(path: Self.noteFile)
-        try JSONEncoder().encode(note).write(to: noteFile, options: .atomic)
-        defer { try? FileManager.default.removeItem(at: noteFile) }
+        let note = Note(database: database, prefix: Self.prefix(id), source: source, file: file.path(percentEncoded: false), collections: collections)
+        try await load(note, progress: progress)
+        try await withServer { try await $0.waitForJournal("\(note.prefix)journal", in: database) }
 
-        do {
-            try await load(note, progress: progress)
-            try Task.checkCancellation()
-        } catch {
-            let started = note
-            await Task { try? await dropNewCollections(started) }.value
-            throw error
+        try JSONEncoder().encode(note).write(to: journal.appending(path: Self.noteFile), options: .atomic)
+        try Task.checkCancellation()
+
+        return PointReturn(problem: try await Task { try await finish(note) }.value)
+    }
+
+    // The note comes after the load. So with a note, each new collection is complete and gets its name.
+    func recover(from journal: URL, id: String) async throws -> PointReturn? {
+        guard let note = try PointJournal.note(Note.self, at: journal.appending(path: Self.noteFile)) else {
+            try await dropNewCollections(Self.prefix(id))
+            return nil
         }
 
-        note.isLoaded = true
-        try JSONEncoder().encode(note).write(to: noteFile, options: .atomic)
+        return PointReturn(problem: try await finish(note))
+    }
 
-        let loaded = note
-        return PointReturn(problem: try await Task { try await finish(loaded) }.value)
+    private static func prefix(_ id: String) -> String {
+        "\(HelperDatabase.name(.new, id: id))."
     }
 
     // A document can be older than the validation rule of its collection. Without the bypass,
@@ -128,7 +135,7 @@ struct MongoDBPointEngine: PointEngine {
         let series = note.collections.filter { $0.kind == .timeSeries }
 
         if !series.isEmpty {
-            try await restore(note, Self.includes(series, of: note) + names, progress: nil)
+            try await restore(note, Self.includes(series, of: note) + Self.newNames(series, of: note), progress: nil)
 
             for collection in series {
                 try await withServer { try await $0.drop("\(note.prefix)\(collection.name)", in: note.database) }
@@ -138,7 +145,16 @@ struct MongoDBPointEngine: PointEngine {
 
     // mongodump keeps the documents of a time series collection in a collection of its own.
     private static func includes(_ series: [MongoDBCollection], of note: Note) -> [String] {
-        series.flatMap { ["--nsInclude=\(pattern(note.source, $0.name))", "--nsInclude=\(pattern(note.source, "system.buckets.\($0.name)"))"] }
+        series.flatMap { ["--nsInclude=\(pattern(note.source, $0.name))", "--nsInclude=\(pattern(note.source, "\(buckets)\($0.name)"))"] }
+    }
+
+    // MongoDB accepts system.buckets only at the start of a name. So the new name goes after it.
+    private static func newNames(_ series: [MongoDBCollection], of note: Note) -> [String] {
+        series.flatMap { collection in
+            ["", buckets].flatMap { start in
+                ["--nsFrom=\(pattern(note.source, "\(start)\(collection.name)"))", "--nsTo=\(pattern(note.database, "\(start)\(note.prefix)\(collection.name)"))"]
+            }
+        }
     }
 
     private func restore(_ note: Note, _ options: [String], progress: TaskProgress?) async throws {
@@ -156,7 +172,16 @@ struct MongoDBPointEngine: PointEngine {
         let wanted = Set(note.collections.map(\.name))
 
         let now = try await withServer { server in
-            for collection in try await server.collectionList(of: note.database) where collection.name.hasPrefix(note.prefix) {
+            let before = try await server.collectionList(of: note.database)
+            let loaded = before.filter { $0.name.hasPrefix(note.prefix) }
+            let names = Set(loaded.map { String($0.name.dropFirst(note.prefix.count)) })
+
+            // A rename replaces a normal collection with the same name, and refuses a view.
+            for collection in before where [.view, .timeSeries].contains(collection.kind) && names.contains(collection.name) {
+                try await server.drop(collection.name, in: note.database)
+            }
+
+            for collection in loaded {
                 try await server.rename(collection.name, to: String(collection.name.dropFirst(note.prefix.count)), in: note.database)
             }
 
@@ -190,23 +215,18 @@ struct MongoDBPointEngine: PointEngine {
             try await restore(note, Self.includes(last, of: note) + names, progress: nil)
             return nil
         } catch let error as CommandError {
+            // Without a server this throws, and recover does the last step again later.
+            _ = try await withServer { try await $0.version() }
+
             return "Not every view, time series collection or stored function of \(note.database) is back. \(ErrorText.plain(error))"
         }
     }
 
-    private func dropNewCollections(_ note: Note) async throws {
+    private func dropNewCollections(_ prefix: String) async throws {
         try await withServer { server in
-            for collection in try await server.collectionList(of: note.database) where collection.name.hasPrefix(note.prefix) {
-                try await server.drop(collection.name, in: note.database)
+            for collection in try await server.collectionList(of: database) where collection.name.hasPrefix(prefix) {
+                try await server.drop(collection.name, in: database)
             }
-        }
-    }
-
-    func recover(_ note: Note) async throws {
-        if note.isLoaded, FileManager.default.fileExists(atPath: note.file) {
-            _ = try await finish(note)
-        } else {
-            try await dropNewCollections(note)
         }
     }
 
@@ -231,8 +251,7 @@ struct MongoDBPointEngine: PointEngine {
             throw RestorePointDamaged()
         }
 
-        try? FileManager.default.removeItem(at: file)
-        try FileManager.default.copyItem(at: source, to: file)
+        try DumpFile.copy(source, to: file)
         return PointExport(loadCommand: Self.loadCommand(file, database: content.mongoDBDatabase ?? database))
     }
 

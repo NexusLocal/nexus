@@ -14,16 +14,33 @@ struct DatabaseMeasure: Sendable, Equatable {
 // What each kind of database does for a restore point and an export. An engine works on one database
 // of one server that runs, or on one file of SQLite.
 protocol PointEngine: Sendable {
+    // Throws PointDatabaseMissing when the database does not exist.
     func measure() async throws -> DatabaseMeasure
+
+    // Makes the database again after it is gone, for example with wp db drop. The way back then takes
+    // the same steps as always.
+    func createEmpty() async throws
+
+    // For the save of each day. An answer of true without a change only costs one more restore point.
+    func hasChanged(since date: Date, content: PointContent) async throws -> Bool
 
     // Writes the state of the database into this folder. progress counts the bytes of
     // DatabaseMeasure.bytes. id is free for a helper database.
     func save(into folder: URL, id: String, progress: TaskProgress) async throws -> PointContent
 
-    // Gives the database the state of the point. The database keeps its old data until the end, and an
-    // error changes nothing. journal is a folder that survives a stop of nexusd. The engine puts a
-    // note there before a change that it must finish later, and removes it at the end.
+    // Gives the database the state of the point. The database keeps its old data until the end. journal
+    // is a folder that survives a stop of nexusd. The engine puts a note there before a change that
+    // recover must know about. After an error, the caller calls recover.
     func goBack(to content: PointContent, in folder: URL, id: String, journal: URL, progress: TaskProgress) async throws -> PointReturn
+
+    // Ends a way back or a save that an error, a stop of nexusd or a stop of the server ended in the
+    // middle. id and journal are the ones of that work. nil: the database has its old state. Else it
+    // has the state of the point, and the answer is the one of goBack.
+    func recover(from journal: URL, id: String) async throws -> PointReturn?
+
+    // The server stopped since then, also when it runs again already. nexusd then starts it normally
+    // before recover, because MySQL and MariaDB need that.
+    func hasStopped(since begin: ContinuousClock.Instant) async -> Bool
 
     // The way back keeps the old database as a restore point. Nothing that the site wrote during the
     // way back is lost then. The other engines need a save before it.
@@ -50,10 +67,46 @@ struct PointReturn: Sendable, Equatable {
     var undo: PointContent?
 }
 
+// The server went away during the last steps, so the way back is neither complete nor undone.
+struct WayBackInterrupted: Error, CustomStringConvertible {
+    let reason: String
+
+    var description: String {
+        "The database server stopped in the middle of the way back. Nexus completes or undoes it when the server runs again. \(reason)"
+    }
+}
+
 extension PointEngine {
     var keepsOldState: Bool { false }
 
     func remove(_ content: PointContent) async throws {}
+
+    func recover(from journal: URL, id: String) async throws -> PointReturn? { nil }
+
+    func hasStopped(since begin: ContinuousClock.Instant) async -> Bool { false }
+
+    // After an error, the database has its old state or the new one, and never a part of both.
+    func goBackOrRecover(to content: PointContent, in folder: URL, id: String, journal: URL, progress: TaskProgress) async throws -> PointReturn {
+        let begin = ContinuousClock.now
+
+        do {
+            return try await goBack(to: content, in: folder, id: id, journal: journal, progress: progress)
+        } catch {
+            guard await !Task(operation: { await hasStopped(since: begin) }).value else {
+                throw WayBackInterrupted(reason: ErrorText.plain(error))
+            }
+
+            // A stopped task stops each program that it starts. So the recovery has a task of its own.
+            switch await Task(operation: { try await recover(from: journal, id: id) }).result {
+            case .success(let result?):
+                return result
+            case .success(nil):
+                throw error
+            case .failure:
+                throw WayBackInterrupted(reason: ErrorText.plain(error))
+            }
+        }
+    }
 }
 
 extension TaskProgress {

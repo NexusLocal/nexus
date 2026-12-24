@@ -29,6 +29,22 @@ struct SiteDatabasesTests {
         return SiteDatabases.list(configuration, instances: instances)
     }
 
+    private func files(_ database: ConfigValue, default name: String) -> [SiteDatabases.File] {
+        let settings = connection("sqlite", driver: "sqlite", database: database).merging(["database.default": ConfigSetting(value: .text(name))]) { own, _ in own }
+        return SiteDatabases.files(LaravelConfiguration(version: "12.0.0", settings: settings, databaseConnections: ["sqlite", "mysql"], redisConnections: []), root: "/work/shop")
+    }
+
+    @Test func theDefaultConnectionGivesItsFileOfSQLite() {
+        #expect(files(.text("/work/shop/database/database.sqlite"), default: "sqlite").map(\.path) == ["/work/shop/database/database.sqlite"])
+        #expect(files(.text("database/database.sqlite"), default: "sqlite").map(\.path) == ["/work/shop/database/database.sqlite"])
+    }
+
+    @Test func aConnectionWithoutAFileOfItsOwnGivesNone() {
+        #expect(files(.text(":memory:"), default: "sqlite").isEmpty)
+        #expect(files(.text("shop"), default: "mysql").isEmpty)
+        #expect(files(.text("/work/shop/no-such-file.sqlite"), default: "mysql").isEmpty)
+    }
+
     @Test func aNewApplicationShowsOnlyItsDefaultConnection() {
         let databases = list([
             connection("sqlite", driver: "sqlite", database: .text("/work/shop/database/database.sqlite")),

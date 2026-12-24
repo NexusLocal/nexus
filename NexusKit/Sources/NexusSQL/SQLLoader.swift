@@ -939,10 +939,26 @@ public final class SQLLoader {
         large = nil
         try queue.wait(for: tables.values)
 
-        for table in tables.values.sorted(by: { $0.name < $1.name }) where !table.lateForeignKeys.isEmpty {
+        let waiting = tables.values.sorted { $0.name < $1.name }.filter { !$0.lateForeignKeys.isEmpty }
+
+        guard !waiting.isEmpty else {
+            return
+        }
+
+        // The file made these tables without the checks, and a site can have a row that breaks a key. A
+        // dump turns the checks on again in its last lines, and settle often runs after them.
+        if mode.checksForeignKeys {
+            try run(Array("SET SESSION foreign_key_checks = 0".utf8))
+        }
+
+        for table in waiting {
             let keys = table.lateForeignKeys.map { "ADD \($0)" }.joined(separator: ", ")
             table.lateForeignKeys = []
             try run(Array("ALTER TABLE \(SQLName.quoted(table.name)) \(keys)".utf8))
+        }
+
+        if mode.checksForeignKeys {
+            try run(Array("SET SESSION foreign_key_checks = 1".utf8))
         }
     }
 

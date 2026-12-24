@@ -111,6 +111,7 @@ public enum ErrorDetails {
     // The line that tells the cause, in this order:
     // - an error of PHP, for example the message of an uncaught exception before its trace;
     // - the line after "In Connection.php line 825:" of a Symfony or Laravel console;
+    // - "Failed:" of mongodump and mongorestore, after the time and between lines of progress;
     // - "Error:" of WP-CLI, "ERROR" of the clients of MySQL and MariaDB, and the errors of git,
     //   Composer and npm;
     // - the line of Composer that names the script that failed, because the lines before it are
@@ -132,6 +133,10 @@ public enum ErrorDetails {
 
         if let exception = lines.firstIndex(where: { $0.wholeMatch(of: collisionException) != nil }), exception + 1 < lines.endIndex {
             return sentence(lines[exception + 1])
+        }
+
+        if let failure = lines.firstNonNil({ $0.wholeMatch(of: mongoDBFailure) }) {
+            return sentence(String(failure.output.1))
         }
 
         if let error = lines.first(where: { $0.hasPrefix("Error: ") }) {
@@ -197,6 +202,7 @@ public enum ErrorDetails {
 
     nonisolated(unsafe) private static let referencePattern = /\s*\(details ([0-9A-F]{6})\)/
     nonisolated(unsafe) private static let consolePlace = /In .+ line \d+:/
+    nonisolated(unsafe) private static let mongoDBFailure = /\d{4}-\d{2}-\d{2}T\S+\s+Failed: (.+)/
     nonisolated(unsafe) private static let composerScript = /Script .+ returned with error code \d+/
     // Laravel shows an uncaught exception with the class on one line and the message on the next.
     nonisolated(unsafe) private static let collisionException = /(?:[A-Za-z0-9_]+\\)+[A-Za-z0-9_]+(?:Exception|Error)/

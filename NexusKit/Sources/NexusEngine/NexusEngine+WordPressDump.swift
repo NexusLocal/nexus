@@ -14,7 +14,7 @@ extension NexusEngine {
         let command = paths.bin.appending(path: "nexus").resolvingSymlinksInPath()
 
         guard FileManager.default.isExecutableFile(atPath: command.path(percentEncoded: false)) else {
-            throw RuntimeError.unsupported("Nexus cannot find its nexus command, so it cannot change the links of the dump. Quit Nexus, and open it again.")
+            throw RuntimeError.unsupported("Nexus cannot find its nexus command, so it cannot read or write a dump. Quit Nexus, and open it again.")
         }
 
         return command

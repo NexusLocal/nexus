@@ -48,6 +48,56 @@ enum ProbeScript {
     echo "\n\#(separator)".json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
     """#
 
+    // The connection that an artisan command uses, for the restore point before it. The arguments of
+    // the command follow the folder. Laravel itself reads --env from them, and then .env.testing for
+    // example. A connection with write settings empties the database of those.
+    static let commandSource = #"""
+    ini_set('display_errors', 'stderr');
+
+    try {
+        $root = $argv[1];
+        $_SERVER['argv'] = array_slice($argv, 2);
+        $_SERVER['argc'] = count($_SERVER['argv']);
+
+        require "{$root}/vendor/autoload.php";
+        $app = require "{$root}/bootstrap/app.php";
+
+        (new Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables)->bootstrap($app);
+        (new Illuminate\Foundation\Bootstrap\LoadConfiguration)->bootstrap($app);
+
+        $name = (new Symfony\Component\Console\Input\ArgvInput)->getParameterOption('--database', null, true) ?: $app['config']->get('database.default');
+        $connection = $app['config']->get("database.connections.{$name}", []);
+
+        if (class_exists(Illuminate\Support\ConfigurationUrlParser::class)) {
+            $connection = (new Illuminate\Support\ConfigurationUrlParser)->parseConfiguration($connection);
+        }
+
+        $write = $connection['write'] ?? [];
+        $connection = array_merge($connection, isset($write[0]) ? $write[0] : $write);
+        $settings = ['app.env' => $app['config']->get('app.env'), 'database.default' => $name];
+
+        foreach (['driver', 'dsn', 'host', 'port', 'unix_socket', 'database'] as $key) {
+            $value = $connection[$key] ?? null;
+            $value = is_array($value) ? reset($value) : $value;
+
+            if (is_scalar($value)) {
+                $settings["database.connections.{$name}.{$key}"] = $value;
+            }
+        }
+
+        $result = ['configuration' => [
+            'version' => $app->version(),
+            'settings' => (object) $settings,
+            'databaseConnections' => [(string) $name],
+            'redisConnections' => [],
+        ]];
+    } catch (Throwable $error) {
+        $result = ['error' => get_class($error).': '.$error->getMessage().' in '.$error->getFile().':'.$error->getLine()];
+    }
+
+    echo "\n\#(separator)".json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    """#
+
     // Asks each connection of the application which server it reaches (D66). The names of a workspace
     // and of the main site are the same, so only the server shows a wrong port. This boots the whole
     // application, because a service provider can change a connection. A connection that fails gives

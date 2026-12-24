@@ -17,6 +17,8 @@ struct RestorePointRecord: Codable, Sendable, Equatable {
     let saved: Date
     // The user saved it or chose "Keep until I remove it".
     var stays: Bool
+    // When its workspace went away. The days of the point count from then.
+    var workspaceGone: Date?
     var content: PointContent?
     var bytes: Int64?
     var databaseBytes: Int64?
@@ -25,6 +27,11 @@ struct RestorePointRecord: Codable, Sendable, Equatable {
     var failure: String?
 
     var isWriting: Bool { content == nil && failure == nil }
+
+    // nil when it stays until the user removes it.
+    func end(days: Int) -> Date? {
+        stays ? nil : (workspaceGone ?? saved).addingTimeInterval(Double(days) * 86_400)
+    }
 }
 
 // The folder of the restore points. Each point has its own folder with point.json and its data. A

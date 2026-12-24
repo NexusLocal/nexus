@@ -118,6 +118,13 @@ public struct ConfigurationProbe: Sendable {
         return LaravelConfiguration(version: real.version, settings: settings, databaseConnections: real.databaseConnections, redisConnections: real.redisConnections)
     }
 
+    // Only the connection of one artisan command, with the options and the environment of that command.
+    // arguments starts with artisan. A cached configuration counts here, because the command uses it.
+    public func connection(ofArtisan arguments: [String], root: URL) async throws -> LaravelConfiguration {
+        let found = try await pass(root: root, markers: [:], source: ProbeScript.commandSource, arguments: arguments)
+        return LaravelConfiguration(version: found.version, settings: found.settings.mapValues { ConfigSetting(value: $0) }, databaseConnections: found.databaseConnections, redisConnections: [])
+    }
+
     // The ports of the servers that each connection reaches.
     public func serverPorts(of connections: [String], root: URL) async throws -> [String: [Int]] {
         let command = Command(
@@ -157,10 +164,10 @@ public struct ConfigurationProbe: Sendable {
     }
 
     // Xdebug is off, because a listening editor could otherwise stop a pass until the timeout.
-    private func pass(root: URL, markers: [String: String]) async throws -> ProbePass {
+    private func pass(root: URL, markers: [String: String], source: String = ProbeScript.source, arguments: [String] = []) async throws -> ProbePass {
         let command = Command(
             executable: php,
-            arguments: ["-d", "xdebug.mode=off", "-r", ProbeScript.source, "--", RealPath.trimmed(root.path(percentEncoded: false))],
+            arguments: ["-d", "xdebug.mode=off", "-r", source, "--", RealPath.trimmed(root.path(percentEncoded: false))] + arguments,
             environment: environment.merging(markers) { _, marker in marker },
             workingDirectory: root,
             stopSignal: SIGKILL

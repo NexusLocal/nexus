@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import NexusCore
 import NexusIPC
@@ -13,16 +12,13 @@ import SQLite3
 struct SQLitePointEngine: PointEngine {
     static let pointFile = "database.sqlite"
     private static let sqlite = URL(filePath: "/usr/bin/sqlite3")
-    private static let lockSeconds: Int32 = 15
 
-    // The real path. A clone of a symbolic link is only a link.
+    // The real path. SQLite keeps the -wal file next to the real file and not next to a link.
     let file: String
 
     init(file: String) {
-        self.file = RealPath.trimmed(file)
+        self.file = RealPath.ofFile(file)
     }
-
-    private var name: String { (file as NSString).lastPathComponent }
 
     func measure() async throws -> DatabaseMeasure {
         guard FileManager.default.fileExists(atPath: file) else {
@@ -33,6 +29,16 @@ struct SQLitePointEngine: PointEngine {
         return DatabaseMeasure(bytes: bytes, diskBytes: bytes, tables: 0)
     }
 
+    func hasChanged(since date: Date, content: PointContent) async throws -> Bool {
+        FileTime.newest(of: [file, "\(file)-wal"]).map { $0 > date } ?? true
+    }
+
+    func createEmpty() async throws {
+        try await Self.inBackground {
+            try SQLiteFile(path: file).createEmpty()
+        }
+    }
+
     func save(into folder: URL, id: String, progress: TaskProgress) async throws -> PointContent {
         let target = folder.appending(path: Self.pointFile).path(percentEncoded: false)
         try await clone(to: target)
@@ -40,60 +46,102 @@ struct SQLitePointEngine: PointEngine {
     }
 
     private func clone(to target: String) async throws {
-        let (file, name) = (file, name)
-
-        try await Task.detached {
-            try SQLiteLock.whileHeld(on: file, name: name, seconds: Self.lockSeconds) {
-                try FileClone.clone(file, to: target)
-
-                if FileManager.default.fileExists(atPath: "\(file)-wal") {
-                    try FileClone.clone("\(file)-wal", to: "\(target)-wal")
-                }
+        try await Self.inBackground {
+            try SQLiteFile(path: file).whileLocked {
+                try Self.copy(file, to: target)
             }
-        }.value
+        }
     }
 
-    // .restore writes the pages of the point into the file of the site. A program that has the file
-    // open waits and then sees the old rows. A clone in the place of the file would leave such a
-    // program with the file that is gone.
+    private static func copy(_ source: String, to target: String) throws {
+        try FileClone.clone(source, to: target)
+
+        if FileManager.default.fileExists(atPath: "\(source)-wal") {
+            try FileClone.clone("\(source)-wal", to: "\(target)-wal")
+        }
+    }
+
+    // The calls of SQLite block their thread.
+    private static func inBackground(_ work: @escaping @Sendable () throws -> Void) async throws {
+        let running = Task.detached(operation: work)
+
+        try await withTaskCancellationHandler {
+            try await running.value
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    // A clone in the place of the file would leave a program that has it open with the file that is
+    // gone. So SQLite writes the pages of the point into the file of the site.
     func goBack(to content: PointContent, in folder: URL, id: String, journal: URL, progress: TaskProgress) async throws -> PointReturn {
+        try await withClone(of: content, in: folder, name: "restore-\(id)") { source in
+            guard try await !isDamaged(source) else {
+                throw RestorePointDamaged()
+            }
+
+            try await write(source, into: file, progress: progress)
+            return PointReturn()
+        }
+    }
+
+    // SQLite writes into the file that it reads from, because it ends a -wal file. So the work uses a
+    // clone, and the point stays as it is.
+    private func withClone<Value>(of content: PointContent, in folder: URL, name: String, _ work: (String) async throws -> Value) async throws -> Value {
         let point = folder.appending(path: content.file ?? Self.pointFile).path(percentEncoded: false)
-        let work = folder.appending(path: "restore-\(id)", directoryHint: .isDirectory)
+        let place = folder.appending(path: name, directoryHint: .isDirectory)
 
         guard FileManager.default.fileExists(atPath: point) else {
             throw RestorePointDamaged()
         }
 
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: work) }
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: place) }
 
-        // sqlite3 can write into the file that it reads from, because it ends a -wal file. So it gets a
-        // clone, and the point stays as it is.
-        let source = work.appending(path: Self.pointFile).path(percentEncoded: false)
+        let source = place.appending(path: Self.pointFile).path(percentEncoded: false)
         try Self.copy(point, to: source)
+        try await Self.inBackground { Self.readAll(source) }
+        return try await work(source)
+    }
 
-        guard try await run(source, "PRAGMA quick_check(1);") == "ok" else {
-            throw RestorePointDamaged()
+    // SQLite reads a file in pieces of 4 KB, and nothing of a new clone is in memory. On a busy disk the
+    // check of 130 MB took a minute that way. One read in large pieces before it takes 0.1 s.
+    private static func readAll(_ path: String) {
+        let mostBytes = Int64(ProcessInfo.processInfo.physicalMemory / 4)
+
+        guard let size = NexusEngine.fileSize(URL(filePath: path)), size <= mostBytes, let handle = FileHandle(forReadingAtPath: path) else {
+            return
         }
 
+        defer { try? handle.close() }
+
+        while !Task.isCancelled, let read = autoreleasepool(invoking: { (try? handle.read(upToCount: 8 << 20))?.count }), read > 0 {}
+    }
+
+    // quick_check also names each row that breaks a rule of its table, and the site can have had such a
+    // row before the save. It also stops at an extension that only the application has. So only an
+    // error in the structure of the file counts.
+    private func isDamaged(_ path: String) async throws -> Bool {
         do {
-            _ = try await run(file, ".timeout \(Self.lockSeconds * 1000)", ".restore \(Self.argument(source))")
-        } catch CommandError.failed(_, _, let output) where output.contains("busy") || output.contains("locked") {
-            throw RuntimeError.unsupported(SQLiteLock.busyText(name))
-        }
-
-        return PointReturn()
-    }
-
-    private static func copy(_ point: String, to target: String) throws {
-        try FileClone.clone(point, to: target)
-
-        if FileManager.default.fileExists(atPath: "\(point)-wal") {
-            try FileClone.clone("\(point)-wal", to: "\(target)-wal")
+            let check = Command(executable: Self.sqlite, arguments: ["-batch", "-init", "/dev/null", path, "PRAGMA quick_check(1);"])
+            return try await CommandRunner.run(check).trimmed.contains("*** in database")
+        } catch CommandError.failed(_, _, let output) {
+            return output.contains("disk image is malformed") || output.contains("file is not a database")
         }
     }
 
-    // One file without a -wal file next to it. .backup of the file of the site never ends while a
+    private func write(_ source: String, into target: String, progress: TaskProgress) async throws {
+        let total = Double(NexusEngine.fileSize(URL(filePath: source)) ?? 0)
+        progress.start(total: Int64(total))
+
+        try await Self.inBackground {
+            try SQLiteFile(path: target).replaceContent(with: source) { part in
+                progress.update { $0.completed = Int64(total * part) }
+            }
+        }
+    }
+
+    // One file without a -wal file next to it. A copy of the pages of the site itself never ends while a
     // program writes all the time, so it reads a clone.
     func export(to file: URL, format: ExportFormat, progress: TaskProgress) async throws -> PointExport {
         let work = FileManager.default.temporaryDirectory.appending(path: "nexus-export-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -102,73 +150,23 @@ struct SQLitePointEngine: PointEngine {
 
         let source = work.appending(path: Self.pointFile).path(percentEncoded: false)
         try await clone(to: source)
-        try await write(source, to: file)
+        try await export(source, to: file, progress: progress)
         return PointExport()
     }
 
     func export(_ content: PointContent, in folder: URL, to file: URL, format: ExportFormat, progress: TaskProgress) async throws -> PointExport {
-        let work = folder.appending(path: "export-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: work) }
-
-        let source = work.appending(path: Self.pointFile).path(percentEncoded: false)
-        try Self.copy(folder.appending(path: content.file ?? Self.pointFile).path(percentEncoded: false), to: source)
-        try await write(source, to: file)
-        return PointExport()
+        try await withClone(of: content, in: folder, name: "export-\(UUID().uuidString)") { source in
+            try await export(source, to: file, progress: progress)
+            return PointExport()
+        }
     }
 
-    private func write(_ source: String, to file: URL) async throws {
+    private func export(_ source: String, to file: URL, progress: TaskProgress) async throws {
         let partial = file.deletingLastPathComponent().appending(path: "\(file.lastPathComponent).partial")
         defer { try? FileManager.default.removeItem(at: partial) }
 
         try? FileManager.default.removeItem(at: partial)
-        _ = try await run(source, ".backup \(Self.argument(partial.path(percentEncoded: false)))")
-        try? FileManager.default.removeItem(at: file)
-        try FileManager.default.moveItem(at: partial, to: file)
-    }
-
-    // An argument of a dot command between double quotes.
-    private static func argument(_ path: String) -> String {
-        "\"\(path.replacing("\\", with: "\\\\").replacing("\"", with: "\\\""))\""
-    }
-
-    private func run(_ file: String, _ commands: String...) async throws -> String {
-        let first = commands.dropLast().flatMap { ["-cmd", $0] }
-        return try await CommandRunner.run(Command(executable: Self.sqlite, arguments: ["-batch"] + first + [file] + commands.suffix(1))).trimmed
-    }
-}
-
-// The write lock of a file of SQLite, for a moment without writes.
-enum SQLiteLock {
-    static func busyText(_ name: String) -> String {
-        "A program writes to \(name) all the time, so Nexus could not lock it. Stop that program, for example a queue worker, and try again."
-    }
-
-    static func whileHeld(on file: String, name: String, seconds: Int32, _ work: () throws -> Void) throws {
-        var database: OpaquePointer?
-
-        guard sqlite3_open_v2(file, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            let reason = database.map { String(cString: sqlite3_errmsg($0)) } ?? "no reason"
-            sqlite3_close(database)
-            throw RuntimeError.unsupported("Nexus cannot open \(name): \(reason).")
-        }
-
-        defer { sqlite3_close(database) }
-
-        sqlite3_busy_timeout(database, seconds * 1000)
-
-        let result = sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil)
-
-        guard result == SQLITE_OK else {
-            guard result != SQLITE_BUSY else {
-                throw RuntimeError.unsupported(busyText(name))
-            }
-
-            throw RuntimeError.unsupported("Nexus cannot lock \(name): \(database.map { String(cString: sqlite3_errmsg($0)) } ?? "no reason").")
-        }
-
-        defer { sqlite3_exec(database, "ROLLBACK", nil, nil, nil) }
-
-        try work()
+        try await write(source, into: partial.path(percentEncoded: false), progress: progress)
+        try DumpFile.place(partial, at: file)
     }
 }

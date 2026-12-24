@@ -121,6 +121,52 @@ public struct MongoDBServer: Sendable {
         try await connection.run(["drop": .string(collection)], on: database)
     }
 
+    // The log of the replica set has each write with its time. MongoDB starts at the entry of ts, so this
+    // reads only the newer ones. The log has a limited size. When it does not reach back to date, its
+    // oldest entry is newer, and a write can be gone from it.
+    public func hasWrites(to database: String, since date: Date) async throws -> Bool {
+        let log = "oplog.rs"
+        let oldest = try await connection.run(["find": .string(log), "limit": .int32(1), "projection": .document(["wall": .int32(1), "ts": .int32(1)])], on: "local")
+
+        guard let start = oldest["cursor"]?.document?["firstBatch"]?.array?.first?.document?["ts"], Self.seconds(start) <= date.timeIntervalSince1970 else {
+            return true
+        }
+
+        let names = Self.regex("^\(NSRegularExpression.escapedPattern(for: database))\\.")
+        let filter: BSONDocument = [
+            "ts": .document(["$gte": Self.timestamp(date)]),
+            "$or": .array([.document(["ns": names]), .document(["o.applyOps.ns": names])]),
+        ]
+        let answer = try await connection.run(["find": .string(log), "filter": .document(filter), "limit": .int32(1)], on: "local")
+
+        return answer["cursor"]?.document?["firstBatch"]?.array?.isEmpty == false
+    }
+
+    // A timestamp has a counter in its first 4 bytes and the seconds in its last 4.
+    private static func timestamp(_ date: Date) -> BSONValue {
+        let seconds = UInt32(clamping: Int64(date.timeIntervalSince1970))
+        return .other(type: 0x11, bytes: Data(count: 4) + withUnsafeBytes(of: seconds.littleEndian) { Data($0) })
+    }
+
+    private static func seconds(_ timestamp: BSONValue) -> Double {
+        guard case .other(0x11, let bytes) = timestamp, bytes.count == 8 else {
+            return .infinity
+        }
+
+        return Double(bytes.suffix(4).reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+    }
+
+    private static func regex(_ pattern: String) -> BSONValue {
+        .other(type: 0x0B, bytes: Data(pattern.utf8) + Data(count: 2))
+    }
+
+    // MongoDB writes its journal to the disk 10 times each second. This write waits for that, and the
+    // journal then also has all writes before it. The collection exists only for a moment.
+    public func waitForJournal(_ collection: String, in database: String) async throws {
+        try await connection.run(["create": .string(collection), "writeConcern": .document(["w": .int32(1), "j": .bool(true)])], on: database)
+        try await drop(collection, in: database)
+    }
+
     public func removeAllDocuments(of collection: String, in database: String) async throws {
         try await connection.run(["delete": .string(collection), "deletes": .array([.document(["q": .document([:]), "limit": .int32(0)])])], on: database)
     }

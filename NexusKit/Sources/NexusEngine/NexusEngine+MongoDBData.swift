@@ -9,7 +9,8 @@ import NexusSupervisor
 import Synchronization
 
 // mongodump and mongorestore of the package mongodb-tools. A password goes in a config file in a
-// private folder, so it does not show in the process list. The caller removes that folder.
+// private folder, so it does not show in the process list. The caller removes that folder. Both
+// programs run without --quiet, because that option also hides why they failed.
 struct MongoDBTransfer {
     let tools: DatabaseTools
     let work: URL
@@ -108,7 +109,7 @@ struct MongoDBTransfer {
     func dumpCommand(_ endpoint: Endpoint, database: String) throws -> Command {
         Command(
             executable: tools.dump,
-            arguments: try connection(endpoint, file: "source") + ["--db=\(database)", "--archive", "--quiet"],
+            arguments: try connection(endpoint, file: "source") + ["--db=\(database)", "--archive"],
             name: "mongodump"
         )
     }
@@ -122,7 +123,6 @@ struct MongoDBTransfer {
             "--nsFrom=\(Self.namespacePattern(source))",
             "--nsTo=\(Self.namespacePattern(name))",
             "--stopOnError",
-            "--quiet",
         ]
 
         if drop {
@@ -134,7 +134,7 @@ struct MongoDBTransfer {
 
     // The way back of a restore point chooses the collections itself.
     func restoreCommand(_ endpoint: Endpoint, options: [String]) throws -> Command {
-        Command(executable: tools.client, arguments: try connection(endpoint, file: "target") + ["--archive", "--quiet"] + options, name: "mongorestore")
+        Command(executable: tools.client, arguments: try connection(endpoint, file: "target") + ["--archive"] + options, name: "mongorestore")
     }
 }
 

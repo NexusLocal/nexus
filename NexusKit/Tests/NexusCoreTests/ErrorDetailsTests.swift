@@ -75,6 +75,16 @@ struct ErrorDetailsTests {
         #expect(excerpt.hasSuffix("line 98\nline 99\nline 100"))
     }
 
+    @Test func mongorestoreNamesItsCauseBetweenLinesOfProgress() {
+        let output = """
+            2026-12-24T12:52:25.562+0100\tpreparing collections to restore from
+            2026-12-24T12:52:25.565+0100\tFailed: shop.metrics: error running create command: (BadValue) Invalid namespace: shop.metrics
+            2026-12-24T12:52:25.565+0100\t0 document(s) restored successfully. 0 document(s) failed to restore.
+            """
+
+        #expect(ErrorDetails.summary(of: output) == "shop.metrics: error running create command: (BadValue) Invalid namespace: shop.metrics.")
+    }
+
     @Test func aKeyWithoutAValueKeepsTheNextLine() {
         #expect(ActivityLog.withoutSecrets("DB_PASSWORD=\nDB_NAME=shop\npassword: secret") == "DB_PASSWORD=\nDB_NAME=shop\npassword=<hidden>")
     }

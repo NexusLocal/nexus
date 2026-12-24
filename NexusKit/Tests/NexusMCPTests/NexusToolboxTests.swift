@@ -117,7 +117,7 @@ struct NexusToolboxTests {
         #expect(text.count < AgentInstructions.longest)
     }
 
-    @Test(arguments: [(AgentLevel.read, 12), (.change, 20), (.remove, 24)])
+    @Test(arguments: [(AgentLevel.read, 13), (.change, 23), (.remove, 27)])
     func eachLevelListsItsTools(level: AgentLevel, count: Int) async {
         let tools = await toolbox(FakeNexus(), level: level).tools(agent: nil)
 

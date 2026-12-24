@@ -52,6 +52,45 @@ public enum SiteDatabases {
         return shown
     }
 
+    public struct File: Sendable, Equatable {
+        public let connection: String
+        public let path: String
+    }
+
+    // The files of SQLite that the application uses. The connection sqlite of a new Laravel project
+    // reads DB_DATABASE too. With a server as the default connection, that is the name of its
+    // database and no path. A test database in the memory has no file. Laravel starts a relative path
+    // in the folder of the project.
+    public static func files(_ configuration: LaravelConfiguration, root: String) -> [File] {
+        let settings = configuration.settings
+        let defaultConnection = settings["database.default"]?.value.description
+        let names = configuration.databaseConnections
+        var files: [File] = []
+
+        for name in names.filter({ $0 == defaultConnection }) + names.filter({ $0 != defaultConnection }) {
+            let path = "database.connections.\(name)"
+
+            guard settings["\(path).driver"]?.value.description == "sqlite",
+                  let value = WorkspaceEnvPlan.value("database", at: path, settings: settings)?.description,
+                  !value.isEmpty, !value.contains(":memory:"), !value.contains("mode=memory"), !value.hasPrefix("file:") else {
+                continue
+            }
+
+            let isDefault = name == defaultConnection
+            let file = value.hasPrefix("/") ? value : "\(RealPath.trimmed(root))/\(value)"
+
+            guard isDefault || value.hasPrefix("/") && FileManager.default.fileExists(atPath: file) else {
+                continue
+            }
+
+            if !files.contains(where: { $0.path == file }) {
+                files.append(File(connection: name, path: file))
+            }
+        }
+
+        return files
+    }
+
     private static func keys(of name: String, settings: [String: ConfigSetting]) -> Set<String> {
         let path = "database.connections.\(name)"
 

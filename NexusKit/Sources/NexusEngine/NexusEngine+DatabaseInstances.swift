@@ -109,7 +109,7 @@ extension NexusEngine {
 
     private static func sizes(in rows: [[String]]) -> [DatabaseSize] {
         rows.compactMap { row in
-            guard row.count == 2, let bytes = Int64(row[1]) else {
+            guard row.count == 2, let bytes = Int64(row[1]), !HelperDatabase.isHelper(row[0]) else {
                 return nil
             }
 

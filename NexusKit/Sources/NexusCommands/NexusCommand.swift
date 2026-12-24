@@ -277,6 +277,7 @@ private func runTool(_ tool: ProjectTool, _ arguments: [String], throughLink: Bo
     var toolEnvironment = environment.merging(command.environment(for: arguments, inherited: environment)) { _, new in new }
     toolEnvironment["PATH"] = (command.path + [path]).joined(separator: ":")
     let toolArguments = WordPressCore.arguments(arguments, core: command.wordPressCore, environment: environment, home: FileManager.default.homeDirectoryForCurrentUser)
+    try await SaveBeforeCommand(tool: tool, arguments: arguments, command: command, environment: toolEnvironment).run()
     try execute(command.executable, [command.executable] + command.arguments + toolArguments, environment: toolEnvironment)
 }
 
@@ -1954,8 +1955,8 @@ extension DatabaseApp: ExpressibleByArgument {}
 struct Database: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "db",
-        abstract: "Lists the database instances, shows the database of a site, copies a database into an instance, and opens one in a database app.",
-        subcommands: [List.self, Connection.self, Databases.self, Create.self, Import.self, Copy.self, Open.self, Account.self, Dumps.self, Restore.self],
+        abstract: "Lists the database instances, shows the database of a site, saves restore points, imports, exports and copies a database, and opens one in a database app.",
+        subcommands: [List.self, Connection.self, Databases.self, Create.self, Point.self, Import.self, Export.self, Copy.self, Open.self, Account.self, Dumps.self, Restore.self],
         defaultSubcommand: List.self
     )
 
