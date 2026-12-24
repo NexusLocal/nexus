@@ -84,17 +84,13 @@ extension NexusEngineTests {
 
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4", "postgresql/17"])
     func aRealCopyShowsItsProgressAndAStoppedCopyLeavesNoDatabase(_ runtime: String) async throws {
-        let parts = runtime.split(separator: "/").map(String.init)
-        let (name, line) = (parts[0], parts[1])
-        let id = "\(name)-\(line)"
+        let id = runtime.replacing("/", with: "-")
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory))
         try paths.createFolders()
-
-        let link = paths.runtime(name, line: line)
-        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(filePath: Self.realRuntimes!).appending(path: runtime))
+        try linkRealRuntimes(in: paths, [runtime])
+        try linkTestCommand(in: paths)
 
         var state = EngineState()
         state.ports[id] = freePort()
@@ -202,14 +198,18 @@ extension NexusEngineTests {
         }
     }
 
-    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)), arguments: ["mysql/8.4", "postgresql/17"])
-    func aRealImportKeepsTheRowsThatLookLikeSQLAndRunsNoCommandOfTheFile(_ runtime: String) async throws {
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)), arguments: [("mysql/8.4", true), ("mysql/8.4", false), ("postgresql/17", true)])
+    func aRealImportKeepsTheRowsThatLookLikeSQLAndRunsNoCommandOfTheFile(_ runtime: String, _ hasLoader: Bool) async throws {
         let id = runtime.replacing("/", with: "-")
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory))
         try paths.createFolders()
         try linkRealRuntimes(in: paths, [runtime])
+
+        if hasLoader {
+            try linkTestCommand(in: paths)
+        }
 
         var state = EngineState()
         state.ports[id] = freePort()
@@ -259,6 +259,7 @@ extension NexusEngineTests {
             SET transaction_timeout x
             \.
             GRANT ALL ON TABLE public.notes TO nobody_here;
+            -- PostgreSQL database dump complete
             \unrestrict keyOfTheFile
 
             """#

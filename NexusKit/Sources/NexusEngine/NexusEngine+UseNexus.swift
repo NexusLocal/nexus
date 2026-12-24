@@ -98,6 +98,8 @@ extension NexusEngine {
             try await startForSetup(redis)
         }
 
+        var copyNotice = ""
+
         // Nexus copies or makes only the database of the default connection.
         if let part, let choice, let name = part.name {
             let id = choice.server.id
@@ -108,7 +110,7 @@ extension NexusEngine {
                     throw RuntimeError.unsupported(Self.existsText(name, on: choice.server))
                 }
 
-                try await copy(name, from: part.source, to: id)
+                copyNotice = try await copy(name, from: part.source, to: id).map { " \($0)" } ?? ""
                 step = .copied
             } else if !exists, choice.server.kind.usesSQL {
                 _ = try await createDatabase(name, on: .instance(id))
@@ -151,18 +153,19 @@ extension NexusEngine {
 
         let madeText = madeOthers.isEmpty ? "" : " Nexus also made the empty \(madeOthers.count == 1 ? "database" : "databases") \(EnglishList.joined(madeOthers))."
 
-        return UseNexusInfo.doneMessage(database: part?.name, server: choice?.server.name, step: step, keys: request.changes.count) + madeText
+        return UseNexusInfo.doneMessage(database: part?.name, server: choice?.server.name, step: step, keys: request.changes.count) + madeText + copyNotice
     }
 
     private static func existsText(_ database: String, on server: UseNexusPlan.Server) -> String {
         "\(server.name) has a database \(database) already. \(changedNothing)"
     }
 
-    private func copy(_ database: String, from source: UseNexusPlan.Source, to instance: String) async throws {
+    // Returns what the server changed in the values.
+    private func copy(_ database: String, from source: UseNexusPlan.Source, to instance: String) async throws -> String? {
         let server = DatabaseServer(host: source.host, port: source.port, account: source.account, socket: source.socket)
 
         do {
-            _ = try await copyDatabase(DatabaseCopy(source: server, database: database, instance: instance, name: database))
+            return try await copyDatabase(DatabaseCopy(source: server, database: database, instance: instance, name: database)).notice
         } catch let stopped as TaskStopped {
             throw TaskStopped(description: "\(stopped.description) Nexus did not change the .env.")
         } catch {

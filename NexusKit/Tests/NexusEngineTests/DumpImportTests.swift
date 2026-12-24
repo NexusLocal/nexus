@@ -174,6 +174,32 @@ struct DumpImportTests {
         #expect(NexusEngine.tableNames(in: postgres) == ["users", "audit.events"])
     }
 
+    @Test(arguments: [
+        ("--\n-- PostgreSQL database dump\n--\nSELECT 1;\n", "PostgreSQL database dump complete"),
+        ("--\r\n-- PostgreSQL database dump\r\n--\r\nSELECT 1;\r\n", "PostgreSQL database dump complete"),
+        ("--\n-- PostgreSQL database cluster dump\n--\nSELECT 1;\n", "PostgreSQL database cluster dump complete"),
+        ("-- MySQL dump 10.13  Distrib 8.4.0\nSELECT 1;\n", "Dump completed"),
+        ("/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.19\nSELECT 1;\n", "Dump completed"),
+        ("-- phpMyAdmin SQL Dump\nSELECT 1;\n", nil),
+        ("SELECT '-- MySQL dump ';\n", nil),
+    ] as [(String, String?)])
+    func aDumpOfAToolWithoutItsLastLineIsNotComplete(_ dump: String, _ line: String?) {
+        let cut = DumpEnd()
+        let whole = DumpEnd()
+
+        for part in dump.utf8.map({ Data([$0]) }) {
+            cut.read(part)
+            whole.read(part)
+        }
+
+        cut.read(Data(repeating: UInt8(ascii: " "), count: 200_000))
+        whole.read(Data(repeating: UInt8(ascii: " "), count: 200_000))
+        whole.read(Data("-- \(line ?? "") on 2026-12-24\n".utf8))
+
+        #expect(cut.missingLine == line)
+        #expect(whole.missingLine == nil)
+    }
+
     @Test func aSecondDumpInTheSameSecondGetsItsOwnFile() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nexus-trash-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -345,7 +345,7 @@ extension NexusEngine {
             Self.appendLine("$ nexus db copy \(database.name) --to \(id) --as \(name) --from-socket \(socket)", to: log)
 
             do {
-                Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)), to: log)
+                Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)).text, to: log)
                 return "from the running server of Local"
             } catch let stopped as TaskStopped {
                 throw stopped
@@ -369,7 +369,11 @@ extension NexusEngine {
 
         if let dump = database.dump, FileManager.default.fileExists(atPath: dump) {
             Self.appendLine("$ nexus db import \(dump) --to \(id) --as \(name)", to: log)
-            _ = try await importDump(DumpImport(file: dump, target: .instance(id), name: name))
+
+            if case .doneWithNotice(let message) = try await importDump(DumpImport(file: dump, target: .instance(id), name: name)) {
+                Self.appendLine(message, to: log)
+            }
+
             let date = database.dumpDate.map { " of \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
             return "from local.sql\(date). Changes after the last stop of the site in Local are not in it"
         }
@@ -437,7 +441,7 @@ extension NexusEngine {
         }
 
         Self.appendLine("$ nexus db copy \(database.name) --to \(id) --as \(name) --from-socket \(socket)", to: log)
-        Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)), to: log)
+        Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)).text, to: log)
 
         server.terminate()
         await onOwnThread { server.waitUntilExit() }

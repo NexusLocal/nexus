@@ -454,7 +454,7 @@ extension NexusEngine {
         let (client, work) = try serverClient(tools, server)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work)
+        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
 
         try copier.prepare()
 
@@ -705,7 +705,7 @@ extension NexusEngine {
         let (_, client, work) = try await runningClient(instance)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work)
+        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
 
         try copier.prepare()
 
@@ -713,7 +713,7 @@ extension NexusEngine {
             throw RuntimeError.unsupported("\(instance) has a database \(validName) already. Give the restore another name with --as.")
         }
 
-        try await copier.restore(dump, as: validName)
-        return "\(dump.lastPathComponent) is restored into \(instance) as \(validName)."
+        let notice = try await copier.restore(dump, as: validName)
+        return ["\(dump.lastPathComponent) is restored into \(instance) as \(validName).", notice].compactMap { $0 }.joined(separator: " ")
     }
 }

@@ -477,9 +477,7 @@ extension AppModel {
                 }
                 dumpImportDone(request, file: file)
             case .answer(.doneWithNotice(let message)):
-                if inSheet {
-                    importResults[key] = .doneWithNotice(message)
-                }
+                showNotice(message, of: file, key: key, inSheet: inSheet)
                 dumpImportDone(request, file: file)
             case .answer(.stopped(let message)):
                 if inSheet {
@@ -542,10 +540,10 @@ extension AppModel {
                     importInSheet = nil
                     sheet = nil
                 }
-                if let service = service(copy.instance) {
-                    loadDatabases(of: service)
-                }
-                Notifier.post("The import is done", "\(copy.name ?? copy.database) is in \(service(copy.instance)?.name ?? copy.instance) now.", target: .database(instance: copy.instance, name: copy.name ?? copy.database), setting: AppPreference.notifyImportDone)
+                copyDone(copy)
+            case .answer(.doneWithNotice(let message)):
+                showNotice(message, of: copy.database, key: key, inSheet: inSheet)
+                copyDone(copy)
             case .answer(.stopped(let message)):
                 if inSheet {
                     importResults[key] = .stopped(message)
@@ -560,6 +558,27 @@ extension AppModel {
                 break
             }
         }
+    }
+
+    private func copyDone(_ copy: DatabaseCopy) {
+        let name = copy.name ?? copy.database
+
+        if let service = service(copy.instance) {
+            loadDatabases(of: service)
+        }
+
+        Notifier.post("The import is done", "\(name) is in \(service(copy.instance)?.name ?? copy.instance) now.", target: .database(instance: copy.instance, name: name), setting: AppPreference.notifyImportDone)
+    }
+
+    // The server can have changed values, and a replace can have removed objects. So an alert shows the
+    // message when the sheet is closed.
+    private func showNotice(_ message: String, of source: String, key: String, inSheet: Bool) {
+        guard inSheet else {
+            failure = ActionFailure(title: "The import of \(source) is done", message: message, place: .window)
+            return
+        }
+
+        importResults[key] = .doneWithNotice(message)
     }
 
     private func showImportFailure(_ message: String, of copy: DatabaseCopy, key: String, inSheet: Bool) {

@@ -2,6 +2,7 @@ import Foundation
 import NexusConfig
 import NexusCore
 import NexusRuntime
+import NexusSQL
 import NexusSupervisor
 
 // Runs SQL on one server with the client of an instance. MySQL and MariaDB get the password in an
@@ -43,6 +44,24 @@ struct DatabaseClient {
         guard try await exists(name) else {
             throw PointDatabaseMissing(description: "\(tools.id) has no database \(name).")
         }
+    }
+
+    // A foreign key of another database would point to a table that goes away. MariaDB drops the tables
+    // of a database one by one until it reaches that table, and the others are then gone.
+    func checkForeignKeys(to name: String) async throws {
+        guard kind.usesMySQLProtocol else {
+            return
+        }
+
+        let text = SQLName.string(name)
+        let rows = try await rows("SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = \(text) AND TABLE_SCHEMA <> \(text)")
+        let others = rows.filter { $0.count == 2 && !HelperDatabase.isHelper($0[0]) }
+
+        guard let first = others.first else {
+            return
+        }
+
+        throw RuntimeError.unsupported("The table \(first[1]) of the database \(first[0]) has a foreign key to \(name). Nexus cannot replace \(name) then, because that foreign key would point to a table that goes away. Remove the foreign key first.")
     }
 
     @discardableResult

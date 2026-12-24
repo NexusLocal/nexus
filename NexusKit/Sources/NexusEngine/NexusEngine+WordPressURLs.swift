@@ -108,7 +108,7 @@ extension NexusEngine {
         let (tools, client, work) = try await runningClient(instance)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work)
+        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
         try copier.prepare()
 
         let dump = try await writeDump(of: name, as: "\(name)-before-url-change", with: copier, instance: instance, kind: tools.kind)
@@ -191,7 +191,7 @@ extension NexusEngine {
             let (tools, client, work) = try await runningClient(change.instance)
             defer { try? FileManager.default.removeItem(at: work) }
 
-            let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work)
+            let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
             try copier.prepare()
 
             // Each drop gets a dump first (D53). So the undo has a way back too.

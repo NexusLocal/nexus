@@ -651,7 +651,7 @@ public actor NexusEngine {
                 return .done(message: try await setNewInstanceAccount(account))
             case .copyDatabase(let copy):
                 // A copy can take minutes, so it does not wait in the queue of the changes.
-                return .done(message: try await copyDatabase(copy))
+                return try await copyDatabase(copy).response
             case .sourceDatabases(let source, let instance):
                 return .databaseSizes(try await sourceDatabases(source, instance: instance))
             case .stopTask(let id):

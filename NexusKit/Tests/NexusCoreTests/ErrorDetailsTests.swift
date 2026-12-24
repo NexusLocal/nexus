@@ -17,6 +17,7 @@ struct ErrorDetailsTests {
         #expect(ErrorDetails.summary(of: "Warning: something\nError: Error establishing a database connection") == "Error establishing a database connection.")
         #expect(ErrorDetails.summary(of: "mysql: [Warning] Using a password\nERROR 1045 (28000): Access denied for user 'root'@'localhost'") == "ERROR 1045 (28000): Access denied for user 'root'@'localhost'.")
         #expect(ErrorDetails.summary(of: "#0 a trace\n\nThe environment file is invalid!") == "The environment file is invalid!")
+        #expect(ErrorDetails.summary(of: "WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.\nmariadb-dump: Couldn't find table: \"orders\"") == "mariadb-dump: Couldn't find table: \"orders\".")
     }
 
     @Test func anErrorWinsOverAWarningAndAConsoleGivesTheLineBelowItsPlace() {

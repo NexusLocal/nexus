@@ -424,8 +424,14 @@ extension NexusEngine {
             Self.appendLine("$ nexus db copy \(database.name) --to \(id) --from-port \(database.port.map(String.init) ?? "-")\(replaces ? " --replace" : "")", to: log)
 
             do {
-                Self.appendLine(try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name, replace: replaces)), to: log)
+                let copied = try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name, replace: replaces))
+                Self.appendLine(copied.text, to: log)
                 record.update { $0.copied[database.id] = id }
+
+                if let notice = copied.notice {
+                    record.note("The database \(database.name): \(notice)")
+                }
+
                 record.done("The database \(database.name) on \(Self.packageTitle(database.kind, line))\(replaces ? ", in place of the old copy" : "")")
             } catch is DatabaseTargetExists {
                 record.update { $0.copied[database.id] = id }

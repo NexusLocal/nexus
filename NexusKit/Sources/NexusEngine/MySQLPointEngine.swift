@@ -66,7 +66,7 @@ struct MySQLPointEngine: PointEngine {
             throw RuntimeError.unsupported("This restore point has no file.")
         }
 
-        try await swap.checkForeignKeys(to: database)
+        try await client.checkForeignKeys(to: database)
         try await Self.checkFile(file)
         progress.start(total: await NexusEngine.sqlSize(of: file, container: .gzip), tables: progress.current.tableCount)
 
@@ -98,16 +98,8 @@ struct MySQLPointEngine: PointEngine {
     // Loads into a database next to the one of the user, and then puts the tables of it in place. After
     // an error, recover removes the new database.
     func replace(new: String, id: String, onlyTables: [String]?, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
-        let limit = try await MySQLLoad.allowLargePackets(client)
-
-        do {
-            let problem = try await loadAndSwap(new: new, id: id, onlyTables: onlyTables, settings: settings, journal: journal, load: load)
-            await MySQLLoad.restorePacketLimit(limit, client)
-            return problem
-        } catch {
-            // A stopped task stops each program that it starts. So this has a task of its own.
-            await Task { await MySQLLoad.restorePacketLimit(limit, client) }.value
-            throw error
+        try await MySQLLoad.withLargePackets(client) {
+            try await loadAndSwap(new: new, id: id, onlyTables: onlyTables, settings: settings, journal: journal, load: load)
         }
     }
 

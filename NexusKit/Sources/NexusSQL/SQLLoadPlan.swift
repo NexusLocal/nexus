@@ -37,6 +37,26 @@ public struct SQLLoadReport: Codable, Sendable, Equatable {
         public var count: Int
     }
 
+    private static let shownChanges = 5
+
+    // What the user must know after a load, or nil when each value stayed the same. The server gives
+    // the number of a row in its INSERT and not in its table, so the text leaves it out.
+    public static func notice(of changes: [ChangedRows], server: String) -> String? {
+        guard !changes.isEmpty else {
+            return nil
+        }
+
+        let texts = changes.map { change in
+            let message = LoadWarning.group(change.message).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            return change.table.isEmpty ? "\(message)." : "\(change.table): \(message)."
+        }
+        let shown = texts.prefix(shownChanges).joined(separator: " ")
+        let rest = texts.count - shownChanges
+        let more = rest > 0 ? " \(server) gave \(rest) more of these messages." : ""
+
+        return "\(server) could not keep each value as it is. \(shown)\(more)"
+    }
+
     public var tables: [String] = []
     public var changedRows: [ChangedRows] = []
     public var objects: [SQLObject] = []

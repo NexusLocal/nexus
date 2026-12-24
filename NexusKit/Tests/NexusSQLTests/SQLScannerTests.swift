@@ -121,6 +121,16 @@ struct SQLScannerTests {
         #expect(insert.letsServerNumber == expected)
     }
 
+    @Test func theNoticeOfALoadNamesTheFirstChangedColumns() {
+        let changes = (1...7).map { SQLLoadReport.ChangedRows(table: "t\($0)", message: "Data truncated for column 'name' at row 3", count: 2) }
+        let withoutTable = [SQLLoadReport.ChangedRows(table: "", message: "Out of range value for column 'n' at row 1", count: 1)]
+
+        #expect(SQLLoadReport.notice(of: [], server: "MySQL") == nil)
+        #expect(SQLLoadReport.notice(of: Array(changes.prefix(1)), server: "MySQL") == "MySQL could not keep each value as it is. t1: Data truncated for column 'name'.")
+        #expect(SQLLoadReport.notice(of: withoutTable, server: "MariaDB") == "MariaDB could not keep each value as it is. Out of range value for column 'n'.")
+        #expect(SQLLoadReport.notice(of: changes, server: "MySQL")?.hasSuffix("t5: Data truncated for column 'name'. MySQL gave 2 more of these messages.") == true)
+    }
+
     @Test func theIndexesAndForeignKeysOfATableGoOut() throws {
         let created = try #require(CreateTable(Array("""
             CREATE TABLE `orders` (

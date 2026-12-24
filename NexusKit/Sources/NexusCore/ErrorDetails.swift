@@ -156,7 +156,7 @@ public enum ErrorDetails {
 
     private static let phpErrors = ["Fatal error:", "Parse error:"]
     private static let errorStarts = ["ERROR ", "error: ", "fatal: ", "npm error ", "npm ERR! ", "Your requirements could not be resolved", "Your lock file does not contain a compatible set of packages"]
-    private static let noiseStarts = ["...", "PHP Warning:", "Warning:", "PHP Deprecated:", "Deprecated:", "PHP Notice:", "Notice:", "mysql: [Warning]"]
+    private static let noiseStarts = ["...", "PHP Warning:", "Warning:", "PHP Deprecated:", "Deprecated:", "PHP Notice:", "Notice:", "mysql: [Warning]", "WARNING: option --ssl-verify-server-cert is disabled"]
 
     // "PHP Fatal error:  Uncaught Name\Of\Exception: The message. in /path/Config.php:106"
     static func phpError(_ line: String) -> String {

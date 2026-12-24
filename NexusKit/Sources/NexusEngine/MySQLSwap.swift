@@ -98,20 +98,6 @@ struct MySQLSwap: Sendable {
 
     // MARK: The swap
 
-    // A foreign key of another database follows the old table and would then point to a table that
-    // goes away.
-    func checkForeignKeys(to live: String) async throws {
-        let name = SQLName.string(live)
-        let rows = try await client.rows("SELECT DISTINCT TABLE_SCHEMA, TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = \(name) AND TABLE_SCHEMA <> \(name)")
-        let others = rows.filter { $0.count == 2 && !HelperDatabase.isHelper($0[0]) }
-
-        guard let first = others.first else {
-            return
-        }
-
-        throw RuntimeError.unsupported("The table \(first[1]) of the database \(first[0]) has a foreign key to \(live). Nexus cannot replace \(live) then, because that foreign key would point to a table that goes away. Remove the foreign key first.")
-    }
-
     // The text of the triggers, views, routines and events that a database has now.
     func objects(of database: String) async throws -> [SQLObject] {
         let point = MySQLPoint(tools: tools, client: client, command: command, work: work)

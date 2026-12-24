@@ -56,8 +56,9 @@ struct MySQLPoint: Sendable {
             throw RuntimeError.unsupported("\(tools.id) has no database \(database).")
         }
 
-        // The comment of a view that does not work says so. mysqldump stops at such a view.
-        let views = try await client.rows("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) AND TABLE_TYPE = 'VIEW' AND TABLE_COMMENT LIKE '%references invalid%' ORDER BY TABLE_NAME")
+        // The comment of a view that does not work says so. mysqldump stops at such a view. MariaDB opens
+        // the view, and finds the problem, only for a query that also asks for TABLE_ROWS.
+        let views = try await client.rows("SELECT TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) AND TABLE_TYPE = 'VIEW' AND TABLE_COMMENT LIKE '%references invalid%' ORDER BY TABLE_NAME")
 
         return Facts(
             characterSet: "CHARACTER SET \(row[0]) COLLATE \(row[1])",
@@ -134,6 +135,16 @@ struct MySQLPoint: Sendable {
 
         try await write(database, facts: facts, plan: plan, to: file, observer: observer)
         return facts.brokenViews.isEmpty ? nil : Self.notice(ofBrokenViews: facts.brokenViews, database: database)?.replacing("this restore point", with: "this file")
+    }
+
+    // A file for the trash. Nobody reads a message about it, so the file itself names the views that it
+    // does not have.
+    func dump(_ database: String, to file: URL, observer: (@Sendable (Data) -> Void)?) async throws {
+        let facts = try await facts(of: database)
+        let missing = facts.brokenViews.map { "-- Nexus left out the view \($0.replacing("\n", with: " ")), because it did not work.\n" }.joined()
+        let plan = DumpPackPlan(firstLine: "\(missing)ALTER DATABASE \(facts.characterSet);", lastLine: Self.lastLine)
+
+        try await write(database, facts: facts, plan: plan, to: file, observer: observer)
     }
 
     private func write(_ database: String, facts: Facts, plan: DumpPackPlan, to file: URL, observer: (@Sendable (Data) -> Void)?) async throws {

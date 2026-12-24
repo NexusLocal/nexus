@@ -3,6 +3,7 @@ import NexusConfig
 import NexusCore
 import NexusIPC
 import NexusRuntime
+import NexusSQL
 import NexusSupervisor
 import Synchronization
 
@@ -417,9 +418,10 @@ extension NexusEngine {
             arguments: ["-c", #"for f in "$@"; do case "$f" in *.gz|*.GZ) /usr/bin/gzip -dc "$f" || exit 1;; *) /bin/cat "$f" || exit 1;; esac; done"#, "reader"] + files,
             name: "the dump"
         )
+        let prefix = plan.replacesPrefix ? plan.prefix ?? "wp_" : nil
         let restore = Command(
             executable: URL(filePath: "/bin/bash"),
-            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", Self.importFilter(prefix: plan.replacesPrefix ? plan.prefix ?? "wp_" : nil, toMySQL: tools.kind == .mysql), tools.client.path(percentEncoded: false), "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, "--init-command=\(Self.importSession)", database.name],
+            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", Self.importFilter(prefix: prefix, toMySQL: tools.kind == .mysql), tools.client.path(percentEncoded: false), "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, "--init-command=\(Self.importSession)", database.name],
             name: tools.client.lastPathComponent
         )
 
@@ -432,18 +434,32 @@ extension NexusEngine {
         }
 
         let progress = context.progress
-        let counted = Mutex<Int64>(0)
+        let observer = {
+            ByteCount.observer { done in
+                let text = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+                progress.update { $0.stepDetail = total.map { "\(text) of \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? text }
+            }
+        }
 
         Self.appendToLog("$ \(tools.client.lastPathComponent) \(database.name) < \(plan.layout.dumps.joined(separator: " "))\n", context.log)
-        try await CommandRunner.pipe(reader, into: restore) { data in
-            let done = counted.withLock { value in
-                value += Int64(data.count)
-                return value
-            }
 
-            let text = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
-            progress.update { $0.stepDetail = total.map { "\(text) of \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? text }
+        guard let command = try? dumpFilterCommand() else {
+            try await DumpEnd.pipe(reader, into: restore, observer: observer())
+            return
         }
+
+        var loader = MySQLLoad(command: command, tools: tools, client: client, work: work, convertsFromMariaDB: tools.kind == .mysql, sessionSQL: [Self.importSession])
+        loader.filter = prefix.map { MySQLLoad.Filter(script: #"LC_ALL=C /usr/bin/sed "$NEXUS_PREFIX_RULE""#, environment: ["NEXUS_PREFIX_RULE": Self.prefixRule($0)]) }
+
+        let changes = try await loader.run(reader, into: database.name, fallback: restore, observer: observer)
+
+        if let notice = SQLLoadReport.notice(of: changes, server: tools.kind.displayName) {
+            Self.appendToLog("\(notice)\n", context.log)
+        }
+    }
+
+    private static func prefixRule(_ prefix: String) -> String {
+        "s/SERVMASK_PREFIX_/\(prefix)/g"
     }
 
     // mysqldump writes these settings at the start of its dump. The dump of All-in-One WP Migration
@@ -457,7 +473,7 @@ extension NexusEngine {
     // MariaDB gets the changes for MySQL as in a copy. The rows get only the prefix. The text of a
     // procedure, a trigger or an event is between two DELIMITER lines, so its lines stay too.
     static func importFilter(prefix: String?, toMySQL: Bool, replacesTables: Bool = false) -> String {
-        let prefixRule = prefix.map { "s/SERVMASK_PREFIX_/\($0)/g" } ?? ""
+        let prefixRule = prefix.map(Self.prefixRule) ?? ""
 
         return DatabaseConfig.skippingRows(rowRule: prefixRule) + #"""
             s/^(DELIMITER [^[:space:]]+)[[:space:]]+$/\1/I

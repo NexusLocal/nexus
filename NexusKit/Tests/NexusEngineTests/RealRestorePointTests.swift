@@ -40,7 +40,7 @@ extension NexusEngineTests {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: try #require(Self.testCommand))
     }
 
-    private struct RealServer {
+    struct RealServer {
         let engine: NexusEngine
         let client: DatabaseClient
         let paths: NexusPaths
@@ -83,7 +83,7 @@ extension NexusEngineTests {
         }
     }
 
-    private func withRealServer(_ runtime: String, _ work: (RealServer) async throws -> Void) async throws {
+    func withRealServer(_ runtime: String, _ work: (RealServer) async throws -> Void) async throws {
         let id = runtime.replacing("/", with: "-")
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

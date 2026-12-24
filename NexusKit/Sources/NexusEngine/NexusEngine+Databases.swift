@@ -4,6 +4,7 @@ import NexusCore
 import NexusIPC
 import NexusLaravel
 import NexusRuntime
+import NexusSQL
 import NexusSupervisor
 import Synchronization
 
@@ -240,14 +241,28 @@ extension NexusEngine {
 // Copying a database from another server (D37). Nexus only reads the other server. It changes only
 // the database in its own instance.
 extension NexusEngine {
+    struct DatabaseCopyResult {
+        let message: String
+        // What the server changed in the values.
+        var notice: String?
+
+        var text: String {
+            [message, notice].compactMap { $0 }.joined(separator: "\n")
+        }
+
+        var response: NexusResponse {
+            notice == nil ? .done(message: text) : .doneWithNotice(message: text)
+        }
+    }
+
     // A replace first saves a restore point of the old database, as the import of a dump file does.
-    func copyDatabase(_ request: DatabaseCopy) async throws -> String {
+    func copyDatabase(_ request: DatabaseCopy) async throws -> DatabaseCopyResult {
         guard let tools = await databaseRuntime(request.instance) else {
             throw RuntimeError.unsupported("Nexus has no database instance \(request.instance). See: nexus db list")
         }
 
         if tools.kind == .mongodb {
-            return try await copyMongoDB(request, tools: tools)
+            return DatabaseCopyResult(message: try await copyMongoDB(request, tools: tools))
         }
 
         let database = try DatabaseName.validated(request.database)
@@ -275,7 +290,7 @@ extension NexusEngine {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: source, target: target, work: work)
+        let copier = DatabaseCopier(tools: tools, source: source, target: target, work: work, command: try? dumpFilterCommand())
         try copier.prepare()
 
         // The other server must answer before Nexus drops anything, so a wrong name or a
@@ -309,10 +324,12 @@ extension NexusEngine {
         let views = Count.text(copied.views, "view")
         let contents = copied.views > 0 ? "\(tables) and \(views)" : tables
 
-        return """
+        let message = """
             \(database) is copied from \(source.address) to \(request.instance) as \(name), with \(contents).\(savedText)
             Connect to port \(port) on 127.0.0.1 with the user \(target.account.user) and \(target.account.password.isEmpty ? "no password" : "the password \(target.account.password)").
             """
+
+        return DatabaseCopyResult(message: message, notice: copied.notice)
     }
 
     // The checks and the insert have no wait between them. So two requests on the actor cannot both
@@ -365,11 +382,17 @@ struct DatabaseEndpoint {
 // the environment, so no password shows in the process list.
 struct DatabaseCopier {
     let tools: DatabaseTools
+    // The program nexus of this build loads and packs a dump faster. Without it, the client of the
+    // server and gzip do the work.
+    private let command: URL?
+    private let work: URL
     private let sourceClient: DatabaseClient
     private let targetClient: DatabaseClient
 
-    init(tools: DatabaseTools, source: DatabaseEndpoint, target: DatabaseEndpoint, work: URL) {
+    init(tools: DatabaseTools, source: DatabaseEndpoint, target: DatabaseEndpoint, work: URL, command: URL?) {
         self.tools = tools
+        self.command = command
+        self.work = work
         sourceClient = DatabaseClient(tools: tools, endpoint: source, options: work.appending(path: "source.cnf"))
         targetClient = DatabaseClient(tools: tools, endpoint: target, options: work.appending(path: "target.cnf"))
     }
@@ -392,6 +415,8 @@ struct DatabaseCopier {
     // An open transaction of another client makes a drop wait, by default for a year. A removal and
     // each setup that waits for it must end with an error.
     func drop(_ name: String) async throws {
+        try await targetClient.checkForeignKeys(to: name)
+
         let sql = kind.usesMySQLProtocol
             ? "SET SESSION lock_wait_timeout = 60; DROP DATABASE \(DatabaseConfig.identifier(name, kind: kind))"
             : "DROP DATABASE \(DatabaseConfig.identifier(name, kind: kind)) WITH (FORCE)"
@@ -426,24 +451,34 @@ struct DatabaseCopier {
         return try await query(.target, sql) != "0"
     }
 
+    struct Copied {
+        let tables: Int
+        let views: Int
+        // What the user must know about the values.
+        let notice: String?
+    }
+
     // Returns the number of tables and views in the copy. A copy that fails or stops is dropped,
     // so no half database stays behind. The drop runs in a task of its own, because a stopped
     // task stops each program that it starts. A create that fails drops nothing, because the
     // database with that name is then not the copy. A create that stops can be done already.
-    func copy(_ database: String, as name: String, create: String, progress: TaskProgress? = nil) async throws -> (tables: Int, views: Int) {
+    func copy(_ database: String, as name: String, create: String, progress: TaskProgress? = nil) async throws -> Copied {
         var created = false
+        var notice: String?
 
         do {
             try await query(.target, create)
             created = true
 
-            var filter: String?
+            var convertsFromMariaDB = false
 
-            if kind == .mysql, try await sourceIsMariaDB() {
-                filter = DatabaseConfig.mariadbToMySQLFilter
+            if kind == .mysql {
+                convertsFromMariaDB = try await sourceIsMariaDB()
             }
 
-            try await CommandRunner.pipe(dumpCommand(database), into: restoreCommand(name, filter: filter), observer: dumpObserver(progress))
+            let client = restoreCommand(name, filter: convertsFromMariaDB ? DatabaseConfig.mariadbToMySQLFilter : nil)
+
+            notice = try await load(dumpCommand(database), into: name, convertsFromMariaDB: convertsFromMariaDB, client: client) { dumpObserver(progress) }
         } catch {
             if created {
                 await Task { try? await drop(name) }.value
@@ -458,7 +493,19 @@ struct DatabaseCopier {
         let counts = try await Task { try await query(.target, countStatement, database: name) }.value
             .split(separator: "\t")
             .compactMap { Int($0) }
-        return (counts.first ?? 0, counts.dropFirst().first ?? 0)
+        return Copied(tables: counts.first ?? 0, views: counts.dropFirst().first ?? 0, notice: notice)
+    }
+
+    // The database must be empty. Returns what the server changed in the values.
+    private func load(_ reader: Command, into name: String, convertsFromMariaDB: Bool, client: Command, observer: () -> (@Sendable (Data) -> Void)?) async throws -> String? {
+        guard let command, kind.usesMySQLProtocol else {
+            try await DumpEnd.pipe(reader, into: client, observer: observer())
+            return nil
+        }
+
+        let loader = MySQLLoad(command: command, tools: tools, client: targetClient, work: work, convertsFromMariaDB: convertsFromMariaDB)
+        let changes = try await loader.run(reader, into: name, fallback: client, observer: observer)
+        return SQLLoadReport.notice(of: changes, server: kind.displayName)
     }
 
     // MySQL and MariaDB: the copy gets the character set and the collation of the original. The
@@ -534,6 +581,18 @@ struct DatabaseCopier {
     // So a first line sets it in the database of the restore. The bytes before gzip compare with the
     // size of the tables, so the progress works as for a copy.
     func dump(_ database: String, to file: URL, progress: TaskProgress? = nil) async throws {
+        if let command, kind.usesMySQLProtocol {
+            try await MySQLPoint(tools: tools, client: sourceClient, command: command, work: work).dump(database, to: file, observer: dumpObserver(progress))
+            return
+        }
+
+        if let command {
+            try await DumpFile.write(dumpCommand(database), plan: DumpPackPlan(), command: command, to: file, observer: dumpObserver(progress)) {
+                "\(tools.dump.lastPathComponent) wrote nothing for \(DumpFile.quietLimitText), so Nexus stopped it. A program can hold a lock on \(database)."
+            }
+            return
+        }
+
         let partial = file.deletingLastPathComponent().appending(path: "\(file.lastPathComponent).partial")
         defer { try? FileManager.default.removeItem(at: partial) }
 
@@ -561,14 +620,17 @@ struct DatabaseCopier {
     // nexus db restore also takes a path to a dump of the user. A USE line or a CREATE DATABASE
     // line in such a dump would write into another database of the instance. So the filter of
     // the WordPress import removes them.
-    func restore(_ file: URL, as name: String) async throws {
+    // Returns what the server changed in the values.
+    @discardableResult
+    func restore(_ file: URL, as name: String) async throws -> String? {
         let reader = Command(executable: URL(filePath: "/usr/bin/gzip"), arguments: ["-dc", file.path(percentEncoded: false)])
         let identifier = DatabaseConfig.identifier(name, kind: kind)
 
         try await query(.target, kind.usesMySQLProtocol ? "CREATE DATABASE \(identifier)" : "CREATE DATABASE \(identifier) TEMPLATE template0")
 
         do {
-            try await CommandRunner.pipe(reader, into: restoreCommand(name, filter: NexusEngine.importFilter(prefix: nil, toMySQL: kind == .mysql)))
+            let client = restoreCommand(name, filter: NexusEngine.importFilter(prefix: nil, toMySQL: kind == .mysql))
+            return try await load(reader, into: name, convertsFromMariaDB: kind == .mysql, client: client) { nil }
         } catch {
             await Task { try? await drop(name) }.value
             throw error
@@ -593,6 +655,9 @@ struct DatabaseCopier {
             "--triggers",
             "--no-tablespaces",
             "--hex-blob",
+            // A table with DEFAULT NEXTVAL(...) of MariaDB does not load between LOCK TABLES.
+            "--skip-add-locks",
+            "--max-allowed-packet=1G",
             "--default-character-set=utf8mb4",
         ]
 
@@ -616,7 +681,7 @@ struct DatabaseCopier {
             )
         }
 
-        let arguments = ["--defaults-file=\(targetOptions.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, name]
+        let arguments = ["--defaults-file=\(targetOptions.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--max-allowed-packet=1G", DatabaseConfig.plainDump, name]
 
         guard let filter else {
             return Command(executable: tools.client, arguments: arguments)
