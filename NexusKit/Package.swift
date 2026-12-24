@@ -81,7 +81,7 @@ let package = Package(
         ]),
         .testTarget(name: "NexusRuntimeTests", dependencies: ["NexusRuntime", "NexusTestSupport"]),
         .testTarget(name: "NexusSupervisorTests", dependencies: ["NexusSupervisor", "NexusCore", "NexusTestSupport"]),
-        .testTarget(name: "NexusEngineTests", dependencies: ["NexusEngine", "NexusDNS", "NexusTLS", "NexusMail", "NexusMongoDB", "NexusTestSupport", "CBzip2"]),
+        .testTarget(name: "NexusEngineTests", dependencies: ["NexusEngine", "NexusDNS", "NexusTLS", "NexusMail", "NexusMongoDB", "NexusTestSupport", "NexusTestCommand", "CBzip2"]),
         .testTarget(name: "NexusDNSTests", dependencies: ["NexusDNS", "NexusTestSupport"]),
         .testTarget(name: "NexusMailTests", dependencies: ["NexusMail", "NexusTestSupport"]),
         .testTarget(name: "NexusDumpsTests", dependencies: ["NexusDumps", "NexusCore", "NexusTestSupport"]),

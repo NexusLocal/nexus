@@ -240,9 +240,8 @@ extension NexusEngine {
 // Copying a database from another server (D37). Nexus only reads the other server. It changes only
 // the database in its own instance.
 extension NexusEngine {
-    // trashingOld: a replace first puts a dump of the old database in the trash, as the import of a
-    // dump file does. The move from Herd asks for it (decision 2 of group 12).
-    func copyDatabase(_ request: DatabaseCopy, trashingOld: Bool = false) async throws -> String {
+    // A replace first saves a restore point of the old database, as the import of a dump file does.
+    func copyDatabase(_ request: DatabaseCopy) async throws -> String {
         guard let tools = await databaseRuntime(request.instance) else {
             throw RuntimeError.unsupported("Nexus has no database instance \(request.instance). See: nexus db list")
         }
@@ -288,23 +287,16 @@ extension NexusEngine {
             throw DatabaseTargetExists(description: "\(request.instance) has a database \(name) already. Add --replace to drop it and copy it again, or give the copy another name with --as.")
         }
 
-        var trashCopy: URL?
-
-        if replaces, trashingOld {
-            let ownWork = work.appending(path: "own", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: ownWork, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let own = DatabaseCopier(tools: tools, source: target, target: target, work: ownWork)
-            try own.prepare()
-            trashCopy = try await writeDump(of: name, as: name, with: own, instance: request.instance, kind: tools.kind)
-        }
+        var savedText = ""
 
         if replaces {
+            savedText = try await saveBeforeReplacing(name, on: .instance(request.instance), with: database)
             try await copier.drop(name)
         }
 
         let task = TaskWork.copyDatabase(database: database, instance: request.instance, name: name)
         let stopped = replaces
-            ? "The copy of \(database) stopped. \(request.instance) has no database \(name) now, because the copy dropped the old one first."
+            ? "The copy of \(database) stopped. \(request.instance) has no database \(name) now, because the copy dropped the old one first.\(savedText)"
             : "The copy of \(database) stopped. \(request.instance) has no database \(name)."
         let copied = try await runTask(task, stopped: { stopped }) { progress in
             let estimating = copier.estimate(database, into: progress)
@@ -316,10 +308,9 @@ extension NexusEngine {
         let tables = Count.text(copied.tables, "table")
         let views = Count.text(copied.views, "view")
         let contents = copied.views > 0 ? "\(tables) and \(views)" : tables
-        let keptCopy = trashCopy.map { " Nexus put a copy of the old \(name) in the trash: \($0.lastPathComponent)." } ?? ""
 
         return """
-            \(database) is copied from \(source.address) to \(request.instance) as \(name), with \(contents).\(keptCopy)
+            \(database) is copied from \(source.address) to \(request.instance) as \(name), with \(contents).\(savedText)
             Connect to port \(port) on 127.0.0.1 with the user \(target.account.user) and \(target.account.password.isEmpty ? "no password" : "the password \(target.account.password)").
             """
     }

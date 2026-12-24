@@ -197,21 +197,12 @@ struct SiteWordPressSection: View {
     @ViewBuilder
     private func databaseRow(_ info: WordPressSiteInfo, database: String) -> some View {
         let warns = info.databaseExists == false || info.problem != nil
+        let service = info.databaseExists == true ? info.instance.flatMap(model.service) : nil
+        let place = service.map { RestorePointPlace(target: .server(.instance($0.id), database: database), kind: $0.kind.databaseKind) }
 
         LabeledContent("Database") {
-            HStack {
-                HStack {
-                    if warns {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.statusOrange)
-                    }
-
-                    Text(databaseText(info, database: database))
-                        .foregroundStyle(warns ? Color.orangeText : Color.secondary)
-                }
-                .rowValue()
-
-                if info.databaseExists == true, let service = info.instance.flatMap(model.service) {
+            DatabaseRowControls(place: place, text: databaseText(info, database: database), isWarning: warns, site: site.host) {
+                if let service {
                     OpenDatabaseButton(kind: service.kind, url: service.databaseURL(database))
                 }
 

@@ -290,11 +290,6 @@ extension AppModel {
         }
     }
 
-    // The setting "Keep database dumps for".
-    func dumpDays() async -> Int {
-        await workspaceSettings().dumpDays
-    }
-
     // Without an answer of nexusd the settings are the defaults.
     private func workspaceSettings() async -> WorkspaceSettings {
         guard isLive, case .answer(.workspaceSettings(let settings)) = await outcome(of: .workspaceSettings) else {

@@ -6,12 +6,12 @@ import NexusMCP
 
 // nexus db connection, nexus db databases, nexus db create and nexus db import (owner, 2026-11-09,
 // Herd item 19). They follow the site or the workspace of the current folder. Only an import with
-// a replace changes a database that exists, and Nexus puts a copy of it in the trash first.
+// a replace changes a database that exists, and Nexus saves a restore point of it first.
 extension Database {
     struct Import: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Loads a dump file into the database of the site or the workspace of the current folder, for example: nexus db import ~/Downloads/shop.sql.gz",
-            discussion: "Nexus reads a .sql or .sql.gz file, and a .zip, .tar or .tar.gz file with such a dump in it. For PostgreSQL it also reads a file of pg_dump -Fc. For MongoDB it reads a file of mongodump --archive, with or without --gzip. A database that exists changes only with --replace-tables or --replace-database. Nexus then puts a copy of the old database in the trash first."
+            discussion: "Nexus reads a .sql or .sql.gz file, and a .zip, .tar or .tar.gz file with such a dump in it. For PostgreSQL it also reads a file of pg_dump -Fc. For MongoDB it reads a file of mongodump --archive, with or without --gzip. A database that exists changes only with --replace-tables or --replace-database. Nexus then saves a restore point of the old database first."
         )
 
         @Argument(help: "The dump file.") var file: String

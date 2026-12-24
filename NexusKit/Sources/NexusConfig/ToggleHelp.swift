@@ -1,4 +1,5 @@
 import Foundation
+import NexusCore
 
 // What each extension and module does, for the tooltip next to its switch. A name that is not
 // here gets a general text.
@@ -17,7 +18,9 @@ public enum ToggleHelp {
         "imagick": "Imagick",
         "mongodb": "the MongoDB driver",
         "pcov": "PCOV",
+        "pdo_sqlsrv": "the SQL Server extension",
         "redis": "PhpRedis",
+        "sqlsrv": "the SQL Server extension",
         "xdebug": "Xdebug",
         "yaml": "the YAML extension",
     ]
@@ -41,8 +44,11 @@ public enum ToggleHelp {
         "opcache": "Keeps compiled PHP code in memory. So each request runs faster.",
         "pcov": "Measures code coverage for tests. It is faster than Xdebug for coverage. Nexus turns it on only for a command with --coverage, --tia or --mutate, for example pest --tia. So other PHP stays fast.",
         "pdo_pgsql": "Connects PDO and Laravel to PostgreSQL.",
+        "pdo_sqlsrv": "Connects PDO and Laravel to Microsoft SQL Server. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)",
         "pgsql": "Connects to PostgreSQL with the pg_ functions.",
         "redis": "Connects to Redis. Laravel uses it for the cache, sessions and queues. It needs igbinary.",
+        "sqlsrv": "Connects to Microsoft SQL Server with the sqlsrv_ functions. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)",
+        "tidy": "Repairs and cleans HTML with HTML Tidy.",
         "xdebug": "Step debugger. Only a request that starts a debug session uses Xdebug, for example with the browser extension Xdebug helper. Other requests stay fast. nexus debug runs one command with Xdebug.",
         "yaml": "Reads and writes YAML.",
     ]

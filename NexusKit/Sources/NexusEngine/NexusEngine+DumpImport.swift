@@ -8,7 +8,7 @@ import Synchronization
 
 // nexus db import and a dump file in the sheet "Import a database" (owner, 2026-11-09). A new
 // database that fails is dropped, as after a copy. A database that exists changes only after a
-// choice, and Nexus puts a copy of it in the trash first.
+// choice, and Nexus saves a restore point of it first.
 extension NexusEngine {
     func importDump(_ request: DumpImport) async throws -> NexusResponse {
         let file = URL(filePath: request.file, directoryHint: .notDirectory)
@@ -54,7 +54,7 @@ extension NexusEngine {
         }
 
         // A database of a workspace has the name of the main database on a server of its own. So its
-        // trash copy and its reservation get the name of the workspace too.
+        // reservation gets the name of the workspace too.
         let ownName: String
 
         if case .workspace(_, let workspace, _) = request.target {
@@ -93,7 +93,7 @@ extension NexusEngine {
         let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work)
         try copier.prepare()
 
-        let trashCopy = exists ? try await writeDump(of: name, as: ownName, with: copier, instance: instance, kind: tools.kind) : nil
+        let savedText = exists ? try await saveBeforeReplacing(name, on: request.target, with: fileName) : ""
 
         if exists, request.existing == .replaceDatabase {
             try await copier.drop(name)
@@ -106,7 +106,6 @@ extension NexusEngine {
             try await client.query(tools.kind.usesMySQLProtocol ? "CREATE DATABASE \(identifier)" : "CREATE DATABASE \(identifier) TEMPLATE template0")
         }
 
-        let keptCopy = trashCopy.map { " Nexus put a copy of the old \(name) in the trash: \($0.lastPathComponent)." } ?? ""
         let load = plan
         let progress = TaskProgress()
         let total = await Self.sqlSize(of: file, container: container)
@@ -115,10 +114,10 @@ extension NexusEngine {
         do {
             try await runTask(.importDump(file: fileName, instance: instance, name: name), progress: progress, stopped: {
                 if changesAllOrNothing {
-                    return "The import of \(shownName) stopped. \(name) did not change.\(keptCopy)"
+                    return "The import of \(shownName) stopped. \(name) did not change.\(savedText)"
                 }
 
-                return exists ? "The import of \(shownName) stopped. \(name) can be incomplete.\(keptCopy)" : "The import of \(shownName) stopped. \(server) has no database \(name)."
+                return exists ? "The import of \(shownName) stopped. \(name) can be incomplete.\(savedText)" : "The import of \(shownName) stopped. \(server) has no database \(name)."
             }) { progress in
                 try await self.load(load, client: client, tools: tools, progress: progress)
             }
@@ -132,24 +131,24 @@ extension NexusEngine {
             }
 
             if changesAllOrNothing, case CommandError.failed(_, _, let output) = error, output.contains(PostgreSQLTableReplacement.lockTableIsFull) {
-                throw RuntimeError.unsupported("\(PostgreSQLTableReplacement.tooManyTables)\(keptCopy)")
+                throw RuntimeError.unsupported("\(PostgreSQLTableReplacement.tooManyTables)\(savedText)")
             }
 
             if changesAllOrNothing {
-                throw RuntimeError.unsupported("The dump did not load and \(name) did not change. \(ErrorText.plain(error))\(keptCopy)")
+                throw RuntimeError.unsupported("The dump did not load and \(name) did not change. \(ErrorText.plain(error))\(savedText)")
             }
 
-            throw RuntimeError.unsupported("The dump did not load completely. \(ErrorText.plain(error))\(keptCopy)")
+            throw RuntimeError.unsupported("The dump did not load completely. \(ErrorText.plain(error))\(savedText)")
         }
 
         switch request.existing {
         case nil:
             return .done(message: "\(shownName) is loaded into the new database \(name) on \(server).")
         case .replaceTables:
-            let message = "\(shownName) is loaded into \(name) on \(server). The tables of the dump replaced their old tables. The other tables stay as they were.\(keptText)\(keptCopy)"
+            let message = "\(shownName) is loaded into \(name) on \(server). The tables of the dump replaced their old tables. The other tables stay as they were.\(keptText)\(savedText)"
             return keptText.isEmpty ? .done(message: message) : .doneWithNotice(message: message)
         case .replaceDatabase:
-            return .done(message: "\(shownName) replaced the database \(name) on \(server).\(keptCopy)")
+            return .done(message: "\(shownName) replaced the database \(name) on \(server).\(savedText)")
         }
     }
 

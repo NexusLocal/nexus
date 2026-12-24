@@ -1,10 +1,12 @@
 import NexusCore
+import NexusIPC
 import NexusMCP
 import SwiftUI
 
 // The database connections of a Laravel site, from the configuration of the application (owner,
-// 2026-11-07). The design is the section "Databases" of the frame "Site" in nexus.pen. A connection
-// to a server outside Nexus has no Open button, because Nexus does not know its account. The row
+// 2026-11-07). The design is the section "Databases" of the frame "Site" in nexus.pen, with the menus
+// of "Site Databases Section · Restore points". A connection to a server outside Nexus has no Open
+// button and no menu, because Nexus does not know its account. A file of SQLite has its own row. The row
 // "tests" and the warning of the design "Site Databases Section · Test database" show the database
 // of the tests. A workspace has its own database, so only the main folder gets them.
 struct SiteDatabasesSection: View {
@@ -12,6 +14,7 @@ struct SiteDatabasesSection: View {
     let site: SiteItem
 
     @State private var databases: [SiteDatabase]?
+    @State private var files: [RestorePointPlace] = []
     @State private var problem: String?
     @State private var tests: TestDatabaseCheck?
     @State private var projectFolder: URL?
@@ -31,8 +34,12 @@ struct SiteDatabasesSection: View {
                     row(database)
                 }
 
-                if databases.isEmpty {
-                    Text("The application uses no database server.")
+                ForEach(files, id: \.target.key) { file in
+                    fileRow(file)
+                }
+
+                if databases.isEmpty, files.isEmpty {
+                    Text("The application uses no database.")
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -50,7 +57,7 @@ struct SiteDatabasesSection: View {
         } header: {
             Text("Databases")
         } footer: {
-            Text("Nexus finds these connections in the configuration of the application. \"Import dump…\" loads a dump file into that database. \"Open\" uses the app of Settings > Databases > Open with.\(tests != nil && !warnsAboutTests ? " \"tests\" is the database of the tests." : "")")
+            Text("Nexus finds these connections in the configuration of the application. \"Open\" uses the app of Settings > Databases > Open with. The … button has the restore points, the import and the export.\(tests != nil && !warnsAboutTests ? " \"tests\" is the database of the tests." : "")")
         }
         .sheet(isPresented: $choosesTestDatabase) {
             if let tests, let projectFolder {
@@ -74,20 +81,14 @@ struct SiteDatabasesSection: View {
 
     private func row(_ database: SiteDatabase) -> some View {
         let service = database.instance.flatMap(model.service)
+        let name = database.database.isEmpty ? "No database name" : database.database
+        let place = service.flatMap { service in
+            database.database.isEmpty ? nil : RestorePointPlace(target: .server(.instance(service.id), database: database.database), kind: service.kind.databaseKind, connection: database.connection)
+        }
 
         return LabeledContent {
-            HStack {
-                Text(database.database.isEmpty ? "No database name on \(service?.name ?? address(of: database))" : "\(database.database) on \(service?.name ?? address(of: database))")
-                    .foregroundStyle(.secondary)
-                    .rowValue()
-
+            DatabaseRowControls(place: place, text: "\(name) on \(service?.name ?? address(of: database))", site: site.host) {
                 if let service {
-                    if !database.database.isEmpty {
-                        Button("Import dump…") {
-                            model.sheet = .importDatabase(instance: service.id, dumpInto: database.database)
-                        }
-                    }
-
                     OpenDatabaseButton(kind: service.kind, url: service.databaseURL(database.database.isEmpty ? nil : database.database))
                 }
             }
@@ -96,6 +97,32 @@ struct SiteDatabasesSection: View {
                 .font(.system(.body, design: .monospaced))
         }
         .labeledContentStyle(.rowValue)
+    }
+
+    private func fileRow(_ place: RestorePointPlace) -> some View {
+        LabeledContent {
+            DatabaseRowControls(place: place, text: shownPath(of: place), site: site.host) {
+                Button("Show in Finder") {
+                    if case .file(let path) = place.target {
+                        model.showInFinder(path)
+                    }
+                }
+            }
+        } label: {
+            Text(place.connection ?? "sqlite")
+                .font(.system(.body, design: .monospaced))
+        }
+        .labeledContentStyle(.rowValue)
+    }
+
+    // The path from the folder of the project, for example database/database.sqlite.
+    private func shownPath(of place: RestorePointPlace) -> String {
+        guard case .file(let path) = place.target else {
+            return place.target.displayName
+        }
+
+        let folder = RealPath.of(projectFolder ?? URL(filePath: (site.folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+        return path.hasPrefix("\(folder)/") ? String(path.dropFirst(folder.count + 1)) : (path as NSString).abbreviatingWithTildeInPath
     }
 
     private func address(of database: SiteDatabase) -> String {
@@ -158,6 +185,9 @@ struct SiteDatabasesSection: View {
             return (project, TestDatabaseCheck.check(projectFolder: project))
         }.value
         let found = await model.siteDatabases(of: site)
+        // The answer of the list above is in the cache of nexusd now, so this one does not start PHP again.
+        let places = await model.restorePointPlaces(host: site.host, workspace: nil)
+        files = ((try? places.get()) ?? []).filter { $0.kind == nil }
         (projectFolder, tests) = await check
 
         if tests?.usesDevelopmentDatabase != true {

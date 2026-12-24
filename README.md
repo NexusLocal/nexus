@@ -109,6 +109,8 @@ error details. Webhooks still reach the site. [How sharing works](#-share-a-site
   Redis, DNS and mail. Choose the versions that you need.
 - 🛡️ **Security fixes by themselves.** Nexus checks daily for updates of PHP, Node, the databases and
   the other packages. A fix in the same version line installs by itself.
+- ⏪ **Restore points for each database.** Nexus saves one before `php artisan migrate:fresh`, so you can
+  go back. [How restore points work](#go-back-to-an-earlier-state-of-a-database)
 - 📬 **A mail inbox for every site.** No test mail ever reaches a real customer.
 - ✨ **A new site in one click.** Laravel, WordPress, Next.js, Nuxt, Vite or Astro.
 - 🚚 **Move to Nexus in one click.** From Laravel Herd, Laravel Valet or Local. The old app stays as it is.
@@ -410,11 +412,34 @@ nexus db import ~/Downloads/shop.sql.gz   # into the database of the site in thi
 ```
 
 Nexus reads the other server and changes nothing on it. A database that exists changes only after
-your choice. Nexus then puts a copy of the old database in the trash first. The default account of a
+your choice. Nexus then saves a restore point of the old database first. The default account of a
 new instance is `root` without a password.
 
 Each MongoDB runs as a replica set of one server. So transactions work, for example
 `DB::transaction` of Laravel and the nested writes of Prisma.
+
+The packages of PHP also have `sqlsrv` and `pdo_sqlsrv` for Microsoft SQL Server. Turn them on on the
+PHP screen. They need the ODBC driver of Microsoft:
+`brew install microsoft/mssql-release/msodbcsql18`.
+
+## Go back to an earlier state of a database
+
+A restore point is a copy of one database at one moment. Save one before you try something, and go
+back to it with one click. Nexus first saves the state of now. So you can always undo it. The … button
+of a database has the restore points and the export.
+
+```sh
+nexus db point save "Before the upgrade"
+nexus db point restore                    # goes back to the newest restore point
+nexus db export shop                      # a file that also loads without Nexus
+```
+
+Nexus also saves a restore point by itself before a command that empties the database, for example
+`php artisan migrate:fresh` or `wp db reset`. This works when Add Nexus to PATH is on, or when the
+command starts with `nexus`. Settings > Databases has the choices, also for a restore point every
+day.
+
+It works for MySQL, MariaDB, PostgreSQL, MongoDB and SQLite.
 
 ## Command line
 

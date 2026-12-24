@@ -1700,7 +1700,11 @@ extension NexusEngine {
             await signalPHP(line: line, SIGUSR2)
         }
 
-        let message = "\(EnglishList.joined(changed.sorted())) \(enabled ? "on" : "off") for PHP \(line). Other PHP versions do not change."
+        var message = "\(EnglishList.joined(changed.sorted())) \(enabled ? "on" : "off") for PHP \(line). Other PHP versions do not change."
+
+        if enabled, let missing = SQLServerDriver.missingText(enabled: Set(changed)) {
+            message += " \(missing)"
+        }
 
         // The Xdebug switch changes the sockets of nginx and Apache and the PHP-FPM with Xdebug. A
         // web error without a relation to Xdebug does not stop the switch. nginx and Apache then

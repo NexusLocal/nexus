@@ -12,6 +12,7 @@ struct NotificationTargetTests {
         .site(host: "shop.test"),
         .oldWorkspaces(site: "shop.test"),
         .publicLink(host: "shop.test"),
+        .file(path: "/Users/ann/Downloads/shop-2026-12-24.sql.gz"),
     ]
 
     @Test(arguments: targets)

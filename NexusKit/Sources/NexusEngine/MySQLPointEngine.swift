@@ -193,5 +193,5 @@ struct MySQLPointEngine: PointEngine {
 }
 
 struct RestorePointDamaged: Error, CustomStringConvertible {
-    let description = "The file of this restore point is damaged or gone."
+    let description = RestorePointText.damagedFile
 }

@@ -11,6 +11,8 @@ public enum NotificationTarget: Hashable, Sendable {
     case site(host: String)
     case oldWorkspaces(site: String)
     case publicLink(host: String)
+    // A click shows the file in Finder.
+    case file(path: String)
 
     private static let targetKey = "target"
     private static let siteKey = "site"
@@ -21,6 +23,7 @@ public enum NotificationTarget: Hashable, Sendable {
     private static let tagKey = "tag"
     private static let oldWorkspacesKey = "oldWorkspaces"
     private static let publicLinkKey = "publicLink"
+    private static let fileKey = "file"
 
     public init?(userInfo: [AnyHashable: Any]) {
         func value(_ key: String) -> String? {
@@ -74,6 +77,12 @@ public enum NotificationTarget: Hashable, Sendable {
             }
 
             self = .publicLink(host: host)
+        case Self.fileKey:
+            guard let path = value(Self.fileKey) else {
+                return nil
+            }
+
+            self = .file(path: path)
         default:
             return nil
         }
@@ -97,6 +106,8 @@ public enum NotificationTarget: Hashable, Sendable {
             return [Self.targetKey: Self.oldWorkspacesKey, Self.siteKey: host]
         case .publicLink(let host):
             return [Self.targetKey: Self.publicLinkKey, Self.siteKey: host]
+        case .file(let path):
+            return [Self.targetKey: Self.fileKey, Self.fileKey: path]
         }
     }
 }

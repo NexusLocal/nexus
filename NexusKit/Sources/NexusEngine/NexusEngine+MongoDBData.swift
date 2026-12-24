@@ -284,8 +284,7 @@ extension NexusEngine {
             throw DatabaseTargetExists(description: "\(name) exists on \(server) already. Add --replace-tables or --replace-database, or load the dump into another database with --into.")
         }
 
-        let trashCopy = exists ? try await writeMongoDBDump(of: name, as: ownName, at: address, instance: instance, workspace: workspace) : nil
-        let keptCopy = trashCopy.map { " Nexus put a copy of the old \(name) in the trash: \($0.lastPathComponent)." } ?? ""
+        let savedText = exists ? try await saveBeforeReplacing(name, on: request.target, with: fileName) : ""
 
         if exists, request.existing == .replaceDatabase {
             try await dropMongoDBDatabase(name, at: address)
@@ -304,7 +303,7 @@ extension NexusEngine {
 
         do {
             try await runTask(.importDump(file: fileName, instance: instance, name: name), progress: progress, stopped: {
-                exists ? "The import of \(shownName) stopped. \(name) can be incomplete.\(keptCopy)" : "The import of \(shownName) stopped. \(server) has no database \(name)."
+                exists ? "The import of \(shownName) stopped. \(name) can be incomplete.\(savedText)" : "The import of \(shownName) stopped. \(server) has no database \(name)."
             }) { progress in
                 try await CommandRunner.pipe(reader, into: restore) { data in
                     progress.update { $0.completed += Int64(data.count) }
@@ -316,16 +315,16 @@ extension NexusEngine {
                 throw error
             }
 
-            throw RuntimeError.unsupported("The dump did not load completely. \(ErrorText.plain(error))\(keptCopy)")
+            throw RuntimeError.unsupported("The dump did not load completely. \(ErrorText.plain(error))\(savedText)")
         }
 
         switch request.existing {
         case nil:
             return .done(message: "\(shownName) is loaded into the new database \(name) on \(server).")
         case .replaceTables:
-            return .done(message: "\(shownName) is loaded into \(name) on \(server). The collections of the dump replaced their old collections. The other collections stay as they were.\(keptCopy)")
+            return .done(message: "\(shownName) is loaded into \(name) on \(server). The collections of the dump replaced their old collections. The other collections stay as they were.\(savedText)")
         case .replaceDatabase:
-            return .done(message: "\(shownName) replaced the database \(name) on \(server).\(keptCopy)")
+            return .done(message: "\(shownName) replaced the database \(name) on \(server).\(savedText)")
         }
     }
 
@@ -442,7 +441,7 @@ extension NexusEngine {
         let task = TaskWork.copyDatabase(database: database, instance: request.instance, name: name)
         let stopped = { @Sendable in
             dropped.withLock { $0 }
-                ? "The copy of \(database) stopped. \(request.instance) has no database \(name) now, because the copy dropped the old one first."
+                ? "The copy of \(database) stopped. \(request.instance) has no database \(name) now, because the copy dropped the old one first. Nexus saved a restore point of the old \(name) before that."
                 : "The copy of \(database) stopped. \(request.instance) did not change."
         }
 
@@ -460,6 +459,7 @@ extension NexusEngine {
                 }
 
                 if replaces {
+                    _ = try await self.saveBeforeReplacing(name, on: .instance(request.instance), with: database)
                     try await self.dropMongoDBDatabase(name, tools: tools)
                     dropped.withLock { $0 = true }
                 }
@@ -489,7 +489,7 @@ extension NexusEngine {
         let login = account.password.isEmpty ? "No login is needed." : "Log in with the user \(account.user) and the password \(account.password)."
 
         return """
-            \(database) is copied to \(request.instance) as \(name), with \(Count.text(copied.count, "collection")).
+            \(database) is copied to \(request.instance) as \(name), with \(Count.text(copied.count, "collection")).\(replaces ? " Nexus saved a restore point of the old \(name) first." : "")
             Connect to port \(port) on 127.0.0.1. \(login)
             """
     }

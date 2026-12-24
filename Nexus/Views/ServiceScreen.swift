@@ -1,5 +1,6 @@
 import AppKit
 import NexusCore
+import NexusIPC
 import SwiftUI
 
 struct ServiceScreen: View {
@@ -481,6 +482,8 @@ private struct PHPSections: View {
             Text("An extension is on for every site that uses \(service.name). Click a name to see what it does.")
         }
 
+        SQLServerDriverSection(service: service)
+
         CustomLinesSection(
             title: "Custom settings",
             saveTitle: "Save and restart",
@@ -501,6 +504,44 @@ private struct PHPSections: View {
     }
 }
 
+// The user installs the driver in a terminal. So the notice looks again when Nexus comes to the front.
+private struct SQLServerDriverSection: View {
+    let service: ServiceVersion
+    @State private var isInstalled = Self.check()
+
+    private static func check() -> Bool {
+        #if DEBUG
+        if DebugLaunch.hidesSQLServerDriver {
+            return false
+        }
+        #endif
+
+        return SQLServerDriver.isInstalled
+    }
+
+    private var missingText: String? {
+        SQLServerDriver.missingText(enabled: Set(service.toggles.filter(\.enabled).map(\.name)), isInstalled: isInstalled)
+    }
+
+    var body: some View {
+        Group {
+            if let missingText {
+                Section {
+                } footer: {
+                    WarningBanner(title: SQLServerDriver.missingTitle, message: missingText) {
+                        Button("Copy command") {
+                            copyToPasteboard(SQLServerDriver.installCommand)
+                        }
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            isInstalled = Self.check()
+        }
+    }
+}
+
 private struct DatabaseSections: View {
     @Environment(AppModel.self) private var model
     @Binding var service: ServiceVersion
@@ -514,6 +555,33 @@ private struct DatabaseSections: View {
 
     private func row(of database: DatabaseItem) -> NotificationTarget {
         .database(instance: service.id, name: database.name)
+    }
+
+    // The menu is the one of the Site screen. The design is "Service Databases Section · Restore
+    // points" in nexus.pen.
+    private func databaseRow(_ database: DatabaseItem) -> some View {
+        let place = RestorePointPlace(target: .server(.instance(service.id), database: database.name), kind: service.kind.databaseKind)
+        let work = model.work(on: place.target)
+
+        return HStack(spacing: 10) {
+            Image(systemName: "cylinder")
+                .foregroundStyle(.secondary)
+            MonoText(database.name)
+            Spacer()
+            Text(database.usedBy ?? "No site")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: 150, alignment: .leading)
+                .help(database.usedBy.map { "Used by \($0)" } ?? "")
+            Text(work?.shortText ?? (model.savedTargets.contains(place.target.key) ? "Saved" : database.size ?? ""))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(width: 110, alignment: .trailing)
+            OpenDatabaseButton(kind: service.kind, url: service.databaseURL(database.name))
+                .disabled(work?.kind == .goingBack)
+            DatabaseMenu(place: place, site: database.site)
+        }
     }
 
     // A click on the notification of a done import shows the row of the database (owner,
@@ -572,23 +640,8 @@ private struct DatabaseSections: View {
             }
 
             ForEach(databases) { database in
-                HStack(spacing: 10) {
-                    Image(systemName: "cylinder")
-                        .foregroundStyle(.secondary)
-                    MonoText(database.name)
-                    Spacer()
-                    Text(database.usedBy ?? "")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: 160, alignment: .leading)
-                        .help(database.usedBy.map { "Used by \($0)" } ?? "")
-                    Text(database.size ?? "")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 64, alignment: .trailing)
-                    OpenDatabaseButton(kind: service.kind, url: service.databaseURL(database.name))
-                }
-                .rowMark(row(of: database), marked: model.markedRow)
+                databaseRow(database)
+                    .rowMark(row(of: database), marked: model.markedRow)
             }
         } header: {
             HStack {

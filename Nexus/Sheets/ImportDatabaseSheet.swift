@@ -38,7 +38,6 @@ struct ImportDatabaseSheet: View {
     @State private var dumpProblem: String?
     @State private var inspecting = false
     @State private var existing: DumpExisting?
-    @State private var trashDays = 7
     // The name of the copy that this sheet started. The sample data has no copy.
     @State private var startedName: String?
     @State private var sampleImporting = false
@@ -255,7 +254,7 @@ struct ImportDatabaseSheet: View {
                     Text("Into")
                 } footer: {
                     if usesDumpFile, dumpReady {
-                        DumpSummary(name: trimmedName, info: dumpInfo, existing: existing, trashDays: trashDays, item: item)
+                        DumpSummary(name: trimmedName, info: dumpInfo, existing: existing, restorePointDays: model.restorePointSettings.days, item: item)
                     }
                 }
             }
@@ -394,9 +393,6 @@ struct ImportDatabaseSheet: View {
         }
         .task(id: inspectionKey) {
             await inspectDump()
-        }
-        .task {
-            await loadTrashDays()
         }
     }
 
@@ -565,10 +561,6 @@ struct ImportDatabaseSheet: View {
             dumpInfo = nil
             dumpProblem = problem.message
         }
-    }
-
-    private func loadTrashDays() async {
-        trashDays = await model.dumpDays()
     }
 
     // A port and a user that the user did not change follow the kind of the instance.
@@ -756,7 +748,7 @@ private struct DumpSummary: View {
     let name: String
     let info: DumpInfo?
     let existing: DumpExisting?
-    let trashDays: Int
+    let restorePointDays: Int
     // table, or collection for MongoDB.
     let item: String
 
@@ -833,7 +825,7 @@ private struct DumpSummary: View {
     }
 
     private var copyLine: some View {
-        line("archivebox", "Nexus first puts a copy of \(name) in the trash. You can restore it for \(trashDays) days.")
+        line("clock.arrow.circlepath", "Nexus saves a restore point of \(name) first. You can go back to it for \(Count.text(restorePointDays, "day")).")
     }
 
     private func line(_ symbol: String, _ text: String, color: Color = .secondary) -> some View {
@@ -854,8 +846,33 @@ struct ImportProgress: View {
     let task: TaskInfo?
     var goesOn = "You can close this sheet. The import goes on."
 
-    private var loadsDump: Bool {
-        if case .importDump = task?.work {
+    private var start: String {
+        switch task?.work {
+        case .importDump: "Starting the import"
+        case .goBack: "Starting to go back"
+        case .saveRestorePoint: "Saving the state of now"
+        default: "Starting the copy"
+        }
+    }
+
+    private var verb: String {
+        switch task?.work {
+        case .importDump, .goBack: "Loading"
+        case .saveRestorePoint: "Saving"
+        default: "Copying"
+        }
+    }
+
+    private var totalIsAnEstimate: Bool {
+        switch task?.work {
+        case .importDump, .goBack: false
+        default: true
+        }
+    }
+
+    // Going back is mostly a matter of seconds.
+    private var showsSeconds: Bool {
+        if case .goBack = task?.work {
             return true
         }
 
@@ -889,17 +906,16 @@ struct ImportProgress: View {
 
     private var amount: String {
         guard let task, task.completed > 0 else {
-            return loadsDump ? "Starting the import" : "Starting the copy"
+            return start
         }
 
         let done = task.completed.formatted(.byteCount(style: .file))
-        let verb = loadsDump ? "Loading" : "Copying"
 
         guard let total = task.total, total >= task.completed else {
             return "\(verb) \(done)"
         }
 
-        return loadsDump ? "\(verb) \(done) of \(total.formatted(.byteCount(style: .file)))" : "\(verb) \(done) of about \(total.formatted(.byteCount(style: .file)))"
+        return "\(verb) \(done) of \(totalIsAnEstimate ? "about " : "")\(total.formatted(.byteCount(style: .file)))"
     }
 
     private var timeLeft: String? {
@@ -914,6 +930,10 @@ struct ImportProgress: View {
 
         let seconds = Double(total - task.completed) / (Double(task.completed) / elapsed)
         let minutes = Int((seconds / 60).rounded())
+
+        if showsSeconds, seconds < 60 {
+            return "About \(Count.text(max(1, Int(seconds.rounded())), "second")) left"
+        }
 
         switch minutes {
         case 0: return "Less than a minute left"

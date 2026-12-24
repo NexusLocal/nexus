@@ -67,6 +67,11 @@ struct DatabaseItem: Identifiable {
     let size: String?
 
     var id: String { name }
+
+    // The host of the site when one site uses the database.
+    var site: String? {
+        usedBy.flatMap { $0.contains(", ") ? nil : $0 }
+    }
 }
 
 struct ToggleItem: Identifiable {

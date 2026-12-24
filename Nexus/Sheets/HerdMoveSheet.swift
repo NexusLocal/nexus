@@ -417,7 +417,7 @@ private struct HerdMovePlanSections: View {
         let existing = plan.databases.filter { $0.exists(on: choices.line(of: $0)) }.map(\.name)
 
         if !existing.isEmpty {
-            sentences.append("Nexus has \(EnglishList.joined(existing)) already. Keep is the default: the database in Nexus stays as it is, and the move copies nothing into it. Replace first puts the copy in Nexus in the trash. You can restore it for 7 days.")
+            sentences.append("Nexus has \(EnglishList.joined(existing)) already. Keep is the default: the database in Nexus stays as it is, and the move copies nothing into it. Replace first saves a restore point of the copy in Nexus. You can go back to it for \(Count.text(model.restorePointSettings.days, "day")).")
         }
 
         let unused = plan.databases.filter(\.isOffByDefault).map(\.name)

@@ -25,7 +25,12 @@ import NexusIPC
 // the move from Herd. --herd-notice move|moved|finish|runs-again shows its notice on the Overview. Both need
 // --sample.
 // --move-source valet or local shows the same for the move from Valet or Local.
+// --sheet restore-points --restore-points list|empty|going-back|saving|done|damaged|full|workspace opens a
+// state of the restore points of shop. --no-sql-server-driver shows the notice about the driver of
+// Microsoft on the PHP screen. Both need --sample.
 enum DebugLaunch {
+    static let hidesSQLServerDriver = CommandLine.arguments.contains("--no-sql-server-driver")
+
     // A check of the look does not get the first run on top of the screen that it checks.
     static var checksTheLook: Bool {
         ["--sample", "--screen", "--sheet", "--settings", "--appearance", "--version", "--alert", "--agents-notice", "--notification", "--waits-for-nexusd"].contains(where: CommandLine.arguments.contains)
@@ -132,6 +137,8 @@ enum DebugLaunch {
                 model.showSampleHerdMove(value(of: "--herd-move") ?? "review", source: sampleMoveSource)
             }
             model.sheet = .moveFromHerd
+        case "restore-points":
+            model.sheet = .restorePoints(model.showSampleRestorePoints(value(of: "--restore-points") ?? "list"))
         default: break
         }
     }

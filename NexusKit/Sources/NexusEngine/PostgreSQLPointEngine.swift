@@ -188,7 +188,7 @@ struct PostgreSQLPointEngine: PointEngine {
         defer { closing.cancel() }
 
         // The statement goes on after a stop of the task, because a half swap does not exist.
-        try await Task { try await client.query(sql) }.value
+        _ = try await Task { try await client.query(sql) }.value
     }
 
     private func copy(_ source: String, to target: String) async throws {

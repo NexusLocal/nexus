@@ -39,6 +39,13 @@ struct WorkspaceRowMenu: View {
 
         Divider()
 
+        if workspace.databases?.isEmpty == false {
+            Button("Restore points…", systemImage: "clock.arrow.circlepath") {
+                model.sheet = .restorePoints(.workspace(site: site.host, name: workspace.name))
+            }
+            .disabled(model.isRemoving(workspace))
+        }
+
         // The link of the workspace (group 4, 4g).
         if let link = workspace.share, link.state.isActive {
             Button("Stop Public Link", systemImage: PublicLinkMark.systemImage) {
@@ -62,7 +69,7 @@ struct WorkspaceRowMenu: View {
 }
 
 // The "..." button at the end of a workspace row. The design is "Site Workspaces Section · Rows
-// and menu" in nexus.pen. The row has no room for the title of MoreMenu, so it shows only the icon.
+// and menu" in nexus.pen.
 struct WorkspaceMenuButton: View {
     let workspace: WorkspaceInfo
     let site: SiteItem
@@ -71,9 +78,6 @@ struct WorkspaceMenuButton: View {
         MoreMenu {
             WorkspaceRowMenu(workspace: workspace, site: site)
         }
-        .labelStyle(.iconOnly)
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .fixedSize()
+        .rowMenuStyle()
     }
 }

@@ -33,8 +33,7 @@ extension NexusEngine {
 
     // The sheet shows "Nexus has it" for a database that a running server of Nexus has already
     // (decision 2 of group 12). A stopped server is not started for this. The move then finds the
-    // database at the copy and keeps it. Replace puts a dump in the trash first, and only the SQL
-    // servers have that dump. So a MongoDB database is always kept.
+    // database at the copy and keeps it. A MongoDB database is always kept.
     func markingExistingDatabases(_ plan: HerdMovePlan) async -> HerdMovePlan {
         var result = plan
 

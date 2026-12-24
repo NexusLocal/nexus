@@ -27,6 +27,7 @@ extension NexusEngineTests {
         let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory))
         try paths.createFolders()
 
+        try linkTestCommand(in: paths)
         try installLinked("mongodb", line: "8.0", bin: URL(filePath: try #require(Self.realMongod)).deletingLastPathComponent(), paths: paths)
         try installLinked(MongoDBToolsPackage.name, line: MongoDBToolsPackage.line, bin: URL(filePath: try #require(Self.realMongoDBTools)).appending(path: "bin"), paths: paths)
 
@@ -66,7 +67,7 @@ extension NexusEngineTests {
             let imported = await engine.handle(.importDump(DumpImport(file: archive.path(percentEncoded: false), target: .instance(id), name: "imported")))
             let refused = await engine.handle(.importDump(DumpImport(file: archive.path(percentEncoded: false), target: .instance(id), name: "imported")))
             let replaced = await engine.handle(.importDump(DumpImport(file: archive.path(percentEncoded: false), target: .instance(id), name: "imported", existing: .replaceDatabase)))
-            let trash = (try? FileManager.default.contentsOfDirectory(atPath: paths.trash.path(percentEncoded: false))) ?? []
+            let points = await engine.handle(.restorePoints(.server(.instance(id), database: "imported")))
             let copied = await engine.handle(.copyDatabase(DatabaseCopy(source: DatabaseServer(port: port, account: DatabaseAccount(user: "", password: ""), url: "mongodb://127.0.0.1:\(port)/shop"), database: "shop", instance: id, name: "copied")))
             let missingSource = DatabaseServer(port: port, account: DatabaseAccount(user: "", password: ""), url: "mongodb://127.0.0.1:\(port)")
             let refusedCopy = await engine.handle(.copyDatabase(DatabaseCopy(source: missingSource, database: "missing", instance: id, name: "copied", replace: true)))
@@ -112,7 +113,11 @@ extension NexusEngineTests {
             if case .done = imported {} else { Issue.record("the import failed: \(imported)") }
             if case .failure = refused {} else { Issue.record("the second import did not stop: \(refused)") }
             if case .done = replaced {} else { Issue.record("the replace failed: \(replaced)") }
-            #expect(trash.contains { $0.hasSuffix("-\(id)-imported.archive.gz") })
+            if case .restorePoints(let list) = points {
+                #expect(list.points.map(\.name) == ["Before the import of shop.archive.gz"])
+            } else {
+                Issue.record("no restore points: \(points)")
+            }
             if case .done = copied {} else { Issue.record("the copy failed: \(copied)") }
             if case .failure = refusedCopy {} else { Issue.record("a copy of a missing database did not stop: \(refusedCopy)") }
 

@@ -741,6 +741,8 @@ private struct DatabasesSettings: View {
             } footer: {
                 Text("\"Open\" uses this app. The arrow next to \"Open\" shows the other apps. With \"None\", a database shows \"Copy URL\" instead of \"Open\".")
             }
+
+            RestorePointSettingsSection()
         }
         .formStyle(.grouped)
         .settingsTabHeight()
@@ -754,6 +756,102 @@ private struct DatabasesSettings: View {
                 model.findApps()
             }
         }
+    }
+}
+
+// The design is the section "Restore points" of "Settings Databases" in nexus.pen, and "Settings
+// Databases · Restore points" for the two texts that do not always show.
+private struct RestorePointSettingsSection: View {
+    private static let dayChoices = [1, 3, 7, 14, 30]
+
+    @Environment(AppModel.self) private var model
+
+    private var settings: RestorePointSettings {
+        model.restorePointSettings
+    }
+
+    private var summary: String {
+        let list = RestorePointList(points: model.restorePoints)
+        return "\(Count.text(list.points.count, "restore point")) · \(list.bytes.formatted(.byteCount(style: .file)))"
+    }
+
+    private func setting<Value>(_ path: WritableKeyPath<RestorePointSettings, Value>) -> Binding<Value> {
+        Binding(
+            get: { settings[keyPath: path] },
+            set: { value in
+                var changed = settings
+                changed[keyPath: path] = value
+                model.setRestorePointSettings(changed)
+            }
+        )
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Save before a command that empties a database", isOn: setting(\.beforeEmptying))
+            Toggle("Save before each php artisan migrate", isOn: setting(\.beforeMigrating))
+            Toggle("Save every day", isOn: setting(\.everyDay))
+
+            Picker("Keep the restore points of Nexus for", selection: setting(\.days)) {
+                ForEach(Set(Self.dayChoices + [settings.days]).sorted(), id: \.self) { days in
+                    Text(Count.text(days, "day")).tag(days)
+                }
+            }
+
+            LabeledContent("All restore points") {
+                HStack {
+                    Text(summary)
+                        .foregroundStyle(.secondary)
+                        .rowValue()
+
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.open(NexusPaths.standard.restorePoints)
+                    }
+                    .disabled(model.restorePoints.isEmpty)
+                }
+            }
+            .labeledContentStyle(.rowValue)
+        } header: {
+            Text("Restore points")
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                if model.pathSetting == .off, settings.beforeEmptying || settings.beforeMigrating {
+                    pathWarning
+                }
+
+                if settings.everyDay {
+                    Text("Once a day, Nexus saves the development database of each site that runs, but only when it changed. It does not save the databases of workspaces.")
+                }
+
+                Text("Commands such as php artisan migrate:fresh and wp db reset empty a database. Nexus saves first when \"Add Nexus to PATH\" is on, or when the command starts with nexus. It never does this for a test database or in a workspace. A restore point that you save yourself stays until you remove it.")
+            }
+        }
+        .toggleStyle(.switch)
+        .task {
+            model.readPathSetting()
+            await model.loadRestorePointSettings()
+        }
+    }
+
+    private var pathWarning: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Color.statusOrange)
+
+            Text("Your terminal does not use the PHP of Nexus. So Nexus only saves first when a command starts with nexus, for example nexus php artisan migrate:fresh.")
+                .font(.body)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 12)
+
+            Button("Add Nexus to PATH") {
+                model.setAddToPath(true)
+            }
+            .fixedSize()
+        }
+        .padding(10)
+        .background(Color.warningBackground, in: .rect(cornerRadius: 8))
     }
 }
 

@@ -80,8 +80,11 @@ struct MainWindow: View {
                 ShareSheet(host: host)
             case .moveFromHerd:
                 HerdMoveSheet()
+            case .restorePoints(let scope):
+                RestorePointsSheet(scope: scope)
             }
         }
+        .finishedExportAlert(model)
         .alert(model.windowFailure?.title ?? "", isPresented: showsFailure, presenting: model.windowFailure) { failure in
             FailureAlertButtons(failure: failure, place: .window)
         } message: { failure in

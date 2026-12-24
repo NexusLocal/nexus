@@ -115,6 +115,15 @@ extension NexusEngine {
         }
     }
 
+    // An import or a copy that replaces data has the reservation of the database already. It changes
+    // nothing when this save fails.
+    func saveBeforeReplacing(_ database: String, on server: DatabaseTarget, with source: String) async throws -> String {
+        let target = RestorePointTarget.server(server, database: database)
+        _ = try await inTurn(target) { try await self.save(target, name: nil, reason: .dumpImport(file: source), site: nil) }
+
+        return " Nexus saved a restore point of the old \(database) first."
+    }
+
     private func release(_ reserved: String?) {
         if let reserved {
             copyTargets.remove(reserved)
@@ -575,7 +584,7 @@ extension NexusEngine {
             return
         }
 
-        throw RuntimeError.unsupported("There is not enough disk space. \(work) needs about \(Self.size(needed)), and \(Self.size(free)) is free.")
+        throw RuntimeError.unsupported("\(RestorePointText.notEnoughSpace) \(work) needs about \(Self.size(needed)), and \(Self.size(free)) is free.")
     }
 
     static func size(_ bytes: Int64) -> String {

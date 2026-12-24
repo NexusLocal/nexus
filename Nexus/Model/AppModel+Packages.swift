@@ -372,6 +372,12 @@ extension AppModel {
             return "Saving a dump of \(name)\(workspace.map { " of \($0)" } ?? "")"
         case .importDump(let file, let instance, let name):
             return "Loading \(file) into \(name) on \(service(instance)?.name ?? instance)"
+        case .saveRestorePoint(_, let name, let target):
+            return "Saving the restore point \"\(name)\" of \(target.displayName)"
+        case .goBack(_, let name, let target):
+            return "Going back to \"\(name)\" in \(target.displayName)"
+        case .exportDatabase(let name, _, let file):
+            return "Exporting \(name) to \((file as NSString).lastPathComponent)"
         case .createSite(let name, let template):
             return "Creating \(name) with \(template.displayName)"
         case .importSite(let name):
@@ -391,6 +397,12 @@ extension AppModel {
             title(of: task)
         case .importDump(_, _, let name):
             "Importing \(name)"
+        case .saveRestorePoint(_, _, let target):
+            "Saving \(target.displayName)"
+        case .goBack(_, _, let target):
+            "Going back in \(target.displayName)"
+        case .exportDatabase(let name, _, _):
+            "Exporting \(name)"
         case .createSite(let name, _):
             "Creating \(name)"
         case .importSite(let name):

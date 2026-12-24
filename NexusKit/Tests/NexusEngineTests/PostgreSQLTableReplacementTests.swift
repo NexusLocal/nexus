@@ -208,6 +208,7 @@ extension NexusEngineTests {
         let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory))
         try paths.createFolders()
         try linkRealRuntimes(in: paths, ["postgresql/18"])
+        try linkTestCommand(in: paths)
 
         var state = EngineState()
         state.ports[id] = freePort()
@@ -329,8 +330,10 @@ extension NexusEngineTests {
             #expect(try await client.query("SELECT count(*) FROM information_schema.columns WHERE table_name = 'kept'", database: "base") == "1")
             #expect(try await client.query("SELECT convert_from(lo_get(4242), 'UTF8')", database: "largeobject") == "new")
 
+            // The restore point before the import closes the connections to a database of PostgreSQL 18. A
+            // database with an unlogged table gets a dump, and its connections stay.
             try await client.query("CREATE DATABASE locked")
-            try await client.query(same, database: "locked")
+            try await client.query("\(same) CREATE UNLOGGED TABLE cache (id int)", database: "locked")
             let lock = Task { try await client.query("BEGIN; LOCK TABLE users IN ACCESS SHARE MODE; SELECT pg_sleep(12)", database: "locked") }
             while try await client.query("SELECT count(*) FROM pg_stat_activity WHERE datname = 'locked' AND query LIKE '%pg_sleep%' AND pid <> pg_backend_pid()") != "1" {
                 try await Task.sleep(for: .milliseconds(100))

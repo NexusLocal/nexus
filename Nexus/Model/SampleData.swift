@@ -10,6 +10,7 @@ extension AppModel {
         model.siteEntries = sampleSites
         model.services = sampleServices
         model.packages = samplePackages
+        model.restorePoints = sampleRestorePoints()
         model.activities = [
             ActivityItem(title: "Importing foo_platform into MySQL 8.0", shortTitle: "Importing foo_platform", progress: 0.62),
             ActivityItem(title: "Downloading PostgreSQL 18", shortTitle: "Downloading PostgreSQL 18", progress: 0.48),
@@ -992,6 +993,9 @@ extension AppModel {
             ToggleItem(name: "gmp", enabled: true, help: "Calculates with whole numbers of any size. Some packages for encryption use it."),
             ToggleItem(name: "memcached", enabled: false, help: "Connects to a memcached server. Laravel can use it for the cache and sessions. Nexus has no memcached server. It needs igbinary."),
             ToggleItem(name: "mongodb", enabled: false, help: "Connects to a MongoDB server, for example a MongoDB of Nexus. mongodb/laravel-mongodb needs it."),
+            ToggleItem(name: "sqlsrv", enabled: true, help: "Connects to Microsoft SQL Server with the sqlsrv_ functions. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)"),
+            ToggleItem(name: "pdo_sqlsrv", enabled: true, help: "Connects PDO and Laravel to Microsoft SQL Server. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)"),
+            ToggleItem(name: "tidy", enabled: false, help: "Repairs and cleans HTML with HTML Tidy."),
             ToggleItem(name: "xdebug", enabled: false, help: "Step debugger. Only a request that starts a debug session uses Xdebug, for example with the browser extension Xdebug helper. Other requests stay fast. nexus debug runs one command with Xdebug."),
             ToggleItem(name: "pcov", enabled: false, help: "Measures code coverage for tests. It is faster than Xdebug for coverage."),
         ]

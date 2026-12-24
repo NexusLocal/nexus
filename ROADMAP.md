@@ -5,14 +5,15 @@ the work starts.
 
 ## Planned
 
-1. **Export a database and restore points:** save a database as a file, and go back to an earlier
-   moment.
-2. **Go:** sites in Go with their own domain and HTTPS, also Laravel Go.
-3. **Rust:** sites in Rust with their own domain and HTTPS, also Laravel Rust.
+1. **Go:** sites in Go with their own domain and HTTPS, also Laravel Go.
+2. **Rust:** sites in Rust with their own domain and HTTPS, also Laravel Rust.
 
 See [Ideas](#ideas) to send a wish.
 
 ## Done recently
+
+- **1.8.0:** restore points for each database, also before `php artisan migrate:fresh`, an export of a
+  database as a file, and the PHP extensions for Microsoft SQL Server and Tidy.
 
 - **1.7.0:** the HTTP calls of each request in the dump viewer, with their headers, their data, their
   answer and their time.

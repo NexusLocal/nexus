@@ -1,3 +1,4 @@
+import AppKit
 import NexusCore
 import NexusMail
 
@@ -48,6 +49,8 @@ extension AppModel {
             }
 
             selection = .site(place.site)
+        case .file:
+            break
         }
 
         switch target {
@@ -63,6 +66,8 @@ extension AppModel {
             // the Site screen.
             markedRow = target
             sheet = .oldWorkspaces(host: host)
+        case .file(let path):
+            NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
         case .site, .service, .mail:
             break
         }

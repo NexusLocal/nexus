@@ -399,7 +399,7 @@ extension NexusEngine {
     }
 
     // A database that Nexus has already stays as it is, unless the user chose Replace (decision 2
-    // of group 12). Replace first puts a dump of the copy in Nexus in the trash.
+    // of group 12). Replace first saves a restore point of the copy in Nexus.
     func herdMoveDatabases(_ plan: HerdMovePlan, replacing replaced: Set<String> = [], log: URL, record: HerdMoveRecord) async throws {
         for database in plan.databases {
             guard let line = database.line, let id = ServiceID.of(package: database.kind, line: line) else {
@@ -424,7 +424,7 @@ extension NexusEngine {
             Self.appendLine("$ nexus db copy \(database.name) --to \(id) --from-port \(database.port.map(String.init) ?? "-")\(replaces ? " --replace" : "")", to: log)
 
             do {
-                Self.appendLine(try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name, replace: replaces), trashingOld: true), to: log)
+                Self.appendLine(try await copyDatabase(DatabaseCopy(source: source, database: database.name, instance: id, name: database.name, replace: replaces)), to: log)
                 record.update { $0.copied[database.id] = id }
                 record.done("The database \(database.name) on \(Self.packageTitle(database.kind, line))\(replaces ? ", in place of the old copy" : "")")
             } catch is DatabaseTargetExists {

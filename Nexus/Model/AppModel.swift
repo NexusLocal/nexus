@@ -35,6 +35,7 @@ enum SheetKind: Identifiable {
     case share(host: String)
     // The move from Herd (group 9). The sheet shows the plan, the steps or the end of the move.
     case moveFromHerd
+    case restorePoints(RestorePointScope)
 
     var id: String {
         switch self {
@@ -47,6 +48,7 @@ enum SheetKind: Identifiable {
         case .oldWorkspaces(let host): "old-workspaces-\(host)"
         case .share(let host): "share-\(host)"
         case .moveFromHerd: "move-from-herd"
+        case .restorePoints(let scope): "restore-points-\(scope.id)"
         }
     }
 }
@@ -271,6 +273,16 @@ final class AppModel {
     var services: [ServiceVersion] = []
     var databaseLists: [String: [DatabaseItem]] = [:]
     var databaseListProblems: [String: String] = [:]
+    // The restore points of all databases, the newest first. The keys of the four lists below are
+    // RestorePointTarget.key. savedTargets shows "Restore point saved" for a moment. goingBack holds the
+    // point until nexusd answers. shownRestorePoints is the database that the open sheet shows.
+    var restorePoints: [RestorePoint] = []
+    var savedTargets: Set<String> = []
+    var goingBack: [String: RestorePoint] = [:]
+    var restorePointResults: [String: RestorePointResult] = [:]
+    var shownRestorePoints: String?
+    var restorePointSettings = RestorePointSettings()
+    var finishedExport: FinishedExport?
     var stoppedByStopAll: [String] = []
     var otherWebServers: [String] = []
     var hiddenWebServerNotice = Set(UserDefaults.standard.stringArray(forKey: AppPreference.hiddenWebServerNotice) ?? [])
@@ -471,6 +483,7 @@ final class AppModel {
         model.settingsDrafts = LinesDrafts()
         model.siteLinesDrafts = LinesDrafts()
         model.packages = []
+        model.restorePoints = []
         model.activities = []
         model.packagesChecked = ""
         model.mails = []
@@ -1203,6 +1216,10 @@ final class AppModel {
             show(list)
         case .event(.dumpChanges(let change)):
             show(change)
+        case .event(.restorePoints(let list)):
+            restorePoints = list.points
+            // nexusd sends the list at the start and after a change of the settings too.
+            Task { await loadRestorePointSettings() }
         case .unreachable(let reason):
             sitesSinceConnection = false
             nexusdProblem = nexusdWaitsForAllow ? nil : .unreachable(reason)
