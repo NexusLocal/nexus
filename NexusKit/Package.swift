@@ -52,11 +52,14 @@ let package = Package(
             .product(name: "SwiftASN1", package: "swift-asn1"),
         ]),
         .target(name: "NexusRuntime", dependencies: ["NexusCore", "NexusSupervisor"]),
+        // Reads, loads and writes dumps of MySQL and MariaDB. nexus load-dump and nexus pack-dump run it
+        // outside nexusd.
+        .target(name: "NexusSQL", dependencies: ["NexusCore", "NexusSupervisor"]),
         .target(name: "NexusSupervisor", dependencies: ["NexusCore"]),
         .target(name: "NexusIPC", dependencies: ["NexusCore", "NexusRuntime", "NexusSupervisor", "NexusMail"]),
         .target(name: "NexusLaravel", dependencies: ["NexusCore", "NexusSupervisor"]),
         .target(name: "NexusWorkspaces", dependencies: ["NexusCore", "NexusSupervisor"]),
-        .target(name: "NexusEngine", dependencies: ["NexusCore", "NexusRuntime", "NexusSupervisor", "NexusIPC", "NexusDNS", "NexusTLS", "NexusConfig", "NexusLaravel", "NexusWorkspaces", "NexusMail", "NexusDumps", "NexusMongoDB", "CBzip2"]),
+        .target(name: "NexusEngine", dependencies: ["NexusCore", "NexusRuntime", "NexusSupervisor", "NexusIPC", "NexusDNS", "NexusTLS", "NexusConfig", "NexusLaravel", "NexusWorkspaces", "NexusMail", "NexusDumps", "NexusMongoDB", "NexusSQL", "CBzip2"]),
         // The MCP server of nexus mcp, the tools that agents call, and the setup of each agent.
         // The app uses the setup and the settings of the agents.
         .target(name: "NexusMCP", dependencies: ["NexusCore", "NexusIPC", "NexusLaravel", "NexusMail", "NexusRuntime", "NexusSupervisor", "NexusWorkspaces"]),
@@ -65,8 +68,10 @@ let package = Package(
             "NexusIPC",
             "NexusMail",
             "NexusMCP",
+            "NexusSQL",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
         ]),
+        .testTarget(name: "NexusSQLTests", dependencies: ["NexusSQL", "NexusTestSupport"]),
         .testTarget(name: "NexusCoreTests", dependencies: ["NexusCore"]),
         .testTarget(name: "NexusCrashReportsTests", dependencies: [
             "NexusCrashReports",

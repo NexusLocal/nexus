@@ -27,6 +27,16 @@ public enum NexusCLI {
             exit(DumpFilterRun.run(Array(CommandLine.arguments.dropFirst(2))))
         }
 
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == LoadDumpRun.name {
+            signal(SIGPIPE, SIG_IGN)
+            exit(LoadDumpRun.run(Array(CommandLine.arguments.dropFirst(2))))
+        }
+
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == PackDumpRun.name {
+            signal(SIGPIPE, SIG_IGN)
+            exit(PackDumpRun.run(Array(CommandLine.arguments.dropFirst(2))))
+        }
+
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == HomebrewUninstall.name {
             exit(await HomebrewUninstall.ofThisProcess().run())
         }
