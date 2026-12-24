@@ -316,20 +316,11 @@ extension NexusEngine {
     }
 
     // A sync starts no server during an update or after "Stop all services". So a wait would end
-    // with a wrong reason.
-    func waitForServer(_ tools: DatabaseTools, port: Int) async throws {
-        guard !updatingServices.contains(tools.id) else {
-            throw RuntimeError.unsupported(Self.updateText(tools.id))
-        }
-
-        guard await !servicesAreStopped() else {
-            throw RuntimeError.unsupported(Self.servicesStoppedText)
-        }
-
-        // During a hand-over the gate listens on the port, so a probe would end at once (plan item
-        // 3e). After the hand-over the probe reaches the server itself.
-        if let problem = await serverGate.waitForHandOver(of: port) {
-            throw RuntimeError.unsupported(problem)
+    // with a wrong reason. Nexus itself starts a private server, for the clone of a restore point, so these
+    // reasons do not count for it.
+    func waitForServer(_ tools: DatabaseTools, port: Int, isPrivate: Bool = false) async throws {
+        if !isPrivate {
+            try await checkStart(of: tools, port: port)
         }
 
         let deadline = ContinuousClock.now + ServiceCatalog.workspaceServerStartTimeout
@@ -349,7 +340,23 @@ extension NexusEngine {
         }
 
         guard takesQueries else {
-            throw RuntimeError.unsupported("The database server of this workspace does not start on port \(port). See \(paths.log(tools.id).path(percentEncoded: false)).")
+            throw RuntimeError.unsupported("The database server of \(isPrivate ? "the restore point" : "this workspace") does not start on port \(port). See \(paths.log(tools.id).path(percentEncoded: false)).")
+        }
+    }
+
+    private func checkStart(of tools: DatabaseTools, port: Int) async throws {
+        guard !updatingServices.contains(tools.id) else {
+            throw RuntimeError.unsupported(Self.updateText(tools.id))
+        }
+
+        guard await !servicesAreStopped() else {
+            throw RuntimeError.unsupported(Self.servicesStoppedText)
+        }
+
+        // During a hand-over the gate listens on the port, so a probe would end at once (plan item
+        // 3e). After the hand-over the probe reaches the server itself.
+        if let problem = await serverGate.waitForHandOver(of: port) {
+            throw RuntimeError.unsupported(problem)
         }
     }
 

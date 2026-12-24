@@ -251,8 +251,15 @@ extension NexusEngine {
     // WP-CLI then ends without output. The command line PHP puts the environment in $_SERVER. So
     // wp-config.php sees HTTPS as on a request of the browser.
     private func wpCLICommand(_ php: InstalledRuntime, installed: [InstalledRuntime]) async throws -> ToolCommand {
-        var command = try await phpCommand(php, script: try Self.pathWithoutSpaces(for: try phar("wp-cli", title: "WP-CLI", in: installed), in: paths.pharLinks), settingsFolder: try wpCLISettings())
+        let phar = try phar("wp-cli", title: "WP-CLI", in: installed)
+        let script = try Self.pathWithoutSpaces(for: phar, named: "\(phar.deletingLastPathComponent().lastPathComponent)-\(phar.lastPathComponent)", in: paths.pharLinks)
+        var command = try await phpCommand(php, script: script, settingsFolder: try wpCLISettings())
         command.environment["HTTPS"] = "on"
+
+        // wp db query, export and import put the path of mysql or mysqldump into a shell command
+        // without quotes.
+        let links = try Self.pathWithoutSpaces(for: paths.bin, named: "\(paths.root.lastPathComponent)-bin", in: paths.pharLinks)
+        command.path = command.path.map { $0 == commandLinks ? RealPath.trimmed(links.path(percentEncoded: false)) : $0 }
         return command
     }
 
@@ -285,13 +292,13 @@ extension NexusEngine {
     // its own path into a shell command without quotes (launch_self and runcommand). The path of
     // Nexus has a space. So that command failed. A link in the temporary folder of the user has no
     // space.
-    static func pathWithoutSpaces(for phar: URL, in folder: URL) throws -> URL {
-        let target = phar.path(percentEncoded: false)
-        let link = folder.appending(path: "nexus-\(phar.deletingLastPathComponent().lastPathComponent)-\(phar.lastPathComponent)")
+    static func pathWithoutSpaces(for file: URL, named name: String, in folder: URL) throws -> URL {
+        let target = RealPath.trimmed(file.path(percentEncoded: false))
+        let link = folder.appending(path: "nexus-\(name.replacing(" ", with: "-"))", directoryHint: .notDirectory)
         let linkPath = link.path(percentEncoded: false)
 
         guard !linkPath.contains(where: \.isWhitespace) else {
-            return phar
+            return file
         }
 
         if (try? FileManager.default.destinationOfSymbolicLink(atPath: linkPath)) != target {

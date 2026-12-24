@@ -22,6 +22,17 @@ struct PointCommandTests {
         ])
     }
 
+    @Test func theNewestPointIsNeverSkippedForAnOlderOne() {
+        func problem(_ state: RestorePointState) -> String? {
+            PointDatabaseOptions.problem(ofNewest: RestorePoint(id: "a", number: 4, name: "Huge", target: .file(path: "/a.sqlite"), reason: .user, saved: .now, state: state))
+        }
+        let older = "To go back to an older one, give its number. See: nexus db point list"
+
+        #expect(problem(.ready) == nil)
+        #expect(problem(.writing) == "Nexus still makes the file of the newest restore point, 4 \"Huge\". Go back when it is ready. \(older)")
+        #expect(problem(.failed(message: "The disk is full.")) == "Nexus did not make the file of the newest restore point, 4 \"Huge\". The disk is full. \(older)")
+    }
+
     @Test func theEndOfTheFileNameGivesTheFormat() {
         let postgresql = ExportFormat.formats(of: .postgresql)
 

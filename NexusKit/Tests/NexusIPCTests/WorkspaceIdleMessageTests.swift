@@ -85,6 +85,9 @@ struct WorkspaceIdleMessageTests {
             .createDatabase(target, name: "shop"),
             .importDump(DumpImport(file: "/w/shop.sql", target: target, name: "shop")),
             .inspectDump(DumpInspection(file: "/w/shop.sql", target: target)),
+            .restorePoints(.server(target, database: "shop")),
+            .saveRestorePoint(.server(target, database: "shop"), name: nil),
+            .exportDatabase(DatabaseExport(source: .database(.server(target, database: "shop")), file: "/w/shop.sql", format: .sql)),
             .restartApp(host: "shop.test", workspace: "fix"),
             .retryWorkspace(host: "shop.test", name: "fix"),
             .startWorkspace(host: "shop.test", name: "fix"),
@@ -98,6 +101,9 @@ struct WorkspaceIdleMessageTests {
             .databaseConnections(host: "shop.test", workspace: nil),
             .restartApp(host: "shop.test", workspace: nil),
             .serverDatabases(.instance("mysql-8.4")),
+            .restorePoints(nil),
+            .saveRestorePoint(.file(path: "/w/shop.sqlite"), name: nil),
+            .exportDatabase(DatabaseExport(source: .restorePoint(id: "a"), file: "/w/shop.sql", format: .sql)),
         ]
 
         #expect(named.allSatisfy { $0.namedWorkspace?.host == "shop.test" && $0.namedWorkspace?.name == "fix" })

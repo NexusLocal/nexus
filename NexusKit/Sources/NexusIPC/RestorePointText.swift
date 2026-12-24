@@ -6,6 +6,8 @@ public enum RestorePointText {
     // The start of two messages of nexusd. The sheet has a button for each of them.
     public static let notEnoughSpace = "There is not enough disk space."
     public static let damagedFile = "The file of this restore point is damaged or gone."
+    // After an error in the file of a large database.
+    public static let triesAgain = "Nexus still has the data and tries again within an hour."
 
     // "Today at 14:02", "Yesterday at 16:45" or "12 December at 09:00".
     public static func saved(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {

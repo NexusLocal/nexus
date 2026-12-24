@@ -184,6 +184,9 @@ extension NexusEngine {
         copyTargets.insert(reserved)
         defer { copyTargets.remove(reserved) }
 
+        let working = startDatabaseWork(on: target.server)
+        defer { endDatabaseWork(working) }
+
         let name = file.lastPathComponent
         let progress = TaskProgress()
         progress.start(total: bytes)

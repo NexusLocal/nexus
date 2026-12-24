@@ -133,6 +133,9 @@ extension NexusEngine {
     // The caller has the turn of the database.
     private func save(_ target: RestorePointTarget, name: String?, reason: RestorePointReason, site: String?) async throws -> SavedRestorePoint {
         let begin = ContinuousClock.now
+        let work = startDatabaseWork(on: target.server)
+        defer { endDatabaseWork(work) }
+
         let database = try await pointDatabase(target)
         defer { database.removeWork() }
 
@@ -249,11 +252,24 @@ extension NexusEngine {
         return target
     }
 
-    // The command that asked for the save goes on during this work.
-    func writeFromClone(_ record: RestorePointRecord) {
-        let id = record.id
+    // The command that asked for the save goes on during this work, for example migrate:fresh. So the
+    // clone can be the only place with the old data, and it stays after an error. checkRestorePoints
+    // then tries again. Two servers cannot run on one clone.
+    func writeFromClone(_ point: RestorePointRecord) {
+        let id = point.id
 
-        restorePointWrites[id] = Task {
+        guard restorePointWrites[id] == nil else {
+            return
+        }
+
+        var record = point
+
+        if record.failure != nil {
+            record.failure = nil
+            try? keep(record)
+        }
+
+        restorePointWrites[id] = Task { [record] in
             do {
                 let finished = try await self.dumpClone(record)
 
@@ -265,10 +281,12 @@ extension NexusEngine {
                 try self.keep(finished)
             } catch is CancellationError {
                 return
-            } catch let stopped as TaskStopped {
-                self.failWrite(id, reason: stopped.description)
+            } catch let stopped as TaskStopped where record.reason == .user {
+                self.failWrite(id, reason: stopped.description, keepsClone: false)
+            } catch is TaskStopped {
+                self.failWrite(id, reason: "You stopped it.", keepsClone: true)
             } catch {
-                self.failWrite(id, reason: ErrorText.plain(error))
+                self.failWrite(id, reason: ErrorText.plain(error), keepsClone: true)
             }
 
             // nexusd stops, and its next start makes the file from the clone again.
@@ -277,17 +295,20 @@ extension NexusEngine {
             }
 
             self.restorePointWrites[id] = nil
-            self.removeClone(of: id)
+
+            if self.restorePoints[id]?.clone == nil {
+                self.removeClone(of: id)
+            }
         }
     }
 
-    private func failWrite(_ id: String, reason: String) {
+    private func failWrite(_ id: String, reason: String, keepsClone: Bool) {
         guard var record = restorePoints[id], !watchingStopped else {
             return
         }
 
-        record.failure = reason
-        record.clone = nil
+        record.failure = keepsClone ? "\(reason) \(RestorePointText.triesAgain)" : reason
+        record.clone = keepsClone ? record.clone : nil
         try? keep(record)
         activity?.write("restore point", "Nexus did not make the file of \"\(record.name)\" of \(record.target.displayName). \(reason)")
     }
@@ -304,8 +325,12 @@ extension NexusEngine {
     }
 
     private func dumpClone(_ record: RestorePointRecord) async throws -> RestorePointRecord {
-        guard let clone = record.clone, case .server(let server, let name) = record.target, let tools = await databaseRuntime(server.instanceID) else {
-            throw RuntimeError.unsupported("The clone of the data is not there anymore.")
+        guard let clone = record.clone, case .server(let server, let name) = record.target else {
+            throw RuntimeError.unsupported("This restore point has no clone.")
+        }
+
+        guard let tools = await databaseRuntime(server.instanceID) else {
+            throw RuntimeError.unsupported("Nexus has no database instance \(server.instanceID). Install it again.")
         }
 
         let account = try await pointAccount(server, tools: tools)
@@ -340,7 +365,7 @@ extension NexusEngine {
         try await server.start(definition)
 
         do {
-            try await waitForServer(tools, port: port)
+            try await waitForServer(tools, port: port, isPrivate: true)
             let result = try await work(port)
             try? await server.stop(definition.id, cause: "the end of a restore point")
             return result
@@ -355,8 +380,8 @@ extension NexusEngine {
     func goBack(to id: String, origin: RestorePointReason = .goingBack) async throws -> RestoredDatabase {
         let record = try restorePoint(id)
 
-        guard record.failure == nil else {
-            throw RuntimeError.unsupported("Nexus did not make the file of this restore point, so you cannot go back to it.")
+        if let failure = record.failure {
+            throw RuntimeError.unsupported("Nexus did not make the file of this restore point, so you cannot go back to it. \(failure)")
         }
 
         guard let content = record.content else {
@@ -378,6 +403,9 @@ extension NexusEngine {
     }
 
     private func goBack(to record: RestorePointRecord, content: PointContent) async throws -> RestoredDatabase {
+        let work = startDatabaseWork(on: record.target.server)
+        defer { endDatabaseWork(work) }
+
         let database = try await pointDatabase(record.target)
         defer { database.removeWork() }
 
@@ -554,11 +582,21 @@ extension NexusEngine {
 
         Task {
             for id in ids {
-                if let record = self.restorePoints[id] {
+                if let record = self.restorePoints[id], await !self.needsStoppedServer(record) {
                     try? await self.discard(record)
                 }
             }
         }
+    }
+
+    // The removal of a database of PostgreSQL would start a server that the user stopped. The point goes
+    // after the next start of that server.
+    private func needsStoppedServer(_ record: RestorePointRecord) async -> Bool {
+        guard record.content?.database != nil, case .server(let server, _) = record.target, await hasServer(of: record.target) else {
+            return false
+        }
+
+        return await !acceptsConnections(server)
     }
 
     // MARK: Settings
@@ -598,8 +636,14 @@ extension NexusEngine {
             place = place.deletingLastPathComponent()
         }
 
-        let values = try? place.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? .max
+        let values = try? place.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+
+        // macOS gives 0 here for a disk that is not APFS or HFS+, for example a USB stick with exFAT.
+        if let space = values?.volumeAvailableCapacityForImportantUsage, space > 0 {
+            return space
+        }
+
+        return values?.volumeAvailableCapacity.map(Int64.init) ?? .max
     }
 
     // MARK: Start and stop of nexusd
@@ -610,18 +654,18 @@ extension NexusEngine {
         publishRestorePoints()
     }
 
-    // A file that a stop of nexusd ended starts again from its clone.
+    // A file that a stop of nexusd or an error ended starts again from its clone.
     func resumeRestorePointWrites() {
         for record in restorePoints.values {
-            guard record.isWriting else {
+            guard record.content == nil, let clone = record.clone else {
                 removeClone(of: record.id)
                 continue
             }
 
-            if let clone = record.clone, FileManager.default.fileExists(atPath: clone) {
+            if FileManager.default.fileExists(atPath: clone) {
                 writeFromClone(record)
             } else {
-                failWrite(record.id, reason: "nexusd stopped before the file was ready.")
+                failWrite(record.id, reason: "The clone of the data is not there anymore.", keepsClone: false)
             }
         }
     }
@@ -684,7 +728,9 @@ extension NexusEngine {
         let settings = await stateStore.current().restorePointSettings
         await endAllInterruptedWork()
         await updatePointsOfGoneWorkspaces()
+        // A new try makes a point busy, and a busy point does not go away by itself.
         removeOldRestorePoints(days: settings.days)
+        resumeRestorePointWrites()
         await saveOfToday(settings)
     }
 

@@ -396,6 +396,9 @@ public actor NexusEngine {
     // into one of them. It also refuses a second install of a package that it installs now. And
     // it refuses a copy into an instance that an update stops now.
     var copyTargets: Set<String> = []
+    // An import, an export or the work of a restore point that uses a server now. A workspace does not
+    // stop during it.
+    var databaseWork: [UUID: DatabaseTarget] = [:]
     var installTargets: Set<String> = []
     // The project folders of the worktrees that createWorktree adds now. The check of the
     // worktrees gives them no workspace, so the request makes it with the databases of its choice.
@@ -540,7 +543,7 @@ public actor NexusEngine {
         }
 
         // A request that names a workspace counts as activity (owner, 2026-11-15).
-        if let named = request.namedWorkspace {
+        if let named = request.namedWorkspace ?? workspaceOfRestorePoint(in: request) {
             await noteActivity(host: named.host, workspace: named.name)
         }
 

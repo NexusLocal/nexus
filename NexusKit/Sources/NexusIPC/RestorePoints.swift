@@ -15,6 +15,15 @@ public enum RestorePointTarget: Codable, Sendable, Equatable {
         }
     }
 
+    // nil for a file of SQLite.
+    public var server: DatabaseTarget? {
+        if case .server(let server, _) = self {
+            return server
+        }
+
+        return nil
+    }
+
     public var isInWorkspace: Bool {
         if case .server(.workspace, _) = self {
             return true
@@ -247,6 +256,14 @@ public struct DatabaseExport: Codable, Sendable, Equatable {
     public enum Source: Codable, Sendable, Equatable {
         case database(RestorePointTarget)
         case restorePoint(id: String)
+
+        public var target: RestorePointTarget? {
+            if case .database(let target) = self {
+                return target
+            }
+
+            return nil
+        }
     }
 
     public let source: Source

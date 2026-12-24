@@ -181,8 +181,20 @@ struct MySQLPoint: Sendable {
     // MARK: FLOAT
 
     private struct FloatTable {
+        // HEX gives a DOUBLE as a whole number. A text or a blob needs a length in a key, and so does a
+        // long VARCHAR: a key has at most 3072 bytes.
+        private static let typesWithoutExactKey: Set<String> = [
+            "float", "double", "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob",
+        ]
+        private static let longestKey = 3000
+
         let name: String
-        var keys: [(name: String, type: String)] = []
+        var keys: [(name: String, type: String, bytes: Int)] = []
+
+        var hasExactKey: Bool {
+            !keys.isEmpty && !keys.contains { Self.typesWithoutExactKey.contains($0.type) } && keys.map(\.bytes).reduce(0, +) <= Self.longestKey
+        }
+
         var floats: [String] = []
         // ON UPDATE CURRENT_TIMESTAMP would change these columns.
         var timestamps: [String] = []
@@ -237,7 +249,7 @@ struct MySQLPoint: Sendable {
     private func floatTables(of database: String) async throws -> [FloatTable] {
         let name = SQLName.string(database)
         let rows = try await client.rows("""
-            SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_KEY, IF(c.EXTRA LIKE '%on update%', 1, 0), IF(c.EXTRA LIKE '%GENERATED%' AND c.EXTRA NOT LIKE '%DEFAULT_GENERATED%', 1, 0), IFNULL(c.NUMERIC_SCALE, '-') \
+            SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_KEY, IF(c.EXTRA LIKE '%on update%', 1, 0), IF(c.EXTRA LIKE '%GENERATED%' AND c.EXTRA NOT LIKE '%DEFAULT_GENERATED%', 1, 0), IFNULL(c.NUMERIC_SCALE, '-'), IFNULL(c.CHARACTER_OCTET_LENGTH, 0) \
             FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
             WHERE c.TABLE_SCHEMA = \(name) AND t.TABLE_TYPE = 'BASE TABLE' \
             AND EXISTS (SELECT 1 FROM information_schema.COLUMNS f WHERE f.TABLE_SCHEMA = c.TABLE_SCHEMA AND f.TABLE_NAME = c.TABLE_NAME AND f.DATA_TYPE = 'float') \
@@ -245,7 +257,7 @@ struct MySQLPoint: Sendable {
             """)
         var tables: [FloatTable] = []
 
-        for row in rows where row.count == 7 {
+        for row in rows where row.count == 8 {
             let table = Self.unescaped(row[0])
             let column = Self.unescaped(row[1])
 
@@ -256,7 +268,7 @@ struct MySQLPoint: Sendable {
             let last = tables.count - 1
 
             if row[3] == "PRI" {
-                tables[last].keys.append((column, row[2]))
+                tables[last].keys.append((column, row[2], Int(row[7]) ?? .max))
             } else if row[2] == "float", row[5] == "0", row[6] == "-" {
                 tables[last].floats.append(column)
             } else if row[4] == "1" {
@@ -264,7 +276,7 @@ struct MySQLPoint: Sendable {
             }
         }
 
-        return tables.filter { !$0.keys.isEmpty && !$0.floats.isEmpty && !$0.keys.contains { $0.type == "float" } }
+        return tables.filter { $0.hasExactKey && !$0.floats.isEmpty }
     }
 
     // The number of the text is another FLOAT than the number of the row.

@@ -172,6 +172,8 @@ extension NexusEngineTests {
         #expect(inSite.executable == (await runtimePath(engine, "php", "8.4", "bin/php")))
         #expect(inSite.arguments.count == 1)
         #expect(try linkTarget(script) == phar)
+        #expect(inSite.path.last?.contains(" ") == false)
+        #expect(try inSite.path.last.map(linkTarget) == RealPath.of(paths.bin))
         #expect(inSite.wordPressCore == "\(RealPath.of(shop))/wordpress")
         #expect(inSite.environment["PHP_INI_SCAN_DIR"] == scanFolders.joined(separator: ":"))
         #expect(inSite.environment["HTTPS"] == "on")
@@ -195,12 +197,14 @@ extension NexusEngineTests {
         try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: spaced, withIntermediateDirectories: true)
 
-        let first = try NexusEngine.pathWithoutSpaces(for: phar, in: links)
-        let again = try NexusEngine.pathWithoutSpaces(for: phar, in: links)
-        let inFolderWithSpace = try NexusEngine.pathWithoutSpaces(for: phar, in: spaced)
+        let first = try NexusEngine.pathWithoutSpaces(for: phar, named: "2-wp-cli.phar", in: links)
+        let again = try NexusEngine.pathWithoutSpaces(for: phar, named: "2-wp-cli.phar", in: links)
+        let named = try NexusEngine.pathWithoutSpaces(for: phar, named: "Nexus Dev-bin", in: links)
+        let inFolderWithSpace = try NexusEngine.pathWithoutSpaces(for: phar, named: "2-wp-cli.phar", in: spaced)
 
         #expect(!first.path(percentEncoded: false).contains(" "))
         #expect(first == again)
+        #expect(named.lastPathComponent == "nexus-Nexus-Dev-bin")
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: first.path(percentEncoded: false)) == phar.path(percentEncoded: false))
         #expect(inFolderWithSpace == phar)
     }

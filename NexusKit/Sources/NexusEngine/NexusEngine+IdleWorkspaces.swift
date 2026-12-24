@@ -439,8 +439,36 @@ extension NexusEngine {
             || runningCommands[workspace.worktree] != nil
             || linkChanges[owner] != nil
             || dumpProgress[owner] != nil
+            || databaseWork.values.contains { workspace.has($0) }
             || isRemoved(workspace.worktree)
             || includingRemovalCheck && checkingWorktrees.contains(workspace.worktree)
+    }
+
+    // The caller ends the work with endDatabaseWork.
+    func startDatabaseWork(on server: DatabaseTarget?) -> UUID {
+        let id = UUID()
+        databaseWork[id] = server
+        return id
+    }
+
+    func endDatabaseWork(_ id: UUID) {
+        databaseWork[id] = nil
+    }
+
+    // A restore point has only its id in the request.
+    func workspaceOfRestorePoint(in request: NexusRequest) -> (host: String, name: String)? {
+        switch request {
+        case .goBackToRestorePoint(let id):
+            guard case .workspace(let host, let name, _) = restorePoints[id]?.target.server else {
+                return nil
+            }
+
+            return (host, name)
+        case .fromAgent(_, let request):
+            return workspaceOfRestorePoint(in: request)
+        default:
+            return nil
+        }
     }
 
     // MARK: The list for the gate

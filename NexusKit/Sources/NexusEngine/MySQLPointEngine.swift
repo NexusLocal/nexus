@@ -117,11 +117,15 @@ struct MySQLPointEngine: PointEngine {
             newObjects: objects,
             lateTables: try await swap.lateTables(live: database, new: new, onlyTables: onlyTables)
         )
-        try JSONEncoder().encode(note).write(to: journal.appending(path: MySQLSwap.Note.file), options: .atomic)
+        try Self.write(note, to: journal)
         try Task.checkCancellation()
 
         // The swap takes a moment, and a stop in the middle would only make it longer.
         return try await Task { try await swap.run(note) }.value
+    }
+
+    private static func write(_ note: MySQLSwap.Note, to journal: URL) throws {
+        try JSONEncoder().encode(note).write(to: journal.appending(path: MySQLSwap.Note.file), options: .atomic)
     }
 
     func hasStopped(since begin: ContinuousClock.Instant) async -> Bool {
@@ -139,7 +143,9 @@ struct MySQLPointEngine: PointEngine {
             return nil
         }
 
-        guard case .moved(let problem) = try await swap.recover(note) else {
+        let end = try await swap.recover(note) { try Self.write($0, to: journal) }
+
+        guard case .moved(let problem) = end else {
             return nil
         }
 

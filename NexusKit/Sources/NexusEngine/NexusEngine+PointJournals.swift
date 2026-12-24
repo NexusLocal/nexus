@@ -88,12 +88,14 @@ extension NexusEngine {
     }
 
     // Runs after each start of a database server, and before new work with a restore point on it.
+    // The start of a stopped server calls this itself, inside the queue of the changes. So this must
+    // never ask for a start.
     func endInterruptedWork(on server: DatabaseTarget) async {
-        let open = openJournals(of: server)
-
-        guard !open.isEmpty else {
+        guard !openJournals(of: server).isEmpty, await acceptsConnections(server) else {
             return
         }
+
+        let open = openJournals(of: server)
 
         open.forEach { runningJournals.insert($0.id) }
 
@@ -131,7 +133,7 @@ extension NexusEngine {
             return
         }
 
-        let database = try await connectedPointDatabase(journal.record.target)
+        let database = try await connectedPointDatabase(journal.record.target, startsServer: false)
         defer { database.removeWork() }
 
         let result = try await database.engine.recover(from: folder, id: id)
@@ -198,7 +200,7 @@ extension NexusEngine {
         }
     }
 
-    private func acceptsConnections(_ server: DatabaseTarget) async -> Bool {
+    func acceptsConnections(_ server: DatabaseTarget) async -> Bool {
         if case .workspace(let site, let name, let instance) = server {
             let servers = (try? await workspaceOfSite(host: site, name: name))?.workspace.servers ?? []
             return servers.first { $0.instance == instance }.map { PortInspector.acceptsConnections($0.port) } == true

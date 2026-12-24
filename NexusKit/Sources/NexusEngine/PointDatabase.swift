@@ -59,17 +59,19 @@ struct PointDatabase: Sendable {
 }
 
 extension NexusEngine {
-    // Work that a stop ended in the middle ends first.
+    // Work that a stop ended in the middle ends before the caller uses the database.
     func pointDatabase(_ target: RestorePointTarget) async throws -> PointDatabase {
+        let database = try await connectedPointDatabase(target)
+
         if case .server(let server, _) = target {
             await endInterruptedWork(on: server)
         }
 
-        return try await connectedPointDatabase(target)
+        return database
     }
 
     // A stopped server starts, as for an import. The caller removes the work folder.
-    func connectedPointDatabase(_ target: RestorePointTarget) async throws -> PointDatabase {
+    func connectedPointDatabase(_ target: RestorePointTarget, startsServer: Bool = true) async throws -> PointDatabase {
         guard case .server(let server, let name) = target else {
             guard case .file(let path) = target else {
                 throw RuntimeError.unsupported("Nexus does not know this kind of database.")
@@ -86,6 +88,10 @@ extension NexusEngine {
         }
 
         if case .instance = server, await supervisor.state(of: instance)?.isActive != true {
+            guard startsServer else {
+                throw RuntimeError.unsupported("\(instance) does not run.")
+            }
+
             _ = try await serialWeb { try await self.start(instance) }
         }
 
@@ -156,6 +162,16 @@ extension NexusEngine {
         }
 
         return try await workspaceOfSite(host: site, name: name).workspace.servers.first { $0.instance == instance }
+    }
+}
+
+extension Workspace {
+    func has(_ server: DatabaseTarget) -> Bool {
+        guard case .workspace(_, let name, let instance) = server else {
+            return false
+        }
+
+        return name == self.name && servers.contains { $0.instance == instance }
     }
 }
 

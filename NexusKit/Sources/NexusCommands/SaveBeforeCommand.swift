@@ -42,7 +42,11 @@ struct SaveBeforeCommand {
                 write(notice)
             }
 
-            write("Go back with: nexus db point restore\n")
+            if saved.point.state == .writing {
+                write("Nexus still makes its file. You can go back to it when that is ready.")
+            }
+
+            write("Go back with: nexus db point restore \(saved.point.number)\n")
         } catch let error as ExitCode {
             throw error
         } catch {

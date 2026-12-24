@@ -165,6 +165,55 @@ extension NexusEngineTests {
         }
     }
 
+    // Each of these keys gives no exact value for the file with the FLOAT columns.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
+    func aTableWithADifficultKeyAndAFloatGoesBack(_ runtime: String) async throws {
+        try await withRealServer(runtime) { server in
+            let tables = [
+                "CREATE TABLE exact (id INT PRIMARY KEY, v FLOAT)",
+                "CREATE TABLE texts (k TEXT, v FLOAT, PRIMARY KEY (k(100)))",
+                "CREATE TABLE names (k VARCHAR(2000), v FLOAT, PRIMARY KEY (k(100)))",
+                "CREATE TABLE doubles (k DOUBLE PRIMARY KEY, v FLOAT)",
+            ]
+            let rows = "INSERT INTO exact VALUES (1, 16777217); INSERT INTO texts VALUES ('a', 16777217); INSERT INTO names VALUES ('a', 16777217); INSERT INTO doubles VALUES (1.1, 16777217), (1.2, 16777217)"
+            try await server.client.query("\(tables.joined(separator: "; ")); \(rows)", database: "shop")
+
+            guard case .restorePointSaved(let saved) = await server.engine.handle(.saveRestorePoint(server.target, name: nil)) else {
+                Issue.record("the save failed")
+                return
+            }
+
+            try await server.client.query("DELETE FROM exact; DELETE FROM doubles", database: "shop")
+            _ = try await server.goBack(to: saved.point.id)
+
+            #expect(try await server.client.query("SELECT v + 0e0 FROM exact", database: "shop") == "16777216")
+            #expect(try await server.client.query("SELECT (SELECT COUNT(*) FROM texts), (SELECT COUNT(*) FROM names), (SELECT COUNT(*) FROM doubles)", database: "shop") == "1\t1\t2")
+        }
+    }
+
+    // Without the helper databases, a server looks the same after an undone swap and after a complete one.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)))
+    func anUndoneSwapStaysUndoneAfterAStop() async throws {
+        try await withRealServer("mysql/8.4") { server in
+            let work = server.paths.run.appending(path: "swap-test", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            let swap = MySQLSwap(tools: server.client.tools, client: server.client, command: try await server.engine.dumpFilterCommand(), work: work)
+            let id = HelperDatabase.newID()
+            let note = MySQLSwap.Note(instance: server.id, live: "shop", new: HelperDatabase.name(.new, id: id), old: HelperDatabase.name(.old, id: id), onlyTables: nil, settings: [], oldObjects: [], newObjects: [], lateTables: [])
+            try await server.client.query("CREATE DATABASE \(note.new)")
+            var written: MySQLSwap.Note?
+
+            let first = try await swap.recover(note) { written = $0 }
+            let again = try await swap.recover(try #require(written)) { _ in }
+            let complete = try await swap.recover(note) { _ in }
+
+            #expect(first == .undone)
+            #expect(again == .undone)
+            #expect(complete == .moved(problem: nil))
+            #expect(try await !server.client.exists(note.new))
+        }
+    }
+
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4", "postgresql/17", "postgresql/18"])
     func aRealImportAndACopyWithAReplaceSaveARestorePointFirst(_ runtime: String) async throws {
         try await withRealServer(runtime) { server in

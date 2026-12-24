@@ -7,7 +7,8 @@ import Synchronization
 // ;; in it. It then uses a full core and writes nothing.
 final class QuietWatch: Sendable {
     private let limit: Duration
-    private let last = Mutex(ContinuousClock.now)
+    // This clock stands still while the Mac sleeps, as the program does.
+    private let last = Mutex(SuspendingClock.now)
 
     init(limit: Duration) {
         self.limit = limit
@@ -30,11 +31,11 @@ final class QuietWatch: Sendable {
                 while true {
                     let end = last.withLock { $0 } + limit
 
-                    guard ContinuousClock.now < end else {
+                    guard SuspendingClock.now < end else {
                         return false
                     }
 
-                    try await Task.sleep(until: end, clock: .continuous)
+                    try await Task.sleep(until: end, clock: .suspending)
                 }
             }
 

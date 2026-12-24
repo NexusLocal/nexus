@@ -126,8 +126,9 @@ struct DumpPackerTests {
         #expect(try export(kept + text, part: part) == kept + expected)
     }
 
-    @Test func anExportOfMariaDBHasNoSandboxLineAndNoDatabaseOfASequence() throws {
-        let text = #"""
+    @Test(arguments: ["", "ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;\n"], [1, 7, 4096])
+    func anExportOfMariaDBHasNoSandboxLineAndNoDatabaseOfASequence(_ firstLine: String, _ part: Int) throws {
+        let text = firstLine + #"""
             /*M!999999\- enable the sandbox mode */
             -- MariaDB dump 10.19
             CREATE TABLE `invoices` (
@@ -137,7 +138,7 @@ struct DumpPackerTests {
 
             """#
 
-        #expect(try export(text, part: 4096) == """
+        #expect(try export(text, part: part) == firstLine + """
             -- MariaDB dump 10.19
             CREATE TABLE `invoices` (
               `id` bigint(20) NOT NULL DEFAULT nextval(`invoice_seq`),

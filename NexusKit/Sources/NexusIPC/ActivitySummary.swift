@@ -54,6 +54,10 @@ extension NexusRequest {
             Self.workspace(of: request.target)
         case .inspectDump(let inspection):
             Self.workspace(of: inspection.target)
+        case .restorePoints(let target?), .saveRestorePoint(let target, _, _):
+            Self.workspace(of: target.server)
+        case .exportDatabase(let export):
+            Self.workspace(of: export.source.target?.server)
         case .fromAgent(_, let request):
             request.namedWorkspace
         default:

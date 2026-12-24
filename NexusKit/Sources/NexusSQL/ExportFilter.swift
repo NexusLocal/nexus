@@ -11,7 +11,6 @@ public final class ExportFilter {
     private var delimiter: [UInt8] = [Byte.semicolon]
     private var readsBackslashAsText = false
     private var savedModes: [String: Bool] = [:]
-    private var isAtStart = true
     private var nextSearch = 0
     public private(set) var changedStatements = 0
 
@@ -31,22 +30,14 @@ public final class ExportFilter {
             return
         }
 
-        if isAtStart {
-            isAtStart = false
-            removeSandboxLine()
-        }
-
         try run(isWholeRest: false, write: write)
         nextSearch = (buffer.count - position) * 2
     }
 
-    // The first line of a new mariadb-dump. A client that does not know it stops there.
-    private func removeSandboxLine() {
-        guard buffer.starts(with: Array("/*M!999999\\-".utf8)) || buffer.starts(with: Array("/*!999999\\-".utf8)), let line = buffer.firstIndex(of: Byte.newline) else {
-            return
-        }
-
-        buffer.removeFirst(line + 1)
+    // The first line of a new mariadb-dump. A client that does not know it stops there. The dump of a
+    // restore point has a line of Nexus before it.
+    private static func isSandboxLine(_ bytes: some Collection<UInt8>) -> Bool {
+        starts(bytes, with: "/*M!999999\\-") || starts(bytes, with: "/*!999999\\-")
     }
 
     public func finish(write: ([UInt8]) throws -> Void) throws {
@@ -99,7 +90,7 @@ public final class ExportFilter {
                 return position + start
             }
 
-            if Self.starts(bytes, with: "DELIMITER") {
+            if Self.starts(bytes, with: "DELIMITER") || Self.isSandboxLine(bytes) {
                 guard let line = bytes.firstIndex(of: Byte.newline) else {
                     return isWholeRest ? whole.count : nil
                 }
@@ -121,6 +112,10 @@ public final class ExportFilter {
 
         guard !Self.starts(piece, with: "INSERT"), !Self.starts(piece, with: "--"), let first = piece.first, !Byte.isSpace(first) else {
             return nil
+        }
+
+        if Self.isSandboxLine(piece) {
+            return []
         }
 
         if Self.starts(piece, with: "DELIMITER") {

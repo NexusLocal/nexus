@@ -19,6 +19,9 @@ extension NexusEngine {
             throw RuntimeError.unsupported("\(file.path(percentEncoded: false)) does not exist.")
         }
 
+        let working = startDatabaseWork(on: request.target)
+        defer { endDatabaseWork(working) }
+
         let container = DumpContainer.of(fileName)
         let instance = request.target.instanceID
 

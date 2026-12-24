@@ -68,15 +68,18 @@ struct PointDatabaseOptions: ParsableArguments {
         return list.points
     }
 
-    // typed is a number or a name, and the newest point with that name counts. Without it, the newest one
-    // that is ready.
+    // typed is a number or a name, and the newest point with that name counts.
     func point(_ typed: String?, of target: RestorePointTarget) async throws -> RestorePoint {
         let points = try await points(of: target)
         let name = target.displayName
 
         guard let typed else {
-            guard let newest = points.first(where: { $0.state == .ready }) else {
+            guard let newest = points.first else {
                 try fail("\(name) has no restore points. Save one with: nexus db point save")
+            }
+
+            if let problem = Self.problem(ofNewest: newest) {
+                try fail(problem)
             }
 
             return newest
@@ -87,6 +90,17 @@ struct PointDatabaseOptions: ParsableArguments {
         }
 
         return point
+    }
+
+    // An older point has older data than the user expects. So Nexus never takes it by itself.
+    static func problem(ofNewest point: RestorePoint) -> String? {
+        let older = "To go back to an older one, give its number. See: nexus db point list"
+
+        return switch point.state {
+        case .ready: nil
+        case .writing: "Nexus still makes the file of the newest restore point, \(point.number) \"\(point.name)\". Go back when it is ready. \(older)"
+        case .failed(let message): "Nexus did not make the file of the newest restore point, \(point.number) \"\(point.name)\". \(message) \(older)"
+        }
     }
 }
 
@@ -192,7 +206,7 @@ extension Database.Point {
             let (place, _) = try await options.place(example: "nexus db point restore --site shop.test")
             let point = try await options.point(typed, of: place.target)
 
-            print("\"\(point.name)\":\(RestorePointText.question(point)) Nexus saves the state of now first.")
+            print("\"\(point.name)\": \(RestorePointText.question(point)) Nexus saves the state of now first.")
 
             if !yes {
                 guard isatty(STDIN_FILENO) == 1 else {

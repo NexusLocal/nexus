@@ -201,6 +201,63 @@ struct RestorePointEngineTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.root.appending(path: "copy.sqlite").path(percentEncoded: false)))
     }
 
+    private func record(of instance: String, kind: DatabaseKind, reason: RestorePointReason, content: PointContent? = nil, clone: String? = nil) -> RestorePointRecord {
+        RestorePointRecord(id: UUID().uuidString, number: 1, name: "Point", target: .server(.instance(instance), database: "shop"), kind: kind, reason: reason, saved: .now, stays: reason == .user, content: content, clone: clone)
+    }
+
+    private func add(_ record: RestorePointRecord, to engine: NexusEngine) async throws {
+        _ = try await engine.restorePointStore.createFolder(record.id)
+        try await engine.restorePointStore.write(record)
+        await engine.readRestorePoints()
+    }
+
+    @Test func aFileThatFailsKeepsItsCloneForTheNextTry() async throws {
+        let fixture = try await fixture()
+        defer { fixture.end() }
+
+        let clone = fixture.root.appending(path: "clone", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
+        let record = record(of: "mysql-8.4", kind: .mysql, reason: .command("php artisan migrate:fresh"), clone: clone.path(percentEncoded: false))
+        try await add(record, to: fixture.engine)
+
+        for _ in 1...2 {
+            await fixture.engine.resumeRestorePointWrites()
+            #expect(await fixture.engine.restorePointList(nil).points.map(\.state) == [.writing])
+            #expect(await waitUntil { await fixture.engine.restorePointList(nil).points.map(\.state) != [.writing] })
+        }
+
+        let kept = await fixture.engine.restorePointStore.records()
+        #expect(kept.map(\.clone) == [record.clone])
+        #expect(kept.map(\.failure) == ["Nexus has no database instance mysql-8.4. Install it again. \(RestorePointText.triesAgain)"])
+        #expect(FileManager.default.fileExists(atPath: clone.path(percentEncoded: false)))
+    }
+
+    @Test func aSecondStartOfTheSameFileChangesNothing() async throws {
+        let fixture = try await fixture()
+        defer { fixture.end() }
+
+        let record = record(of: "mysql-8.4", kind: .mysql, reason: .user, clone: fixture.root.path(percentEncoded: false))
+        try await add(record, to: fixture.engine)
+
+        let areTheSame = await fixture.engine.startsOneWrite(of: record)
+
+        #expect(areTheSame)
+    }
+
+    @Test func aStoppedServerDoesNotStartForAnOldPoint() async throws {
+        let root = URL(filePath: RealPath.of(FileManager.default.temporaryDirectory), directoryHint: .isDirectory).appending(path: "nx-points-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try NexusEngineTests().makeSiteEngine(root: root, state: EngineState(), runtimes: [("postgresql", "17")])
+        let record = record(of: "postgresql-17", kind: .postgresql, reason: .daily, content: PointContent(database: "nexus_point_0a1b2c3d"))
+        try await add(record, to: engine)
+
+        await engine.removeOldRestorePoints(days: 7, now: .now.addingTimeInterval(8 * 86_400))
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(await engine.restorePointList(nil).points.map(\.id) == [record.id])
+        #expect(await engine.stateStore.current().enabledServices.isEmpty)
+    }
+
     private func waitUntil(_ condition: () async -> Bool) async -> Bool {
         for _ in 1...100 {
             if await condition() {
@@ -247,5 +304,13 @@ struct RestorePointNameTests {
 extension NexusEngine {
     func useFreeDiskSpace(_ bytes: Int64) {
         freeDiskSpace = { _ in bytes }
+    }
+
+    func startsOneWrite(of record: RestorePointRecord) -> Bool {
+        writeFromClone(record)
+        let first = restorePointWrites[record.id]
+        resumeRestorePointWrites()
+
+        return first != nil && restorePointWrites[record.id] == first
     }
 }

@@ -54,6 +54,9 @@ struct MySQLSwap: Sendable {
         let oldObjects: [SQLObject]
         let newObjects: [SQLObject]
         let lateTables: [LateTable]
+        // The old tables are in place again, and only the helper databases must go. Without them, the
+        // server looks the same as after a complete swap.
+        var isUndone: Bool?
     }
 
     // MySQL moves all tables of one RENAME TABLE or none, but only when each one is InnoDB. The first
@@ -148,9 +151,14 @@ struct MySQLSwap: Sendable {
 
     // After an error, or after a stop of nexusd or of the server. The tables moved all or not at all.
     // Without the mark, the swap did not begin yet, or it was complete. finish removes the new
-    // database first. So the new database is there only when the swap did not begin.
-    func recover(_ note: Note) async throws -> End {
+    // database first. So the new database is there only when the swap did not begin. write puts the
+    // changed note on the disk.
+    func recover(_ note: Note, write: (Note) throws -> Void) async throws -> End {
         try await waitForStatements(of: note)
+
+        guard note.isUndone != true else {
+            return try await dropHelpers(of: note)
+        }
 
         switch try await placeOfMark(note) {
         case .old:
@@ -163,6 +171,13 @@ struct MySQLSwap: Sendable {
             break
         }
 
+        var undone = note
+        undone.isUndone = true
+        try write(undone)
+        return try await dropHelpers(of: undone)
+    }
+
+    private func dropHelpers(of note: Note) async throws -> End {
         try await drop(note.new)
         try await drop(note.old)
         return .undone
