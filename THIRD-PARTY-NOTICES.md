@@ -9,12 +9,12 @@ and Redis. These programs are not part of the app. So this file does not name th
 
 | Project | Version | License | Use |
 | --- | --- | --- | --- |
-| [Sentry Cocoa SDK](#sentry-cocoa-sdk) | 9.37.0 | MIT | Crash reports of the app and nexusd |
+| [Sentry Cocoa SDK](#sentry-cocoa-sdk) | 9.37.1 | MIT | Crash reports of the app and nexusd |
 | [Sparkle](#sparkle) | 2.10.1 | MIT | The updates of the app |
 | [Swift Argument Parser](#swift-argument-parser) | 1.8.2 | Apache 2.0 | The arguments of the nexus command |
-| [SwiftASN1](#swiftasn1) | 1.7.6 | Apache 2.0 | The certificates of nexusd |
-| [Swift Certificates](#swift-certificates) | 1.23.0 | Apache 2.0 | The certificates of nexusd |
-| [Swift Crypto](#swift-crypto) | 5.2.0 | Apache 2.0 | The certificates of nexusd |
+| [SwiftASN1](#swiftasn1) | 1.8.1 | Apache 2.0 | The certificates of nexusd |
+| [Swift Certificates](#swift-certificates) | 1.23.1 | Apache 2.0 | The certificates of nexusd |
+| [Swift Crypto](#swift-crypto) | 5.4.0 | Apache 2.0 | The certificates of nexusd |
 | [Symfony VarDumper](#symfony-vardumper) | 7.4.22 | MIT | The dumps of your PHP sites |
 
 The License column gives the main license of a project. The section of the project names all its
@@ -25,7 +25,7 @@ at the end of this file.
 
 ## Sentry Cocoa SDK
 
-Version 9.37.0, https://github.com/getsentry/sentry-cocoa
+Version 9.37.1, https://github.com/getsentry/sentry-cocoa
 
 The app and nexusd send crash reports with it. License: MIT.
 
@@ -101,7 +101,7 @@ SentryCrash includes structures and constants from objc4 and CoreFoundation of A
 in SentryCrashObjCApple.h and SentryCrashMach-O.c. Portions Copyright (c) 1999-2007 Apple Inc. All
 Rights Reserved. License: Apple Public Source License 2.0. The source code of these parts is
 available under the terms of this license in the repository of the Sentry Cocoa SDK:
-https://github.com/getsentry/sentry-cocoa (version 9.37.0).
+https://github.com/getsentry/sentry-cocoa (version 9.37.1).
 
 ```
 APPLE PUBLIC SOURCE LICENSE Version 2.0 - August 6, 2003
@@ -301,7 +301,7 @@ As an exception, if you use this Software to compile your source code and portio
 
 ## SwiftASN1
 
-Version 1.7.6, https://github.com/apple/swift-asn1
+Version 1.8.1, https://github.com/apple/swift-asn1
 
 nexusd makes the certificates of the sites with it. License: Apache License 2.0. The text of the
 license is in the section [Apache License 2.0](#apache-license-20). Its NOTICE file:
@@ -345,7 +345,7 @@ This product contains derivations of various scripts from Swift OpenAPI Generato
 
 ## Swift Certificates
 
-Version 1.23.0, https://github.com/apple/swift-certificates
+Version 1.23.1, https://github.com/apple/swift-certificates
 
 nexusd makes the root certificate and the certificates of the sites with it. License: Apache
 License 2.0. The text of the license is in the section [Apache License 2.0](#apache-license-20). Its
@@ -435,7 +435,7 @@ This product contains derivations of various scripts from Swift OpenAPI Generato
 
 ## Swift Crypto
 
-Version 5.2.0, https://github.com/apple/swift-crypto
+Version 5.4.0, https://github.com/apple/swift-crypto
 
 nexusd uses it for the keys of the certificates. License: Apache License 2.0. The text of the
 license is in the section [Apache License 2.0](#apache-license-20). Its NOTICE file:
@@ -480,15 +480,34 @@ This product contains a derivation of various files from SwiftNIO.
 Swift Crypto includes the code of these projects:
 
 - **BoringSSL**, https://boringssl.googlesource.com/boringssl, revision
-  0226f30467f540a3f62ef48d453f93927da199b6. License: Apache License 2.0. Copyright The BoringSSL
+  d6467d0883ec51ec0a1f91736b0fb45c7ae7268f. License: Apache License 2.0. Copyright The BoringSSL
   Authors and The OpenSSL Project Authors. Some files also have copyright lines of other holders:
-  Intel Corporation, Oracle, Arm, Amazon.com, Apple Inc., the SwiftCrypto project authors, the
-  HRSS authors, Brian Smith and Robert Nagy. Each of these files gives the Apache License 2.0.
+  Intel Corporation, Oracle, Nokia, Arm, Amazon.com, Apple Inc., the SwiftCrypto project authors,
+  the HRSS authors, Brian Smith and Robert Nagy. Each of these files gives the Apache License 2.0.
 - **Fiat Cryptography**, https://github.com/mit-plv/fiat-crypto, in third_party/fiat of BoringSSL.
   Its license is MIT, Apache License 2.0 or BSD 1-Clause, at the choice of the user. Nexus uses it
   under the Apache License 2.0.
 - **XKCP**, the eXtended Keccak Code Package, https://github.com/XKCP/XKCP. The implementers
   waived all copyright to this code (CC0 1.0, http://creativecommons.org/publicdomain/zero/1.0/).
+  Its file brg_endian.h comes from Brian Gladman and has its own license:
+
+```
+Copyright (c) 1998-2008, Brian Gladman, Worcester, UK. All rights reserved.
+
+LICENSE TERMS
+
+The redistribution and use of this software (with or without changes) is allowed without the payment of fees or royalties provided that:
+
+1. source code distributions include the above copyright notice, this list of conditions and the following disclaimer;
+
+2. binary distributions include the above copyright notice, this list of conditions and the following disclaimer in their documentation;
+
+3. the name of the copyright holder is not used to endorse products built using this software without specific written permission.
+
+DISCLAIMER
+
+This software is provided 'as is' with no explicit or implied warranties in respect of its properties, including, but not limited to, correctness and/or fitness for purpose.
+```
 
 ## Symfony VarDumper
 
