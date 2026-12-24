@@ -521,14 +521,14 @@ extension NexusEngine {
         case .mongodb:
             throw RuntimeError.unsupported("An archive of mongodump goes into MongoDB through mongorestore, not through SQL.")
         case .mysql:
-            let filter = [importFilter(prefix: nil, toMySQL: tools.kind == .mysql)] + (plan.replacesTables ? [replaceTablesFilter] : [])
+            let filter = importFilter(prefix: nil, toMySQL: tools.kind == .mysql, replacesTables: plan.replacesTables)
             let links = plan.links.map { links in
                 (#""$NEXUS_COMMAND" dump-filter --plan "$NEXUS_PLAN" --report "$NEXUS_REPORT" | "#, links.environment)
             }
 
             return Command(
                 executable: URL(filePath: "/bin/bash"),
-                arguments: ["-c", #"set -o pipefail; "# + (links?.0 ?? "") + #"LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", filter.joined(separator: "\n"), tools.client.path(percentEncoded: false),
+                arguments: ["-c", #"set -o pipefail; "# + (links?.0 ?? "") + #"LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", filter, tools.client.path(percentEncoded: false),
                             "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--init-command=\(importSession)", plan.name],
                 environment: links?.1 ?? [:],
                 name: tools.client.lastPathComponent
@@ -568,8 +568,33 @@ extension NexusEngine {
 
     // A plain dump of PostgreSQL can connect to another database, make one, or give objects to
     // roles that this server does not have. pg_dump 17 writes transaction_timeout, which older
-    // servers do not know.
-    static let postgresFilter = #"/^\\connect /d; /^CREATE DATABASE /Id; /^ALTER .* OWNER TO .*;$/d; /^(GRANT|REVOKE) /d; /^SET transaction_timeout /d"#
+    // servers do not know. A row or a line of a function can start with the same words. So sed first
+    // goes past the rows of each COPY, the lines of each INSERT and the text of each function.
+    static let postgresFilter = #"""
+        /^COPY .* FROM stdin.*;[[:space:]]*$/I{
+        :rows
+        n
+        /^\\\.[[:space:]]*$/b
+        b rows
+        }
+        /^INSERT INTO /I{
+        :inserts
+        /;[[:space:]]*$/b
+        n
+        b inserts
+        }
+        /(^|[[:space:]])AS \$[A-Za-z0-9_]*\$/I{
+        :body
+        /\$[A-Za-z0-9_]*\$[^$]*;[[:space:]]*$/b
+        n
+        b body
+        }
+        /^\\connect /d
+        /^CREATE DATABASE /Id
+        /^ALTER .* OWNER TO .*;$/d
+        /^(GRANT|REVOKE) .* (TO|FROM) .*;$/d
+        /^SET transaction_timeout /d
+        """#
 
     static func fileSize(_ file: URL) -> Int64? {
         (try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false))[.size] as? NSNumber)?.int64Value

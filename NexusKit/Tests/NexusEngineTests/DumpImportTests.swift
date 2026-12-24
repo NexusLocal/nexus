@@ -19,7 +19,7 @@ struct DumpImportTests {
     }
 
     @Test func theFiltersOfAnImportWorkTogether() throws {
-        let filter = [NexusEngine.importFilter(prefix: nil, toMySQL: true), NexusEngine.replaceTablesFilter].joined(separator: "\n")
+        let filter = NexusEngine.importFilter(prefix: nil, toMySQL: true, replacesTables: true)
 
         let result = try run("/usr/bin/sed", ["-E", filter], input: """
             USE `production`;
@@ -27,6 +27,65 @@ struct DumpImportTests {
             """)
 
         #expect(result == "DROP TABLE IF EXISTS `users`; CREATE TABLE `users` (")
+    }
+
+    @Test func theRowsAndTheProceduresOfAMySQLDumpStayAsTheyAre() throws {
+        let filter = NexusEngine.importFilter(prefix: nil, toMySQL: true, replacesTables: true)
+        let kept = """
+            INSERT INTO `notes` VALUES
+            (1,'ENGINE=Aria and DEFAULT uuid()'),
+            use the form;
+            DELIMITER ;;
+            CREATE PROCEDURE `clean`()
+            BEGIN
+            CREATE TABLE IF NOT EXISTS `report` (id INT);
+              DROP DATABASE IF EXISTS old_shop;
+            END ;;
+            DELIMITER ;
+            """
+
+        let result = try run("/usr/bin/sed", ["-E", filter], input: """
+            \(kept)
+            use production;
+            DROP DATABASE production;
+            CREATE TABLE `users` (
+            """)
+
+        #expect(result == "\(kept)\nDROP TABLE IF EXISTS `users`; CREATE TABLE `users` (")
+    }
+
+    @Test func theRowsAndTheFunctionsOfAPostgreSQLDumpStayAsTheyAre() throws {
+        let kept = #"""
+            CREATE FUNCTION public.open_door() RETURNS void
+                LANGUAGE plpgsql
+                AS $$
+            BEGIN
+            GRANT SELECT ON public.notes TO reader;
+            END;
+            $$;
+            CREATE FUNCTION public.one() RETURNS integer LANGUAGE sql AS $_$ SELECT 1 $_$;
+            COPY public.notes (note) FROM stdin;
+            GRANT ALL ON shop TO me;
+            REVOKE it
+            CREATE DATABASE book
+            SET transaction_timeout x
+            ALTER my name OWNER TO me;
+            \\connect is a word
+            \.
+            INSERT INTO public.notes VALUES ('two lines
+            REVOKE ALL ON shop FROM me;
+            CREATE TABLE public.users (id integer);
+            """#
+
+        let result = try run("/usr/bin/sed", ["-E", NexusEngine.postgresFilter], input: #"""
+            \#(kept)
+            ALTER TABLE public.notes OWNER TO forge;
+            GRANT ALL ON TABLE public.notes TO forge;
+            REVOKE ALL ON SCHEMA public FROM PUBLIC;
+            \connect production
+            """#)
+
+        #expect(result == kept)
     }
 
     @Test func aPlainDumpOfPostgreSQLStaysInItsDatabaseAndNeedsNoRoles() throws {

@@ -6,7 +6,7 @@ import Testing
 @testable import NexusEngine
 
 private enum DatabaseConfigFilter {
-    static let mariadb = DatabaseConfig.mariadbToMySQLFilter
+    static let mariadb = DatabaseConfig.mariadbToMySQLRules
 }
 
 // A new site from a template (Phase 4, 3i). The tools need the network, so these tests check what
@@ -125,6 +125,9 @@ extension NexusEngineTests {
             "/*!40000 DROP DATABASE IF EXISTS `production`*/;",
             "drop schema production;",
             "INSERT INTO `SERVMASK_PREFIX_options` VALUES (1,'SERVMASK_PREFIX_user_roles','a','yes');",
+            "INSERT INTO `SERVMASK_PREFIX_posts` VALUES",
+            "(1,'SERVMASK_PREFIX_text');",
+            "DROP TABLE IF EXISTS `SERVMASK_PREFIX_links`;",
         ]
         let sed = Process()
         sed.executableURL = URL(filePath: "/usr/bin/sed")
@@ -139,7 +142,13 @@ extension NexusEngineTests {
         sed.waitUntilExit()
         let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 
-        #expect(result == "INSERT INTO `shop_options` VALUES (1,'shop_user_roles','a','yes');\n")
+        #expect(result == """
+            INSERT INTO `shop_options` VALUES (1,'shop_user_roles','a','yes');
+            INSERT INTO `shop_posts` VALUES
+            (1,'shop_text');
+            DROP TABLE IF EXISTS `shop_links`;
+
+            """)
         #expect(NexusEngine.importFilter(prefix: nil, toMySQL: true).hasSuffix(DatabaseConfigFilter.mariadb))
         #expect(NexusEngine.wordPressVersion(in: "<?php\n$wp_version = '7.1.4';\n") == "7.1.4")
         #expect(NexusEngine.safePrefix("wp_; DROP") == nil)

@@ -201,4 +201,74 @@ extension NexusEngineTests {
             #expect(databases.map(\.name) == ["nexus_copy", "nexus_source"])
         }
     }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)), arguments: ["mysql/8.4", "postgresql/17"])
+    func aRealImportKeepsTheRowsThatLookLikeSQL(_ runtime: String) async throws {
+        let id = runtime.replacing("/", with: "-")
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = NexusPaths(root: root.appending(path: "Application Support/Nexus", directoryHint: .isDirectory))
+        try paths.createFolders()
+        try linkRealRuntimes(in: paths, [runtime])
+
+        var state = EngineState()
+        state.ports[id] = freePort()
+        state.ports[NexusEngine.dnsServiceID] = freeUDPPort()
+        try JSONEncoder().encode(state).write(to: paths.config.appending(path: "state.json"))
+
+        let engine = NexusEngine(
+            paths: paths,
+            helper: helper,
+            certificateAuthority: CertificateAuthority(paths: paths, store: keyStore),
+            systemFiles: SystemDNSFiles(
+                resolverFolder: root.appending(path: "etc/resolver", directoryHint: .isDirectory),
+                hostsFile: root.appending(path: "etc/hosts", directoryHint: .notDirectory)
+            ),
+            portIsFree: claimsFreePort
+        )
+        let mysql = """
+            -- MariaDB dump
+            CREATE TABLE `notes` (
+              `note` varchar(100) COLLATE utf8mb4_uca1400_ai_ci
+            ) ENGINE=Aria PAGE_CHECKSUM=1;
+            INSERT INTO `notes` VALUES
+            ('ENGINE=Aria PAGE_CHECKSUM=1'),
+            ('x DEFAULT uuid() utf8mb4_uca1400_ai_ci');
+
+            """
+        let postgres = #"""
+            -- PostgreSQL database dump
+            CREATE TABLE public.notes (
+                note text
+            );
+            ALTER TABLE public.notes OWNER TO nobody_here;
+            COPY public.notes (note) FROM stdin;
+            CREATE DATABASE book
+            GRANT ALL ON shop TO me;
+            REVOKE it
+            SET transaction_timeout x
+            \.
+            GRANT ALL ON TABLE public.notes TO nobody_here;
+
+            """#
+
+        try await whileRunning(engine) {
+            _ = await engine.handle(.start(service: id))
+            let tools = try #require(await engine.databaseRuntime(id))
+            let work = paths.run.appending(path: "test", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            let client = DatabaseClient(tools: tools, endpoint: DatabaseEndpoint(host: "127.0.0.1", port: try await engine.port(of: tools), account: .newInstance), options: work.appending(path: "client.cnf"))
+            try client.prepare()
+            let file = work.appending(path: "notes.sql")
+            try Data((tools.kind.usesMySQLProtocol ? mysql : postgres).utf8).write(to: file)
+
+            let answer = await engine.handle(.importDump(DumpImport(file: file.path(percentEncoded: false), target: .instance(id), name: "notes")))
+            let rows = try await client.query("SELECT note FROM notes ORDER BY note", database: "notes")
+
+            if case .done = answer {} else { Issue.record("the import failed: \(answer)") }
+            #expect(rows == (tools.kind.usesMySQLProtocol
+                ? "ENGINE=Aria PAGE_CHECKSUM=1\nx DEFAULT uuid() utf8mb4_uca1400_ai_ci"
+                : "CREATE DATABASE book\nGRANT ALL ON shop TO me;\nREVOKE it\nSET transaction_timeout x"))
+        }
+    }
 }

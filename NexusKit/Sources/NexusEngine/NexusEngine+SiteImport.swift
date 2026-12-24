@@ -454,15 +454,20 @@ extension NexusEngine {
     // A dump can switch to its own database with USE, or make or drop one. That would write into
     // another database of the instance, so these lines go, in each case and also in the versioned
     // comment of mysqldump --add-drop-database. The prefix of .wpress goes back, and a dump of
-    // MariaDB gets the changes for MySQL as in a copy.
-    static func importFilter(prefix: String?, toMySQL: Bool) -> String {
-        var filter = #"/^[[:space:]]*use([[:space:]]+|`)[^;]*;[[:space:]]*$/Id; /^[[:space:]]*(\/\*![0-9]+[[:space:]]*)?(create|drop)[[:space:]]+(database|schema)([[:space:]]|`)/Id; "#
+    // MariaDB gets the changes for MySQL as in a copy. The rows get only the prefix. The text of a
+    // procedure, a trigger or an event is between two DELIMITER lines, so its lines stay too.
+    static func importFilter(prefix: String?, toMySQL: Bool, replacesTables: Bool = false) -> String {
+        let prefixRule = prefix.map { "s/SERVMASK_PREFIX_/\($0)/g" } ?? ""
 
-        if let prefix {
-            filter += "s/SERVMASK_PREFIX_/\(prefix)/g; "
-        }
-
-        return toMySQL ? filter + DatabaseConfig.mariadbToMySQLFilter : filter
+        return DatabaseConfig.skippingRows(rowRule: prefixRule) + #"""
+            /^DELIMITER (;;|[^;[:space:]])/I,/^DELIMITER ;[[:space:]]*$/I!{
+            /^[[:space:]]*use([[:space:]]+|`)[^;]*;[[:space:]]*$/Id
+            /^[[:space:]]*(\/\*![0-9]+[[:space:]]*)?(create|drop)[[:space:]]+(database|schema)([[:space:]]|`)/Id
+            \#(replacesTables ? replaceTablesFilter : "")
+            }
+            \#(prefixRule)
+            \#(toMySQL ? DatabaseConfig.mariadbToMySQLRules : "")
+            """#
     }
 
     // A wp-config.php of the backup keeps its salts and settings. Only the database values change.

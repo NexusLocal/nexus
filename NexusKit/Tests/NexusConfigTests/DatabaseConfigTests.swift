@@ -89,6 +89,19 @@ struct DatabaseConfigTests {
         #expect(try filtered(data) == data)
     }
 
+    @Test func aRowOnALineOfItsOwnStaysAsItIs() throws {
+        let data = """
+            INSERT INTO `doc` VALUES
+            (1,'a table with DEFAULT uuid() and ENGINE=Aria'),
+            (2,'utf8mb4_uca1400_ai_ci ROW_FORMAT=PAGE PAGE_CHECKSUM=1'),
+            (3,'mode,NO_AUTO_CREATE_USER');
+
+            """
+        let definition = ") ENGINE=Aria DEFAULT CHARSET=utf8mb4;\n"
+
+        #expect(try filtered(data + definition) == data + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n")
+    }
+
     @Test func aColumnWithUuidInItsNameKeepsItsType() throws {
         let definition = "  `uuid` varchar(36) DEFAULT NULL,\n"
 

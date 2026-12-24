@@ -62,11 +62,28 @@ public enum DatabaseConfig {
             """
     }
 
+    // The start of a sed filter for a dump of MySQL or MariaDB. mysqldump writes an INSERT on one
+    // line, but mariadb-dump and phpMyAdmin give each row a line of its own. sed goes past all lines
+    // of an INSERT here, so the rules after it never change data. Only rowRule changes these lines.
+    public static func skippingRows(rowRule: String = "") -> String {
+        """
+        /^(INSERT|REPLACE) /I{
+        :rows
+        \(rowRule)
+        /;[[:space:]]*$/b
+        n
+        b rows
+        }
+
+        """
+    }
+
     // MySQL does not know some table definitions of MariaDB: the uca1400 collations, the uuid and
     // inet types, a function as a default without brackets, and the Aria engine with its options.
-    // A copy from MariaDB into MySQL changes them with sed. The lines with data stay as they are,
-    // so text in a table that looks like a collation does not change.
-    public static let mariadbToMySQLFilter = "/^INSERT INTO/!{ " + [
+    // A copy from MariaDB into MySQL changes them with sed.
+    public static let mariadbToMySQLFilter = skippingRows() + mariadbToMySQLRules
+
+    public static let mariadbToMySQLRules = [
         #"s/([a-z0-9]+)_uca1400_[a-z0-9_]+/\1_unicode_ci/g;"#,
         #"s/uca1400_[a-z0-9_]+/utf8mb4_unicode_ci/g;"#,
         #"s/^(  `[^`]+` )uuid/\1char(36)/;"#,
@@ -90,7 +107,7 @@ public enum DatabaseConfig {
         // trigger and routine, and MySQL 8 refuses the mode.
         #"s/,NO_AUTO_CREATE_USER//;"#,
         #"s/NO_AUTO_CREATE_USER,?//;"#,
-    ].joined(separator: " ") + " }"
+    ].joined(separator: " ")
 
     public static func mysqlCollation(_ collation: String) -> String {
         guard collation.contains("uca1400") else {
