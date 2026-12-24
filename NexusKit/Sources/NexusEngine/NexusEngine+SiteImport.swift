@@ -419,7 +419,7 @@ extension NexusEngine {
         )
         let restore = Command(
             executable: URL(filePath: "/bin/bash"),
-            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", Self.importFilter(prefix: plan.replacesPrefix ? plan.prefix ?? "wp_" : nil, toMySQL: tools.kind == .mysql), tools.client.path(percentEncoded: false), "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--init-command=\(Self.importSession)", database.name],
+            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", Self.importFilter(prefix: plan.replacesPrefix ? plan.prefix ?? "wp_" : nil, toMySQL: tools.kind == .mysql), tools.client.path(percentEncoded: false), "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, "--init-command=\(Self.importSession)", database.name],
             name: tools.client.lastPathComponent
         )
 
@@ -460,6 +460,7 @@ extension NexusEngine {
         let prefixRule = prefix.map { "s/SERVMASK_PREFIX_/\($0)/g" } ?? ""
 
         return DatabaseConfig.skippingRows(rowRule: prefixRule) + #"""
+            s/^(DELIMITER [^[:space:]]+)[[:space:]]+$/\1/I
             /^DELIMITER (;;|[^;[:space:]])/I,/^DELIMITER ;[[:space:]]*$/I!{
             /^[[:space:]]*use([[:space:]]+|`)[^;]*;[[:space:]]*$/Id
             /^[[:space:]]*(\/\*![0-9]+[[:space:]]*)?(create|drop)[[:space:]]+(database|schema)([[:space:]]|`)/Id

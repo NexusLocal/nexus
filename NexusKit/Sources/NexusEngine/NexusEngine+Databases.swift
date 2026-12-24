@@ -625,7 +625,7 @@ struct DatabaseCopier {
             )
         }
 
-        let arguments = ["--defaults-file=\(targetOptions.path(percentEncoded: false))", "--default-character-set=utf8mb4", name]
+        let arguments = ["--defaults-file=\(targetOptions.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, name]
 
         guard let filter else {
             return Command(executable: tools.client, arguments: arguments)
@@ -633,7 +633,7 @@ struct DatabaseCopier {
 
         return Command(
             executable: URL(filePath: "/bin/bash"),
-            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "$3" "$4" "$5""#, "restore", filter, tools.client.path(percentEncoded: false)] + arguments,
+            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", filter, tools.client.path(percentEncoded: false)] + arguments,
             name: tools.client.lastPathComponent
         )
     }

@@ -529,15 +529,20 @@ extension NexusEngine {
             return Command(
                 executable: URL(filePath: "/bin/bash"),
                 arguments: ["-c", #"set -o pipefail; "# + (links?.0 ?? "") + #"LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", filter, tools.client.path(percentEncoded: false),
-                            "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--init-command=\(importSession)", plan.name],
+                            "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, "--init-command=\(importSession)", plan.name],
                 environment: links?.1 ?? [:],
                 name: tools.client.lastPathComponent
             )
         case .postgresql:
+            // A line such as \! in the file would run a command on this Mac. \restrict stops each such
+            // line until \unrestrict comes with the same key, and the file cannot know the key.
+            let key = UUID().uuidString.replacing("-", with: "")
+
             return Command(
                 executable: URL(filePath: "/bin/bash"),
                 arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", postgresFilter, tools.client.path(percentEncoded: false),
-                            "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", endpoint.host, "-p", String(endpoint.port), "-U", endpoint.account.user, "-d", plan.name],
+                            "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", endpoint.host, "-p", String(endpoint.port), "-U", endpoint.account.user, "-d", plan.name,
+                            "-c", "\\restrict \(key)", "-f", "-"],
                 environment: ["PGPASSWORD": endpoint.account.password],
                 name: "psql"
             )
@@ -568,8 +573,9 @@ extension NexusEngine {
 
     // A plain dump of PostgreSQL can connect to another database, make one, or give objects to
     // roles that this server does not have. pg_dump 17 writes transaction_timeout, which older
-    // servers do not know. A row or a line of a function can start with the same words. So sed first
-    // goes past the rows of each COPY, the lines of each INSERT and the text of each function.
+    // servers do not know, and \restrict with a key of its own. A row or a line of a function can start
+    // with the same words. So sed first goes past the rows of each COPY, the lines of each INSERT and
+    // the text of each function.
     static let postgresFilter = #"""
         /^COPY .* FROM stdin.*;[[:space:]]*$/I{
         :rows
@@ -589,7 +595,7 @@ extension NexusEngine {
         n
         b body
         }
-        /^\\connect /d
+        /^\\(connect|restrict|unrestrict) /d
         /^CREATE DATABASE /Id
         /^ALTER .* OWNER TO .*;$/d
         /^(GRANT|REVOKE) .* (TO|FROM) .*;$/d

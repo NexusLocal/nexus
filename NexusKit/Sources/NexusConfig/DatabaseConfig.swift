@@ -62,6 +62,10 @@ public enum DatabaseConfig {
             """
     }
 
+    // For the client that loads a dump. Without this option, a line such as \! or "system" in the file
+    // runs a command on this Mac, and a Windows line end inside a text becomes a plain line end.
+    public static let plainDump = "--binary-mode"
+
     // The start of a sed filter for a dump of MySQL or MariaDB. mysqldump writes an INSERT on one
     // line, but mariadb-dump and phpMyAdmin give each row a line of its own. sed goes past all lines
     // of an INSERT here, so the rules after it never change data. Only rowRule changes these lines.

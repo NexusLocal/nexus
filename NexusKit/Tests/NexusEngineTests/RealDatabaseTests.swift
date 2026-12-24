@@ -203,7 +203,7 @@ extension NexusEngineTests {
     }
 
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(2)), arguments: ["mysql/8.4", "postgresql/17"])
-    func aRealImportKeepsTheRowsThatLookLikeSQL(_ runtime: String) async throws {
+    func aRealImportKeepsTheRowsThatLookLikeSQLAndRunsNoCommandOfTheFile(_ runtime: String) async throws {
         let id = runtime.replacing("/", with: "-")
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -227,6 +227,7 @@ extension NexusEngineTests {
             portIsFree: claimsFreePort
         )
         let mysql = """
+            /*M!999999\\- enable the sandbox mode */
             -- MariaDB dump
             CREATE TABLE `notes` (
               `note` varchar(100) COLLATE utf8mb4_uca1400_ai_ci
@@ -234,10 +235,19 @@ extension NexusEngineTests {
             INSERT INTO `notes` VALUES
             ('ENGINE=Aria PAGE_CHECKSUM=1'),
             ('x DEFAULT uuid() utf8mb4_uca1400_ai_ci');
+            INSERT INTO `notes` VALUES ('y\r
+            z');
+            DELIMITER ;;\r
+            CREATE PROCEDURE `clean`()
+            BEGIN
+              SELECT 1;
+            END ;;\r
+            DELIMITER ;\r
 
             """
         let postgres = #"""
             -- PostgreSQL database dump
+            \restrict keyOfTheFile
             CREATE TABLE public.notes (
                 note text
             );
@@ -249,6 +259,7 @@ extension NexusEngineTests {
             SET transaction_timeout x
             \.
             GRANT ALL ON TABLE public.notes TO nobody_here;
+            \unrestrict keyOfTheFile
 
             """#
 
@@ -265,10 +276,17 @@ extension NexusEngineTests {
             let answer = await engine.handle(.importDump(DumpImport(file: file.path(percentEncoded: false), target: .instance(id), name: "notes")))
             let rows = try await client.query("SELECT note FROM notes ORDER BY note", database: "notes")
 
+            let mark = work.appending(path: "made-by-the-file")
+            let command = work.appending(path: "command.sql")
+            try Data("SELECT 1;\n\\! touch \(mark.path(percentEncoded: false))\n".utf8).write(to: command)
+            let refused = await engine.handle(.importDump(DumpImport(file: command.path(percentEncoded: false), target: .instance(id), name: "command")))
+
             if case .done = answer {} else { Issue.record("the import failed: \(answer)") }
             #expect(rows == (tools.kind.usesMySQLProtocol
-                ? "ENGINE=Aria PAGE_CHECKSUM=1\nx DEFAULT uuid() utf8mb4_uca1400_ai_ci"
+                ? "ENGINE=Aria PAGE_CHECKSUM=1\nx DEFAULT uuid() utf8mb4_uca1400_ai_ci\ny\r\\nz"
                 : "CREATE DATABASE book\nGRANT ALL ON shop TO me;\nREVOKE it\nSET transaction_timeout x"))
+            if case .failure = refused {} else { Issue.record("the command of the file did not stop the import: \(refused)") }
+            #expect(!FileManager.default.fileExists(atPath: mark.path(percentEncoded: false)))
         }
     }
 }
