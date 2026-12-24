@@ -82,7 +82,7 @@ extension Health {
 enum KnownApps {
     static let terminals = [
         "com.thdxg.macterm", "com.mitchellh.ghostty", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
-        "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "com.apple.Terminal",
+        "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", PortalSession.portalIdentifier, "com.apple.Terminal",
     ]
 
     static let editors = CodeEditors.bundleIdentifiers
@@ -245,6 +245,11 @@ extension AppModel {
 
         Task {
             do {
+                if PortalSession.isPortal(location) {
+                    try await PortalSession.open(site.folderURL, in: location)
+                    return
+                }
+
                 try await NSWorkspace.shared.open([site.folderURL], withApplicationAt: location, configuration: NSWorkspace.OpenConfiguration())
             } catch {
                 failure = ActionFailure(title: "\(app.name) did not open \(site.host)", message: error.localizedDescription, place: .window)
