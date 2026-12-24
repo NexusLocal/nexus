@@ -77,7 +77,9 @@ enum EmptyDatabase {
     }
 
     // PostgreSQL cannot drop a database in a transaction, so each statement runs on its own. An open
-    // transaction of another client makes a drop of MySQL wait, by default for a year.
+    // transaction of another client makes a drop of MySQL wait, by default for a year. A foreign key of
+    // another database of the workspace would stop the drop. It finds its table again after the
+    // commands of the workspace made it.
     static func statements(_ name: String, kind: DatabaseKind, settings: [String]) -> [String] {
         let identifier = DatabaseConfig.identifier(name, kind: kind)
         let values = settings.map { $0.wholeMatch(of: /[A-Za-z0-9_.@-]+/) == nil ? nil : $0 }
@@ -92,6 +94,6 @@ enum EmptyDatabase {
         }
 
         let options = [value(0).map { "CHARACTER SET \($0)" }, value(1).map { "COLLATE \($0)" }].compactMap { $0 }
-        return ["SET SESSION lock_wait_timeout = 60; DROP DATABASE IF EXISTS \(identifier); " + (["CREATE DATABASE \(identifier)"] + options).joined(separator: " ")]
+        return ["SET SESSION lock_wait_timeout = 60, foreign_key_checks = 0; DROP DATABASE IF EXISTS \(identifier); " + (["CREATE DATABASE \(identifier)"] + options).joined(separator: " ")]
     }
 }

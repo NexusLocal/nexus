@@ -136,6 +136,52 @@ extension NexusEngineTests {
     }
 
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
+    func aRowAboveTheLimitOfTheServerLoadsWhenOnlyTheTablesChange(_ runtime: String) async throws {
+        try await withRealServer(runtime) { server in
+            let limit = try #require(Int(try await packetLimit(of: server)))
+            let value = String(repeating: "61", count: limit / 2 + 1)
+            let sql = "DROP TABLE IF EXISTS files;\nCREATE TABLE files (id INT PRIMARY KEY, content LONGBLOB);\nINSERT INTO files VALUES (1,0x\(value));\n"
+
+            let answer = try await load(sql, into: "shop", existing: .replaceTables, on: server)
+
+            if case .done = answer {} else { Issue.record("the large row did not load: \(answer)") }
+            #expect(try await server.client.query("SELECT LENGTH(content) FROM files", database: "shop") == "\(limit / 2 + 1)")
+            #expect(try await server.titles() == "first,caf\u{e9} \u{1F600}")
+            #expect(try await packetLimit(of: server) == "\(limit)")
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
+    func aRealCopyLeavesOutAViewThatDoesNotWork(_ runtime: String) async throws {
+        try await withRealServer(runtime) { server in
+            try await server.client.query("CREATE TABLE gone (id INT); CREATE VIEW broken AS SELECT id FROM gone; CREATE VIEW works AS SELECT id FROM orders; DROP TABLE gone", database: "shop")
+            let source = DatabaseServer(host: "127.0.0.1", port: server.client.endpoint.port, account: .newInstance)
+
+            let copied = await server.engine.handle(.copyDatabase(DatabaseCopy(source: source, database: "shop", instance: server.id, name: "copied")))
+
+            guard case .doneWithNotice(let message) = copied else {
+                Issue.record("the copy has no notice: \(copied)")
+                return
+            }
+            #expect(message.hasSuffix("The view broken is not in the copy, because it does not work in shop either. All tables are there."))
+            #expect(try await server.query("SELECT title FROM titles ORDER BY title DESC", database: "copied") == "first\ncaf\u{e9} \u{1F600}")
+            #expect(try await server.client.query("SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'copied' AND TABLE_NAME IN ('broken', 'works')") == "works")
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
+    func aDatabaseThatAnotherOnePointsToGetsEmpty(_ runtime: String) async throws {
+        try await withRealServer(runtime) { server in
+            try await server.client.query("CREATE DATABASE other; CREATE TABLE other.lines (id INT PRIMARY KEY, order_id INT, FOREIGN KEY (order_id) REFERENCES shop.orders (id))")
+
+            try await server.engine.emptyDatabases(["shop"], client: server.client)
+
+            #expect(try await server.client.query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop'") == "0")
+            #expect(try await server.client.query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'other'") == "1")
+        }
+    }
+
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
     func theLinksOfADumpChangeOnTheWayToTheLoader(_ runtime: String) async throws {
         try await withRealServer(runtime) { server in
             let options = "CREATE TABLE `wp_options` (\n  `option_id` bigint NOT NULL,\n  `option_name` varchar(191),\n  `option_value` longtext,\n  PRIMARY KEY (`option_id`)\n);\n"

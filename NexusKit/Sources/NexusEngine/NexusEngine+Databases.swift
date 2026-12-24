@@ -463,7 +463,7 @@ struct DatabaseCopier {
     struct Copied {
         let tables: Int
         let views: Int
-        // What the user must know about the values.
+        // What the user must know: the views that the copy does not have, and the values that changed.
         let notice: String?
     }
 
@@ -485,9 +485,12 @@ struct DatabaseCopier {
                 convertsFromMariaDB = try await sourceIsMariaDB()
             }
 
+            let brokenViews = kind.usesMySQLProtocol ? try await MySQLPoint.brokenViews(of: database, on: sourceClient) : []
             let client = restoreCommand(name, filter: convertsFromMariaDB ? DatabaseConfig.mariadbToMySQLFilter : nil)
 
-            notice = try await load(dumpCommand(database), into: name, convertsFromMariaDB: convertsFromMariaDB, client: client) { dumpObserver(progress) }
+            let changedValues = try await load(dumpCommand(database, without: brokenViews), into: name, convertsFromMariaDB: convertsFromMariaDB, client: client) { dumpObserver(progress) }
+            let notices = [MySQLPoint.notice(ofBrokenViews: brokenViews, database: database, result: "the copy"), changedValues].compactMap { $0 }
+            notice = notices.isEmpty ? nil : notices.joined(separator: " ")
         } catch {
             if created {
                 await Task { try? await drop(name) }.value
@@ -658,7 +661,7 @@ struct DatabaseCopier {
         }
     }
 
-    private func dumpCommand(_ database: String) -> Command {
+    private func dumpCommand(_ database: String, without views: [String] = []) -> Command {
         guard kind.usesMySQLProtocol else {
             return Command(
                 executable: tools.dump,
@@ -668,7 +671,7 @@ struct DatabaseCopier {
             )
         }
 
-        return Command(executable: tools.dump, arguments: MySQLPoint.dumpArguments(for: sourceClient) + [database])
+        return Command(executable: tools.dump, arguments: MySQLPoint.dumpArguments(for: sourceClient, of: database, without: views) + [database])
     }
 
     private func restoreCommand(_ name: String, filter: String? = nil) -> Command {

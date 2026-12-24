@@ -309,12 +309,17 @@ extension NexusEngine {
             let name = await freeDatabaseName(database.targetName, on: id)
 
             do {
-                let way = try await localCopy(database, into: id, as: name, log: log)
+                let copied = try await localCopy(database, into: id, as: name, log: log)
                 record.update { values in
                     values.copied[database.id] = id
                     values.names[database.id] = name
                 }
-                record.done("The database of \(site) as \(name) on \(Self.packageTitle(database.kind, line)), \(way)")
+
+                if let notice = copied.notice {
+                    record.note("The database of \(site): \(notice)")
+                }
+
+                record.done("The database of \(site) as \(name) on \(Self.packageTitle(database.kind, line)), \(copied.way)")
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
@@ -336,17 +341,24 @@ extension NexusEngine {
         return name
     }
 
-    // The way that worked, for the report. A running server of Local gives the data of this moment.
-    // A stopped site gives a copy of its data folder. local.sql is the last fallback.
-    func localCopy(_ database: HerdMovePlan.DatabaseItem, into id: String, as name: String, log: URL) async throws -> String {
+    struct LocalCopy {
+        // The way that worked, for the report.
+        let way: String
+        let notice: String?
+    }
+
+    // A running server of Local gives the data of this moment. A stopped site gives a copy of its data
+    // folder. local.sql is the last fallback.
+    func localCopy(_ database: HerdMovePlan.DatabaseItem, into id: String, as name: String, log: URL) async throws -> LocalCopy {
         var problems: [String] = []
 
         if let socket = database.socket, UnixSocket.answers(socket) {
             Self.appendLine("$ nexus db copy \(database.name) --to \(id) --as \(name) --from-socket \(socket)", to: log)
 
             do {
-                Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)).text, to: log)
-                return "from the running server of Local"
+                let copied = try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name))
+                Self.appendLine(copied.text, to: log)
+                return LocalCopy(way: "from the running server of Local", notice: copied.notice)
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
@@ -357,8 +369,8 @@ extension NexusEngine {
 
         if let folder = database.dataFolder, let reader = database.readerLine {
             do {
-                try await copyFromDataFolder(database, folder: URL(filePath: folder, directoryHint: .isDirectory), reader: reader, into: id, as: name, log: log)
-                return "from a copy of its data folder"
+                let notice = try await copyFromDataFolder(database, folder: URL(filePath: folder, directoryHint: .isDirectory), reader: reader, into: id, as: name, log: log)
+                return LocalCopy(way: "from a copy of its data folder", notice: notice)
             } catch let stopped as TaskStopped {
                 throw stopped
             } catch {
@@ -370,12 +382,15 @@ extension NexusEngine {
         if let dump = database.dump, FileManager.default.fileExists(atPath: dump) {
             Self.appendLine("$ nexus db import \(dump) --to \(id) --as \(name)", to: log)
 
+            var notice: String?
+
             if case .doneWithNotice(let message) = try await importDump(DumpImport(file: dump, target: .instance(id), name: name)) {
                 Self.appendLine(message, to: log)
+                notice = message
             }
 
             let date = database.dumpDate.map { " of \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-            return "from local.sql\(date). Changes after the last stop of the site in Local are not in it"
+            return LocalCopy(way: "from local.sql\(date). Changes after the last stop of the site in Local are not in it", notice: notice)
         }
 
         throw RuntimeError.unsupported((problems + ["Nexus found no data that it can read."]).joined(separator: " "))
@@ -383,8 +398,9 @@ extension NexusEngine {
 
     // Nexus copies the data folder and starts its own server of the same line on the copy, with no
     // network. A newer patch version upgrades the copy, and MySQL 8.0 also upgrades the data of
-    // 5.7. The files of Local do not change. The socket path must stay below 104 bytes.
-    func copyFromDataFolder(_ database: HerdMovePlan.DatabaseItem, folder: URL, reader: String, into id: String, as name: String, log: URL) async throws {
+    // 5.7. The files of Local do not change. The socket path must stay below 104 bytes. Returns what
+    // the user must know about the copy.
+    func copyFromDataFolder(_ database: HerdMovePlan.DatabaseItem, folder: URL, reader: String, into id: String, as name: String, log: URL) async throws -> String? {
         guard let readerID = ServiceID.of(package: database.kind, line: reader), let tools = await databaseRuntime(readerID) else {
             throw RuntimeError.unsupported("\(Self.packageTitle(database.kind, reader)) is not installed.")
         }
@@ -441,10 +457,12 @@ extension NexusEngine {
         }
 
         Self.appendLine("$ nexus db copy \(database.name) --to \(id) --as \(name) --from-socket \(socket)", to: log)
-        Self.appendLine(try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name)).text, to: log)
+        let copied = try await copyDatabase(DatabaseCopy(source: DatabaseServer(host: "localhost", account: database.account, socket: socket), database: database.name, instance: id, name: name))
+        Self.appendLine(copied.text, to: log)
 
         server.terminate()
         await onOwnThread { server.waitUntilExit() }
+        return copied.notice
     }
 
     // MARK: Ports, sites and files

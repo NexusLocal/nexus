@@ -985,8 +985,8 @@ extension NexusEngineTests {
     }
 
     @Test func anEmptyDatabaseKeepsItsCharacterSetAndSkipsAStrangeValue() {
-        #expect(EmptyDatabase.statements("shop", kind: .mysql, settings: ["utf8mb4", "utf8mb4_unicode_ci"]) == ["SET SESSION lock_wait_timeout = 60; DROP DATABASE IF EXISTS `shop`; CREATE DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"])
-        #expect(EmptyDatabase.statements("shop", kind: .mariadb, settings: []) == ["SET SESSION lock_wait_timeout = 60; DROP DATABASE IF EXISTS `shop`; CREATE DATABASE `shop`"])
+        #expect(EmptyDatabase.statements("shop", kind: .mysql, settings: ["utf8mb4", "utf8mb4_unicode_ci"]) == ["SET SESSION lock_wait_timeout = 60, foreign_key_checks = 0; DROP DATABASE IF EXISTS `shop`; CREATE DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"])
+        #expect(EmptyDatabase.statements("shop", kind: .mariadb, settings: []) == ["SET SESSION lock_wait_timeout = 60, foreign_key_checks = 0; DROP DATABASE IF EXISTS `shop`; CREATE DATABASE `shop`"])
         #expect(EmptyDatabase.statements("shop", kind: .postgresql, settings: ["UTF8", "en_US.UTF-8", "x'; DROP"]) == [
             "DROP DATABASE IF EXISTS \"shop\" WITH (FORCE)",
             "CREATE DATABASE \"shop\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'en_US.UTF-8'",

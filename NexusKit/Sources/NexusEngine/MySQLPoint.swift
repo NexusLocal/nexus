@@ -56,16 +56,20 @@ struct MySQLPoint: Sendable {
             throw RuntimeError.unsupported("\(tools.id) has no database \(database).")
         }
 
-        // The comment of a view that does not work says so. mysqldump stops at such a view. MariaDB opens
-        // the view, and finds the problem, only for a query that also asks for TABLE_ROWS.
-        let views = try await client.rows("SELECT TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(name) AND TABLE_TYPE = 'VIEW' AND TABLE_COMMENT LIKE '%references invalid%' ORDER BY TABLE_NAME")
-
         return Facts(
             characterSet: "CHARACTER SET \(row[0]) COLLATE \(row[1])",
             comment: isMariaDB && !row[2].isEmpty ? Self.unescaped(row[2]) : nil,
             version: row[3],
-            brokenViews: views.compactMap(\.first).map(Self.unescaped)
+            brokenViews: try await Self.brokenViews(of: database, on: client)
         )
+    }
+
+    // The comment of a view that does not work says so. mysqldump stops at such a view. MariaDB opens
+    // the view, and finds the problem, only for a query that also asks for TABLE_ROWS.
+    static func brokenViews(of database: String, on client: DatabaseClient) async throws -> [String] {
+        try await client.rows("SELECT TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(SQLName.string(database)) AND TABLE_TYPE = 'VIEW' AND TABLE_COMMENT LIKE '%references invalid%' ORDER BY TABLE_NAME")
+            .compactMap(\.first)
+            .map(unescaped)
     }
 
     // The client writes a tab, a line end and a backslash of a value as \t, \n and \\.
@@ -97,20 +101,21 @@ struct MySQLPoint: Sendable {
         return result
     }
 
-    static func notice(ofBrokenViews views: [String], database: String) -> String? {
+    // result is what the user gets, for example "this file".
+    static func notice(ofBrokenViews views: [String], database: String, result: String) -> String? {
         guard let first = views.first else {
             return nil
         }
 
         return views.count == 1
-            ? "The view \(first) is not in this restore point, because it does not work in \(database) either. All tables are there."
-            : "\(Count.text(views.count, "view")) are not in this restore point, because they do not work in \(database) either: \(views.joined(separator: ", ")). All tables are there."
+            ? "The view \(first) is not in \(result), because it does not work in \(database) either. All tables are there."
+            : "\(Count.text(views.count, "view")) are not in \(result), because they do not work in \(database) either: \(views.joined(separator: ", ")). All tables are there."
     }
 
     // Writes the dump and the exact FLOAT values into the folder.
     func save(_ database: String, into folder: URL, observer: (@Sendable (Data) -> Void)?) async throws -> PointContent {
         let facts = try await facts(of: database)
-        var content = PointContent(file: Self.dumpFile, serverVersion: facts.version, notice: Self.notice(ofBrokenViews: facts.brokenViews, database: database))
+        var content = PointContent(file: Self.dumpFile, serverVersion: facts.version, notice: Self.notice(ofBrokenViews: facts.brokenViews, database: database, result: "this restore point"))
 
         content.settings = ["ALTER DATABASE {database} \(facts.characterSet)"]
 
@@ -134,7 +139,7 @@ struct MySQLPoint: Sendable {
         let plan = DumpPackPlan(compresses: compresses, isForOtherServers: true, lastLine: Self.lastLine)
 
         try await write(database, facts: facts, plan: plan, to: file, observer: observer)
-        return facts.brokenViews.isEmpty ? nil : Self.notice(ofBrokenViews: facts.brokenViews, database: database)?.replacing("this restore point", with: "this file")
+        return Self.notice(ofBrokenViews: facts.brokenViews, database: database, result: "this file")
     }
 
     // A file for the trash. Nobody reads a message about it, so the file itself names the views that it
@@ -153,8 +158,8 @@ struct MySQLPoint: Sendable {
         }
     }
 
-    // For a dump of any server, also one of another version.
-    static func dumpArguments(for client: DatabaseClient) -> [String] {
+    // For a dump of any server, also one of another version. The dump does not have the views.
+    static func dumpArguments(for client: DatabaseClient, of database: String, without views: [String]) -> [String] {
         let arguments = [
             "--defaults-file=\(client.options.path(percentEncoded: false))",
             "--single-transaction",
@@ -167,7 +172,7 @@ struct MySQLPoint: Sendable {
             "--skip-add-locks",
             "--max-allowed-packet=1G",
             "--default-character-set=utf8mb4",
-        ]
+        ] + views.map { "--ignore-table=\(database).\($0)" }
 
         // A MySQL dump of a server without GTIDs or histograms, such as MariaDB, fails without
         // these two settings.
@@ -176,9 +181,8 @@ struct MySQLPoint: Sendable {
 
     func dumpCommand(_ database: String, without views: [String] = [], more: [String] = []) -> Command {
         let history = tools.kind == .mariadb ? ["--dump-history"] : []
-        let ignored = views.map { "--ignore-table=\(database).\($0)" }
 
-        return Command(executable: tools.dump, arguments: Self.dumpArguments(for: client) + history + ignored + more + [database])
+        return Command(executable: tools.dump, arguments: Self.dumpArguments(for: client, of: database, without: views) + history + more + [database])
     }
 
     // MARK: FLOAT

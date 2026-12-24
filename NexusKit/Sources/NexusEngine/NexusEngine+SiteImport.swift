@@ -449,6 +449,7 @@ extension NexusEngine {
 
         if let notice = try await loader.run(reader, into: database.name, fallback: restore, observer: observer) {
             Self.appendToLog("\(notice)\n", context.log)
+            context.notes.add(notice)
         }
     }
 

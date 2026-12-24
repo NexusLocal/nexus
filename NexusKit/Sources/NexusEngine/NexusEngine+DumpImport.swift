@@ -384,6 +384,13 @@ extension NexusEngine {
             return try await loader.run(reader, into: plan.name, fallback: command) { ByteCount.observer(read) }
         }
 
+        if plan.format == .mysql {
+            try await MySQLLoad.withLargePackets(client) {
+                try await DumpEnd.pipe(reader, into: command, observer: ByteCount.observer(read))
+            }
+            return nil
+        }
+
         guard plan.format == .postgresqlCustom else {
             try await DumpEnd.pipe(reader, into: command, observer: ByteCount.observer(read))
             return nil
