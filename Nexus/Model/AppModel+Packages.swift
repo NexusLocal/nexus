@@ -466,56 +466,8 @@ extension AppModel {
 
         Task {
             let outcome = await outcome(of: .importDump(request))
-            runningImports.remove(key)
-            let inSheet = importInSheet == key
-
-            switch outcome {
-            case .answer(.done):
-                if inSheet {
-                    importInSheet = nil
-                    sheet = nil
-                }
-                dumpImportDone(request, file: file)
-            case .answer(.doneWithNotice(let message)):
-                showNotice(message, of: file, key: key, inSheet: inSheet)
-                dumpImportDone(request, file: file)
-            case .answer(.stopped(let message)):
-                if inSheet {
-                    importResults[key] = .stopped(message)
-                } else if request.existing != nil {
-                    failure = ActionFailure(title: "The import of \(file) stopped", message: message, place: .window)
-                }
-            case .failure(let message):
-                showDumpFailure(message, file: file, instance: instance, key: key, inSheet: inSheet)
-            case .portInUse(let conflict):
-                showDumpFailure(conflict.description, file: file, instance: instance, key: key, inSheet: inSheet)
-            default:
-                break
-            }
+            endImport(outcome, of: file, into: request.name, on: instance, replacesData: request.existing != nil, doneText: "\(file) is in \(request.name) now.")
         }
-    }
-
-    private func dumpImportDone(_ request: DumpImport, file: String) {
-        let instance = request.target.instanceID
-
-        if let service = service(instance) {
-            loadDatabases(of: service)
-        }
-
-        Notifier.post("The import is done", "\(file) is in \(request.name) now.", target: .database(instance: instance, name: request.name), setting: AppPreference.notifyImportDone)
-    }
-
-    private func showDumpFailure(_ message: String, file: String, instance: String, key: String, inSheet: Bool) {
-        // A click on the notification passes the alert with the same title (NotificationClicks).
-        let title = "\(file) was not imported"
-        Notifier.post(title, message, target: .service(id: instance), setting: AppPreference.notifyImportDone)
-
-        guard inSheet else {
-            failure = ActionFailure(title: title, message: message, place: .window)
-            return
-        }
-
-        importResults[key] = .failed(message)
     }
 
     // The import goes on when the user closes the sheet. A failure then shows as an alert in
@@ -524,74 +476,70 @@ extension AppModel {
     // closes the sheet. A stopped copy with "Replace" can have dropped the old database. So
     // with the sheet closed, that stop shows as an alert.
     func startImport(_ copy: DatabaseCopy) {
-        let key = Self.importKey(instance: copy.instance, name: copy.name ?? copy.database)
+        let name = copy.name ?? copy.database
+        let key = Self.importKey(instance: copy.instance, name: name)
         runningImports.insert(key)
         importResults[key] = nil
         importInSheet = key
 
         Task {
             let outcome = await outcome(of: .copyDatabase(copy))
-            runningImports.remove(key)
-            let inSheet = importInSheet == key
+            endImport(outcome, of: copy.database, into: name, on: copy.instance, replacesData: copy.replace, doneText: "\(name) is in \(service(copy.instance)?.name ?? copy.instance) now.")
+        }
+    }
 
-            switch outcome {
-            case .answer(.done):
-                if inSheet {
-                    importInSheet = nil
-                    sheet = nil
-                }
-                copyDone(copy)
-            case .answer(.doneWithNotice(let message)):
-                showNotice(message, of: copy.database, key: key, inSheet: inSheet)
-                copyDone(copy)
-            case .answer(.stopped(let message)):
-                if inSheet {
-                    importResults[key] = .stopped(message)
-                } else if copy.replace {
-                    failure = ActionFailure(title: "The import of \(copy.database) stopped", message: message, place: .window)
-                }
-            case .failure(let message):
-                showImportFailure(message, of: copy, key: key, inSheet: inSheet)
-            case .portInUse(let conflict):
-                showImportFailure(conflict.description, of: copy, key: key, inSheet: inSheet)
-            default:
-                break
+    private func endImport(_ outcome: RequestOutcome?, of source: String, into name: String, on instance: String, replacesData: Bool, doneText: String) {
+        let key = Self.importKey(instance: instance, name: name)
+        let inSheet = importInSheet == key
+        runningImports.remove(key)
+
+        // An alert shows the end when the sheet is closed.
+        func show(_ result: ImportResult, title: String, message: String) {
+            guard inSheet else {
+                failure = ActionFailure(title: title, message: message, place: .window)
+                return
             }
-        }
-    }
 
-    private func copyDone(_ copy: DatabaseCopy) {
-        let name = copy.name ?? copy.database
-
-        if let service = service(copy.instance) {
-            loadDatabases(of: service)
+            importResults[key] = result
         }
 
-        Notifier.post("The import is done", "\(name) is in \(service(copy.instance)?.name ?? copy.instance) now.", target: .database(instance: copy.instance, name: name), setting: AppPreference.notifyImportDone)
-    }
+        func done() {
+            if let service = service(instance) {
+                loadDatabases(of: service)
+            }
 
-    // The server can have changed values, and a replace can have removed objects. So an alert shows the
-    // message when the sheet is closed.
-    private func showNotice(_ message: String, of source: String, key: String, inSheet: Bool) {
-        guard inSheet else {
-            failure = ActionFailure(title: "The import of \(source) is done", message: message, place: .window)
-            return
+            Notifier.post("The import is done", doneText, target: .database(instance: instance, name: name), setting: AppPreference.notifyImportDone)
         }
 
-        importResults[key] = .doneWithNotice(message)
-    }
-
-    private func showImportFailure(_ message: String, of copy: DatabaseCopy, key: String, inSheet: Bool) {
         // A click on the notification passes the alert with the same title (NotificationClicks).
-        let title = "\(copy.database) was not imported"
-        Notifier.post(title, message, target: .service(id: copy.instance), setting: AppPreference.notifyImportDone)
-
-        guard inSheet else {
-            failure = ActionFailure(title: title, message: message, place: .window)
-            return
+        func failed(_ message: String) {
+            let title = "\(source) was not imported"
+            Notifier.post(title, message, target: .service(id: instance), setting: AppPreference.notifyImportDone)
+            show(.failed(message), title: title, message: message)
         }
 
-        importResults[key] = .failed(message)
+        switch outcome {
+        case .answer(.done):
+            if inSheet {
+                importInSheet = nil
+                sheet = nil
+            }
+
+            done()
+        case .answer(.doneWithNotice(let message)):
+            show(.doneWithNotice(message), title: "The import of \(source) is done", message: message)
+            done()
+        case .answer(.stopped(let message)):
+            if inSheet || replacesData {
+                show(.stopped(message), title: "The import of \(source) stopped", message: message)
+            }
+        case .failure(let message):
+            failed(message)
+        case .portInUse(let conflict):
+            failed(conflict.description)
+        default:
+            break
+        }
     }
 }
 

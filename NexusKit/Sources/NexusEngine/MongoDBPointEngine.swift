@@ -74,7 +74,7 @@ struct MongoDBPointEngine: PointEngine {
         let dump = try transfer.dumpCommand(MongoDBTransfer.local(port: address.port, account: address.account), database: database)
 
         try await DumpFile.write(dump, plan: DumpPackPlan(), command: command, to: file, observer: { progress.count($0.count) }) { [database] in
-            "mongodump wrote nothing for \(DumpFile.quietLimitText), so Nexus stopped it. A program can hold a lock on \(database)."
+            DumpFile.quietText("mongodump", database: database)
         }
     }
 

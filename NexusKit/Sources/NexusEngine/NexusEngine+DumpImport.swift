@@ -94,24 +94,23 @@ extension NexusEngine {
         // An error of this load changes nothing, because it is one transaction.
         let changesAllOrNothing = plan.replacementScript != nil
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
-        try copier.prepare()
+        let copier = try copier(on: client, work: work)
+        let replacesDatabase = exists && request.existing == .replaceDatabase
+
+        if replacesDatabase {
+            try await client.checkForeignKeys(to: name)
+        }
 
         let savedText = exists ? try await saveBeforeReplacing(name, on: request.target, with: fileName) : ""
 
-        if exists, request.existing == .replaceDatabase {
+        if replacesDatabase {
             try await copier.drop(name)
         }
 
-        let createsDatabase = !exists || request.existing == .replaceDatabase
-
-        if createsDatabase {
+        if !exists || replacesDatabase {
             let identifier = DatabaseConfig.identifier(name, kind: tools.kind)
             try await client.query(tools.kind.usesMySQLProtocol ? "CREATE DATABASE \(identifier)" : "CREATE DATABASE \(identifier) TEMPLATE template0")
-        }
-
-        if createsDatabase, tools.kind.usesMySQLProtocol {
-            plan.loader = importLoader(tools: tools, client: client, work: work)
+            plan.loader = importLoader(on: client, work: work)
         }
 
         let load = plan
@@ -122,7 +121,7 @@ extension NexusEngine {
         var changedText = ""
 
         do {
-            let changes = try await runTask(.importDump(file: fileName, instance: instance, name: name), progress: progress, stopped: {
+            let notice = try await runTask(.importDump(file: fileName, instance: instance, name: name), progress: progress, stopped: {
                 if changesAllOrNothing {
                     return "The import of \(shownName) stopped. \(name) did not change.\(savedText)"
                 }
@@ -133,7 +132,7 @@ extension NexusEngine {
                     progress.update { $0.completed = done }
                 }
             }
-            changedText = SQLLoadReport.notice(of: changes, server: tools.kind.displayName).map { " \($0)" } ?? ""
+            changedText = notice.map { " \($0)" } ?? ""
         } catch {
             if !exists {
                 await Task { try? await copier.drop(name) }.value
@@ -164,11 +163,14 @@ extension NexusEngine {
         return notice.isEmpty ? .done(message: message + savedText) : .doneWithNotice(message: message + notice + savedText)
     }
 
-    // Without the program nexus of this build, the client of the server loads the dump.
-    private func importLoader(tools: DatabaseTools, client: DatabaseClient, work: URL) -> MySQLLoad? {
-        (try? dumpFilterCommand()).map {
-            MySQLLoad(command: $0, tools: tools, client: client, work: work, convertsFromMariaDB: tools.kind == .mysql, sessionSQL: [Self.importSession])
+    // nil for PostgreSQL. Without the program nexus of this build, the client of the server loads the
+    // dump.
+    func importLoader(on client: DatabaseClient, work: URL) -> MySQLLoad? {
+        guard client.tools.kind.usesMySQLProtocol, let command = try? dumpFilterCommand() else {
+            return nil
         }
+
+        return MySQLLoad(command: command, tools: client.tools, client: client, work: work, convertsFromMariaDB: client.tools.kind == .mysql, sessionSQL: [Self.importSession])
     }
 
     // What the sheet shows before the import: the dumps of an archive, the kind, the tables of the
@@ -373,20 +375,24 @@ extension NexusEngine {
 
     // read gets the number of bytes of SQL that went to the client so far. Returns what the server
     // changed in the values, which only the loader sees.
-    @discardableResult
-    static func pipe(_ plan: DumpLoad, client: DatabaseClient, tools: DatabaseTools, read: @escaping @Sendable (Int64) -> Void) async throws -> [SQLLoadReport.ChangedRows] {
+    static func pipe(_ plan: DumpLoad, client: DatabaseClient, tools: DatabaseTools, read: @escaping @Sendable (Int64) -> Void) async throws -> String? {
         let reader = reader(of: plan.file, container: plan.container, dump: plan.dump)
         let command = try Self.loader(for: plan, client: client, tools: tools)
 
-        if plan.format == .mysql, var loader = plan.loader {
-            loader.filter = plan.links.map { MySQLLoad.Filter(script: DumpURLFilter.script, environment: $0.environment) }
+        if var loader = plan.loader {
+            loader.filter = plan.links?.filter
             return try await loader.run(reader, into: plan.name, fallback: command) { ByteCount.observer(read) }
+        }
+
+        guard plan.format == .postgresqlCustom else {
+            try await DumpEnd.pipe(reader, into: command, observer: ByteCount.observer(read))
+            return nil
         }
 
         // The load in one transaction ends with COMMIT. So its success counts, also when the reader then
         // fails on data that the load does not need.
-        try await DumpEnd.pipe(reader, into: command, secondDecides: plan.replacementScript != nil, observer: ByteCount.observer(read))
-        return []
+        try await CommandRunner.pipe(reader, into: command, secondDecides: plan.replacementScript != nil, observer: ByteCount.observer(read))
+        return nil
     }
 
     // The size of the SQL. gzip keeps the size of the original in its last 4 bytes, so a dump of 4 GB
@@ -482,8 +488,7 @@ extension NexusEngine {
         defer { try? FileManager.default.removeItem(at: report) }
 
         let filter = try links.map { try DumpURLFilter(command: dumpFilterCommand(), plan: $0, report: report) }
-        let work = client.options.deletingLastPathComponent()
-        let loader = tools.kind.usesMySQLProtocol ? importLoader(tools: tools, client: client, work: work) : nil
+        let loader = importLoader(on: client, work: client.options.deletingLastPathComponent())
         let plan = DumpLoad(file: file, container: container, dump: dump, format: format, name: name, replacesTables: false, links: filter, loader: loader)
         let total = await Self.sqlSize(of: file, container: container)
         let done = Mutex<Int64>(0)
@@ -504,11 +509,11 @@ extension NexusEngine {
         }
 
         do {
-            let changes = try await Self.pipe(plan, client: client, tools: tools) { bytes in
+            let notice = try await Self.pipe(plan, client: client, tools: tools) { bytes in
                 done.withLock { $0 = bytes }
             }
 
-            if let notice = SQLLoadReport.notice(of: changes, server: tools.kind.displayName) {
+            if let notice {
                 activity?.write("workspace", "The load of \(file.lastPathComponent) into the database \(name) of a workspace: \(notice)")
             }
         } catch {
@@ -543,15 +548,8 @@ extension NexusEngine {
             throw RuntimeError.unsupported("An archive of mongodump goes into MongoDB through mongorestore, not through SQL.")
         case .mysql:
             let filter = importFilter(prefix: nil, toMySQL: tools.kind == .mysql, replacesTables: plan.replacesTables)
-            let links = plan.links.map { ("\(DumpURLFilter.script) | ", $0.environment) }
 
-            return Command(
-                executable: URL(filePath: "/bin/bash"),
-                arguments: ["-c", #"set -o pipefail; "# + (links?.0 ?? "") + #"LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", filter, tools.client.path(percentEncoded: false),
-                            "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--max-allowed-packet=1G", DatabaseConfig.plainDump, "--init-command=\(importSession)", plan.name],
-                environment: links?.1 ?? [:],
-                name: tools.client.lastPathComponent
-            )
+            return client.loadCommand(into: plan.name, filter: filter, first: plan.links?.filter, session: importSession)
         case .postgresql:
             // A line such as \! in the file would run a command on this Mac. \restrict stops each such
             // line until \unrestrict comes with the same key, and the file cannot know the key.
@@ -669,11 +667,11 @@ struct DumpURLFilter: Sendable {
 
     private let planText: String
 
-    // For bash, with the values of environment.
-    static let script = #""$NEXUS_COMMAND" dump-filter --plan "$NEXUS_PLAN" --report "$NEXUS_REPORT""#
-
-    var environment: [String: String] {
-        ["NEXUS_COMMAND": command.path(percentEncoded: false), "NEXUS_PLAN": planText, "NEXUS_REPORT": report.path(percentEncoded: false)]
+    var filter: MySQLLoad.Filter {
+        MySQLLoad.Filter(
+            script: #""$NEXUS_COMMAND" dump-filter --plan "$NEXUS_PLAN" --report "$NEXUS_REPORT""#,
+            environment: ["NEXUS_COMMAND": command.path(percentEncoded: false), "NEXUS_PLAN": planText, "NEXUS_REPORT": report.path(percentEncoded: false)]
+        )
     }
 
     func arguments(writes: Bool) -> [String] {

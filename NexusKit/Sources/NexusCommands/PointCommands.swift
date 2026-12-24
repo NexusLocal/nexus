@@ -10,14 +10,12 @@ struct PointDatabaseOptions: ParsableArguments {
     @Option(help: "The database, for a site with more than one. The default is the default connection of the site.") var database: String?
     @Option(help: "An instance instead of a site, as nexus db list shows it. Give the database with --database.") var instance: String?
 
-    func validate() throws {
-        if instance != nil, database == nil {
-            throw ValidationError("Give the database with --database, for example: nexus db point list --instance mysql-8.4 --database shop")
-        }
-    }
-
     func place(example: String) async throws -> (place: RestorePointPlace, site: String?) {
-        if let instance, let database {
+        if let instance {
+            guard let database else {
+                try fail("Give the database with --database, for example: nexus db point list --instance mysql-8.4 --database shop")
+            }
+
             return (RestorePointPlace(target: .server(.instance(instance), database: database), kind: try await kind(of: instance)), nil)
         }
 

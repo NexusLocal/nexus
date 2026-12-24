@@ -419,11 +419,7 @@ extension NexusEngine {
             name: "the dump"
         )
         let prefix = plan.replacesPrefix ? plan.prefix ?? "wp_" : nil
-        let restore = Command(
-            executable: URL(filePath: "/bin/bash"),
-            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", Self.importFilter(prefix: prefix, toMySQL: tools.kind == .mysql), tools.client.path(percentEncoded: false), "--defaults-file=\(client.options.path(percentEncoded: false))", "--default-character-set=utf8mb4", DatabaseConfig.plainDump, "--init-command=\(Self.importSession)", database.name],
-            name: tools.client.lastPathComponent
-        )
+        let restore = client.loadCommand(into: database.name, filter: Self.importFilter(prefix: prefix, toMySQL: tools.kind == .mysql), session: Self.importSession)
 
         let total: Int64?
 
@@ -434,26 +430,24 @@ extension NexusEngine {
         }
 
         let progress = context.progress
+        let ofTotal = total.map { " of \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? ""
         let observer = {
             ByteCount.observer { done in
                 let text = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
-                progress.update { $0.stepDetail = total.map { "\(text) of \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? text }
+                progress.update { $0.stepDetail = text + ofTotal }
             }
         }
 
         Self.appendToLog("$ \(tools.client.lastPathComponent) \(database.name) < \(plan.layout.dumps.joined(separator: " "))\n", context.log)
 
-        guard let command = try? dumpFilterCommand() else {
+        guard var loader = importLoader(on: client, work: work) else {
             try await DumpEnd.pipe(reader, into: restore, observer: observer())
             return
         }
 
-        var loader = MySQLLoad(command: command, tools: tools, client: client, work: work, convertsFromMariaDB: tools.kind == .mysql, sessionSQL: [Self.importSession])
         loader.filter = prefix.map { MySQLLoad.Filter(script: #"LC_ALL=C /usr/bin/sed "$NEXUS_PREFIX_RULE""#, environment: ["NEXUS_PREFIX_RULE": Self.prefixRule($0)]) }
 
-        let changes = try await loader.run(reader, into: database.name, fallback: restore, observer: observer)
-
-        if let notice = SQLLoadReport.notice(of: changes, server: tools.kind.displayName) {
+        if let notice = try await loader.run(reader, into: database.name, fallback: restore, observer: observer) {
             Self.appendToLog("\(notice)\n", context.log)
         }
     }

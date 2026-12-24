@@ -454,9 +454,7 @@ extension NexusEngine {
         let (client, work) = try serverClient(tools, server)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
-
-        try copier.prepare()
+        let copier = try copier(on: client, work: work)
 
         for database in missing {
             let name = try DatabaseName.validated(database)
@@ -705,9 +703,7 @@ extension NexusEngine {
         let (_, client, work) = try await runningClient(instance)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
-
-        try copier.prepare()
+        let copier = try copier(on: client, work: work)
 
         guard try await !copier.exists(validName) else {
             throw RuntimeError.unsupported("\(instance) has a database \(validName) already. Give the restore another name with --as.")

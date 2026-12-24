@@ -305,6 +305,7 @@ extension NexusEngine {
         var savedText = ""
 
         if replaces {
+            try await copier.checkForeignKeys(to: name)
             savedText = try await saveBeforeReplacing(name, on: .instance(request.instance), with: database)
             try await copier.drop(name)
         }
@@ -330,6 +331,13 @@ extension NexusEngine {
             """
 
         return DatabaseCopyResult(message: message, notice: copied.notice)
+    }
+
+    // For work inside one server.
+    func copier(on client: DatabaseClient, work: URL) throws -> DatabaseCopier {
+        let copier = DatabaseCopier(tools: client.tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
+        try copier.prepare()
+        return copier
     }
 
     // The checks and the insert have no wait between them. So two requests on the actor cannot both
@@ -399,8 +407,6 @@ struct DatabaseCopier {
 
     private var source: DatabaseEndpoint { sourceClient.endpoint }
     private var target: DatabaseEndpoint { targetClient.endpoint }
-    private var sourceOptions: URL { sourceClient.options }
-    private var targetOptions: URL { targetClient.options }
     private var kind: DatabaseKind { tools.kind }
 
     func prepare() throws {
@@ -412,11 +418,14 @@ struct DatabaseCopier {
         try await targetClient.exists(name)
     }
 
+    // Before the save and the drop of a database of the user.
+    func checkForeignKeys(to name: String) async throws {
+        try await targetClient.checkForeignKeys(to: name)
+    }
+
     // An open transaction of another client makes a drop wait, by default for a year. A removal and
     // each setup that waits for it must end with an error.
     func drop(_ name: String) async throws {
-        try await targetClient.checkForeignKeys(to: name)
-
         let sql = kind.usesMySQLProtocol
             ? "SET SESSION lock_wait_timeout = 60; DROP DATABASE \(DatabaseConfig.identifier(name, kind: kind))"
             : "DROP DATABASE \(DatabaseConfig.identifier(name, kind: kind)) WITH (FORCE)"
@@ -496,16 +505,21 @@ struct DatabaseCopier {
         return Copied(tables: counts.first ?? 0, views: counts.dropFirst().first ?? 0, notice: notice)
     }
 
-    // The database must be empty. Returns what the server changed in the values.
+    // The database must be empty. Returns what the server changed in the values. A dump of PostgreSQL is
+    // an archive here, and pg_restore knows its end.
     private func load(_ reader: Command, into name: String, convertsFromMariaDB: Bool, client: Command, observer: () -> (@Sendable (Data) -> Void)?) async throws -> String? {
-        guard let command, kind.usesMySQLProtocol else {
+        guard kind.usesMySQLProtocol else {
+            try await CommandRunner.pipe(reader, into: client, observer: observer())
+            return nil
+        }
+
+        guard let command else {
             try await DumpEnd.pipe(reader, into: client, observer: observer())
             return nil
         }
 
         let loader = MySQLLoad(command: command, tools: tools, client: targetClient, work: work, convertsFromMariaDB: convertsFromMariaDB)
-        let changes = try await loader.run(reader, into: name, fallback: client, observer: observer)
-        return SQLLoadReport.notice(of: changes, server: kind.displayName)
+        return try await loader.run(reader, into: name, fallback: client, observer: observer)
     }
 
     // MySQL and MariaDB: the copy gets the character set and the collation of the original. The
@@ -588,7 +602,7 @@ struct DatabaseCopier {
 
         if let command {
             try await DumpFile.write(dumpCommand(database), plan: DumpPackPlan(), command: command, to: file, observer: dumpObserver(progress)) {
-                "\(tools.dump.lastPathComponent) wrote nothing for \(DumpFile.quietLimitText), so Nexus stopped it. A program can hold a lock on \(database)."
+                DumpFile.quietText(tools.dump.lastPathComponent, database: database)
             }
             return
         }
@@ -608,9 +622,16 @@ struct DatabaseCopier {
         try FileManager.default.moveItem(at: partial, to: file)
     }
 
+    // A load that starts again counts from the begin.
     private func dumpObserver(_ progress: TaskProgress?) -> (@Sendable (Data) -> Void)? {
         guard let progress else {
             return nil
+        }
+
+        progress.update { values in
+            values.completed = 0
+            values.table = nil
+            values.tableNumber = nil
         }
 
         let watcher = DumpWatcher(progress: progress, namesTables: kind.usesMySQLProtocol)
@@ -647,31 +668,9 @@ struct DatabaseCopier {
             )
         }
 
-        var arguments = [
-            "--defaults-file=\(sourceOptions.path(percentEncoded: false))",
-            "--single-transaction",
-            "--routines",
-            "--events",
-            "--triggers",
-            "--no-tablespaces",
-            "--hex-blob",
-            // A table with DEFAULT NEXTVAL(...) of MariaDB does not load between LOCK TABLES.
-            "--skip-add-locks",
-            "--max-allowed-packet=1G",
-            "--default-character-set=utf8mb4",
-        ]
-
-        // A MySQL dump of a server without GTIDs or histograms, such as MariaDB, fails without
-        // these two settings.
-        if kind == .mysql {
-            arguments += ["--set-gtid-purged=OFF", "--column-statistics=0"]
-        }
-
-        return Command(executable: tools.dump, arguments: arguments + [database])
+        return Command(executable: tools.dump, arguments: MySQLPoint.dumpArguments(for: sourceClient) + [database])
     }
 
-    // pipefail gives the exit status of the client, so a refused table stops the copy. LC_ALL=C
-    // lets sed read bytes that are no valid text.
     private func restoreCommand(_ name: String, filter: String? = nil) -> Command {
         guard kind.usesMySQLProtocol else {
             return Command(
@@ -681,17 +680,7 @@ struct DatabaseCopier {
             )
         }
 
-        let arguments = ["--defaults-file=\(targetOptions.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--max-allowed-packet=1G", DatabaseConfig.plainDump, name]
-
-        guard let filter else {
-            return Command(executable: tools.client, arguments: arguments)
-        }
-
-        return Command(
-            executable: URL(filePath: "/bin/bash"),
-            arguments: ["-c", #"set -o pipefail; LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "restore", filter, tools.client.path(percentEncoded: false)] + arguments,
-            name: tools.client.lastPathComponent
-        )
+        return targetClient.loadCommand(into: name, filter: filter)
     }
 
     private enum Side {

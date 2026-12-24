@@ -108,9 +108,7 @@ extension NexusEngine {
         let (tools, client, work) = try await runningClient(instance)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
-        try copier.prepare()
-
+        let copier = try copier(on: client, work: work)
         let dump = try await writeDump(of: name, as: "\(name)-before-url-change", with: copier, instance: instance, kind: tools.kind)
         var replacements = 0
 
@@ -191,11 +189,11 @@ extension NexusEngine {
             let (tools, client, work) = try await runningClient(change.instance)
             defer { try? FileManager.default.removeItem(at: work) }
 
-            let copier = DatabaseCopier(tools: tools, source: client.endpoint, target: client.endpoint, work: work, command: try? dumpFilterCommand())
-            try copier.prepare()
+            let copier = try copier(on: client, work: work)
 
             // Each drop gets a dump first (D53). So the undo has a way back too.
             if try await copier.exists(change.database) {
+                try await copier.checkForeignKeys(to: change.database)
                 let before = try await writeDump(of: change.database, as: "\(change.database)-before-undo", with: copier, instance: change.instance, kind: tools.kind)
                 try await copier.drop(change.database)
                 lines.append("The trash keeps the database of before the undo as \(before.lastPathComponent).")
@@ -282,6 +280,7 @@ extension NexusEngine {
     // A failed pass leaves a half change. So the dump comes back at once.
     private func putBack(_ dump: URL, into name: String, instance: String, with copier: DatabaseCopier, after error: any Error) async -> RuntimeError {
         do {
+            try await copier.checkForeignKeys(to: name)
             try await copier.drop(name)
             try await copier.restore(dump, as: name)
             return RuntimeError.unsupported("\(ErrorText.plain(error)) Nexus put back the database \(name) from the dump.")

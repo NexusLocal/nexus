@@ -148,6 +148,35 @@ struct DumpPackerTests {
             """)
     }
 
+    @Test(arguments: [
+        ("--\n-- PostgreSQL database dump\n--\nSELECT 1;\n", "PostgreSQL database dump complete"),
+        ("--\r\n-- PostgreSQL database dump\r\n--\r\nSELECT 1;\r\n", "PostgreSQL database dump complete"),
+        ("--\n-- PostgreSQL database cluster dump\n--\nSELECT 1;\n", "PostgreSQL database cluster dump complete"),
+        ("-- MySQL dump 10.13  Distrib 8.4.0\nSELECT 1;\n", "Dump completed"),
+        ("/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.19\nSELECT 1;\n", "Dump completed"),
+        ("-- phpMyAdmin SQL Dump\nSELECT 1;\n", nil),
+        ("SELECT '-- MySQL dump ';\n", nil),
+    ] as [(String, String?)], [1_000, 40_000, 200_000])
+    func aDumpOfAToolWithoutItsLastLineIsNotComplete(_ dump: (text: String, line: String?), _ part: Int) {
+        let cut = DumpEnd()
+        let whole = DumpEnd()
+
+        for byte in dump.text.utf8 {
+            cut.read(Data([byte]))
+            whole.read(Data([byte]))
+        }
+
+        for _ in 1...(400_000 / part) {
+            cut.read(Data(repeating: UInt8(ascii: " "), count: part))
+            whole.read(Data(repeating: UInt8(ascii: " "), count: part))
+        }
+
+        whole.read(Data("-- \(dump.line ?? "") on 2026-12-24\n".utf8))
+
+        #expect(cut.missingLine == dump.line)
+        #expect(whole.missingLine == nil)
+    }
+
     @Test func aRoutineWithoutBackslashEscapesEndsAtItsOwnDelimiter() throws {
         let text = #"""
             SET @saved_sql_mode = @@sql_mode ;

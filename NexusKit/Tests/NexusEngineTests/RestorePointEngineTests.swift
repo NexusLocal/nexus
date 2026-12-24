@@ -21,9 +21,9 @@ struct RestorePointEngineTests {
         }
     }
 
-    private func fixture(state: EngineState = EngineState()) async throws -> Fixture {
+    private func fixture(state: EngineState = EngineState(), runtimes: [(name: String, line: String)] = []) async throws -> Fixture {
         let root = URL(filePath: RealPath.of(FileManager.default.temporaryDirectory), directoryHint: .isDirectory).appending(path: "nx-points-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        let engine = try NexusEngineTests().makeSiteEngine(root: root, state: state)
+        let engine = try NexusEngineTests().makeSiteEngine(root: root, state: state, runtimes: runtimes)
         let file = root.appending(path: "database.sqlite").path(percentEncoded: false)
 
         try await sqlite(file, "PRAGMA journal_mode=WAL; CREATE TABLE orders (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO orders (title) VALUES ('first'), ('second');")
@@ -221,10 +221,13 @@ struct RestorePointEngineTests {
         try await add(record, to: fixture.engine)
 
         for _ in 1...2 {
-            await fixture.engine.resumeRestorePointWrites()
+            await fixture.engine.resumeRestorePointWrites(days: 7)
             #expect(await fixture.engine.restorePointList(nil).points.map(\.state) == [.writing])
             #expect(await waitUntil { await fixture.engine.restorePointList(nil).points.map(\.state) != [.writing] })
         }
+
+        await fixture.engine.resumeRestorePointWrites(days: 7, now: .now.addingTimeInterval(8 * 86_400))
+        #expect(await fixture.engine.restorePointList(nil).points.map(\.state) != [.writing])
 
         let kept = await fixture.engine.restorePointStore.records()
         #expect(kept.map(\.clone) == [record.clone])
@@ -245,17 +248,16 @@ struct RestorePointEngineTests {
     }
 
     @Test func aStoppedServerDoesNotStartForAnOldPoint() async throws {
-        let root = URL(filePath: RealPath.of(FileManager.default.temporaryDirectory), directoryHint: .isDirectory).appending(path: "nx-points-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let engine = try NexusEngineTests().makeSiteEngine(root: root, state: EngineState(), runtimes: [("postgresql", "17")])
+        let fixture = try await fixture(runtimes: [("postgresql", "17")])
+        defer { fixture.end() }
         let record = record(of: "postgresql-17", kind: .postgresql, reason: .daily, content: PointContent(database: "nexus_point_0a1b2c3d"))
-        try await add(record, to: engine)
+        try await add(record, to: fixture.engine)
 
-        await engine.removeOldRestorePoints(days: 7, now: .now.addingTimeInterval(8 * 86_400))
+        await fixture.engine.removeOldRestorePoints(days: 7, now: .now.addingTimeInterval(8 * 86_400))
         try await Task.sleep(for: .milliseconds(300))
 
-        #expect(await engine.restorePointList(nil).points.map(\.id) == [record.id])
-        #expect(await engine.stateStore.current().enabledServices.isEmpty)
+        #expect(await fixture.engine.restorePointList(nil).points.map(\.id) == [record.id])
+        #expect(await fixture.engine.stateStore.current().enabledServices.isEmpty)
     }
 
     private func waitUntil(_ condition: () async -> Bool) async -> Bool {
@@ -309,7 +311,7 @@ extension NexusEngine {
     func startsOneWrite(of record: RestorePointRecord) -> Bool {
         writeFromClone(record)
         let first = restorePointWrites[record.id]
-        resumeRestorePointWrites()
+        resumeRestorePointWrites(days: 7)
 
         return first != nil && restorePointWrites[record.id] == first
     }

@@ -133,7 +133,7 @@ extension NexusEngine {
                 return nil
             }
 
-            try await emptyDatabases(databases.map(\.name), tools: tools, client: client)
+            try await emptyDatabases(databases.map(\.name), client: client)
 
             // The server counts as done only after the dump. So a retry after a failed load empties
             // the database again and loads the whole dump.
@@ -316,13 +316,28 @@ extension NexusEngine {
     }
 
     // A sync starts no server during an update or after "Stop all services". So a wait would end
-    // with a wrong reason. Nexus itself starts a private server, for the clone of a restore point, so these
-    // reasons do not count for it.
-    func waitForServer(_ tools: DatabaseTools, port: Int, isPrivate: Bool = false) async throws {
-        if !isPrivate {
-            try await checkStart(of: tools, port: port)
+    // with a wrong reason.
+    func waitForServer(_ tools: DatabaseTools, port: Int) async throws {
+        guard !updatingServices.contains(tools.id) else {
+            throw RuntimeError.unsupported(Self.updateText(tools.id))
         }
 
+        guard await !servicesAreStopped() else {
+            throw RuntimeError.unsupported(Self.servicesStoppedText)
+        }
+
+        // During a hand-over the gate listens on the port, so a probe would end at once (plan item
+        // 3e). After the hand-over the probe reaches the server itself.
+        if let problem = await serverGate.waitForHandOver(of: port) {
+            throw RuntimeError.unsupported(problem)
+        }
+
+        try await waitForQueries(tools, port: port, owner: "this workspace")
+    }
+
+    // owner is for the message. The server of a clone of a restore point has no sync and no gate, so its
+    // caller starts here.
+    func waitForQueries(_ tools: DatabaseTools, port: Int, owner: String) async throws {
         let deadline = ContinuousClock.now + ServiceCatalog.workspaceServerStartTimeout
         var accepts = PortInspector.acceptsConnections(port)
 
@@ -340,23 +355,7 @@ extension NexusEngine {
         }
 
         guard takesQueries else {
-            throw RuntimeError.unsupported("The database server of \(isPrivate ? "the restore point" : "this workspace") does not start on port \(port). See \(paths.log(tools.id).path(percentEncoded: false)).")
-        }
-    }
-
-    private func checkStart(of tools: DatabaseTools, port: Int) async throws {
-        guard !updatingServices.contains(tools.id) else {
-            throw RuntimeError.unsupported(Self.updateText(tools.id))
-        }
-
-        guard await !servicesAreStopped() else {
-            throw RuntimeError.unsupported(Self.servicesStoppedText)
-        }
-
-        // During a hand-over the gate listens on the port, so a probe would end at once (plan item
-        // 3e). After the hand-over the probe reaches the server itself.
-        if let problem = await serverGate.waitForHandOver(of: port) {
-            throw RuntimeError.unsupported(problem)
+            throw RuntimeError.unsupported("The database server of \(owner) does not start on port \(port). See \(paths.log(tools.id).path(percentEncoded: false)).")
         }
     }
 

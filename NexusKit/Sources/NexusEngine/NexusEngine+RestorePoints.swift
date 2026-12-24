@@ -339,7 +339,11 @@ extension NexusEngine {
             let database = try await self.pointDatabase(tools: tools, port: port, account: account, database: name)
             defer { database.removeWork() }
 
-            var finished = try await self.writeNow(record, with: database.engine, measure: try await database.engine.measure())
+            // The disk can be fuller than at the save, for example at a new try some days later.
+            let measure = try await database.engine.measure()
+            try await self.checkSpace(for: database.needsForSave(measure), at: self.paths.restorePoints, work: "The restore point")
+
+            var finished = try await self.writeNow(record, with: database.engine, measure: measure)
             finished.clone = nil
             return finished
         }
@@ -365,7 +369,7 @@ extension NexusEngine {
         try await server.start(definition)
 
         do {
-            try await waitForServer(tools, port: port, isPrivate: true)
+            try await waitForQueries(tools, port: port, owner: "the restore point")
             let result = try await work(port)
             try? await server.stop(definition.id, cause: "the end of a restore point")
             return result
@@ -654,9 +658,10 @@ extension NexusEngine {
         publishRestorePoints()
     }
 
-    // A file that a stop of nexusd or an error ended starts again from its clone.
-    func resumeRestorePointWrites() {
-        for record in restorePoints.values {
+    // A file that a stop of nexusd or an error ended starts again from its clone. A failed point that is
+    // past its days goes away now, so it gets no new try.
+    func resumeRestorePointWrites(days: Int, now: Date = .now) {
+        for record in restorePoints.values where record.failure == nil || record.end(days: days).map({ $0 < now }) != true {
             guard record.content == nil, let clone = record.clone else {
                 removeClone(of: record.id)
                 continue
@@ -728,9 +733,8 @@ extension NexusEngine {
         let settings = await stateStore.current().restorePointSettings
         await endAllInterruptedWork()
         await updatePointsOfGoneWorkspaces()
-        // A new try makes a point busy, and a busy point does not go away by itself.
         removeOldRestorePoints(days: settings.days)
-        resumeRestorePointWrites()
+        resumeRestorePointWrites(days: settings.days)
         await saveOfToday(settings)
     }
 

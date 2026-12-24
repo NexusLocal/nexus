@@ -190,6 +190,12 @@ struct SQLScanner {
         return nil
     }
 
+    // The first line of a new mariadb-dump: /*M!999999\- enable the sandbox mode */. Only the client of
+    // MariaDB knows it.
+    static func isSandboxLine(_ bytes: some Collection<UInt8>) -> Bool {
+        bytes.starts(with: "/*M!999999\\-".utf8) || bytes.starts(with: "/*!999999\\-".utf8)
+    }
+
     // The index of the first byte that is neither space nor a comment.
     func endOfBlank(from start: Int) -> Int? {
         var index = start

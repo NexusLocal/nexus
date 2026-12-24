@@ -34,12 +34,6 @@ public final class ExportFilter {
         nextSearch = (buffer.count - position) * 2
     }
 
-    // The first line of a new mariadb-dump. A client that does not know it stops there. The dump of a
-    // restore point has a line of Nexus before it.
-    private static func isSandboxLine(_ bytes: some Collection<UInt8>) -> Bool {
-        starts(bytes, with: "/*M!999999\\-") || starts(bytes, with: "/*!999999\\-")
-    }
-
     public func finish(write: ([UInt8]) throws -> Void) throws {
         try run(isWholeRest: true, write: write)
 
@@ -90,7 +84,7 @@ public final class ExportFilter {
                 return position + start
             }
 
-            if Self.starts(bytes, with: "DELIMITER") || Self.isSandboxLine(bytes) {
+            if Self.starts(bytes, with: "DELIMITER") || SQLScanner.isSandboxLine(bytes) {
                 guard let line = bytes.firstIndex(of: Byte.newline) else {
                     return isWholeRest ? whole.count : nil
                 }
@@ -114,7 +108,9 @@ public final class ExportFilter {
             return nil
         }
 
-        if Self.isSandboxLine(piece) {
+        // A client that does not know this line stops there. The dump of a restore point has a line of
+        // Nexus before it.
+        if SQLScanner.isSandboxLine(piece) {
             return []
         }
 

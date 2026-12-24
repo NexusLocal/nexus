@@ -149,12 +149,13 @@ struct MySQLPoint: Sendable {
 
     private func write(_ database: String, facts: Facts, plan: DumpPackPlan, to file: URL, observer: (@Sendable (Data) -> Void)?) async throws {
         try await DumpFile.write(dumpCommand(database, without: facts.brokenViews), plan: plan, command: command, to: file, observer: observer) {
-            "\(tools.dump.lastPathComponent) wrote nothing for \(DumpFile.quietLimitText), so Nexus stopped it. A program can hold a lock on \(database), or an event of \(database) has ;; in its text."
+            DumpFile.quietText(tools.dump.lastPathComponent, database: database, more: ", or an event of \(database) has ;; in its text")
         }
     }
 
-    func dumpCommand(_ database: String, without views: [String] = [], more: [String] = []) -> Command {
-        var arguments = [
+    // For a dump of any server, also one of another version.
+    static func dumpArguments(for client: DatabaseClient) -> [String] {
+        let arguments = [
             "--defaults-file=\(client.options.path(percentEncoded: false))",
             "--single-transaction",
             "--routines",
@@ -168,14 +169,16 @@ struct MySQLPoint: Sendable {
             "--default-character-set=utf8mb4",
         ]
 
-        if tools.kind == .mysql {
-            arguments += ["--set-gtid-purged=OFF", "--column-statistics=0"]
-        } else {
-            arguments.append("--dump-history")
-        }
+        // A MySQL dump of a server without GTIDs or histograms, such as MariaDB, fails without
+        // these two settings.
+        return client.tools.kind == .mysql ? arguments + ["--set-gtid-purged=OFF", "--column-statistics=0"] : arguments
+    }
 
-        arguments += views.map { "--ignore-table=\(database).\($0)" }
-        return Command(executable: tools.dump, arguments: arguments + more + [database])
+    func dumpCommand(_ database: String, without views: [String] = [], more: [String] = []) -> Command {
+        let history = tools.kind == .mariadb ? ["--dump-history"] : []
+        let ignored = views.map { "--ignore-table=\(database).\($0)" }
+
+        return Command(executable: tools.dump, arguments: Self.dumpArguments(for: client) + history + ignored + more + [database])
     }
 
     // MARK: FLOAT
@@ -328,6 +331,10 @@ struct MySQLPoint: Sendable {
 enum DumpFile {
     static let quietLimit: Duration = .seconds(120)
     static let quietLimitText = "2 minutes"
+
+    static func quietText(_ program: String, database: String, more: String = "") -> String {
+        "\(program) wrote nothing for \(quietLimitText), so Nexus stopped it. A program can hold a lock on \(database)\(more)."
+    }
 
     static func write(_ dump: Command, plan: DumpPackPlan, command: URL, to file: URL, observer: (@Sendable (Data) -> Void)?, quiet: @escaping @Sendable () -> String) async throws {
         let partial = file.deletingLastPathComponent().appending(path: "\(file.lastPathComponent).partial")

@@ -79,17 +79,18 @@ struct MySQLPointEngine: PointEngine {
             let watcher = DumpWatcher(progress: progress, namesTables: true)
             let outcome = try await load.run(NexusEngine.reader(of: file, container: .gzip, dump: nil), into: new) { watcher.read($0) }
 
-            guard case .loaded(let report) = outcome else {
-                throw RuntimeError.unsupported("Nexus does not understand the file of this restore point.")
-            }
+            switch outcome {
+            case .notUnderstood(let reason):
+                throw RuntimeError.unsupported("Nexus does not understand the file of this restore point. \(reason)")
+            case .loaded(let report):
+                if let floats = content.exactFloats {
+                    let floatFile = folder.appending(path: floats)
+                    try await Self.checkFile(floatFile)
+                    _ = try await load.run(NexusEngine.reader(of: floatFile, container: .gzip, dump: nil), into: new)
+                }
 
-            if let floats = content.exactFloats {
-                let floatFile = folder.appending(path: floats)
-                try await Self.checkFile(floatFile)
-                _ = try await load.run(NexusEngine.reader(of: floatFile, container: .gzip, dump: nil), into: new)
+                return report.objects
             }
-
-            return report.objects
         }
 
         return PointReturn(problem: problem)

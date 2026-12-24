@@ -111,7 +111,7 @@ public final class SQLLoader {
         try input.readMore()
         try checkEncoding()
 
-        isDumpOfTool = Self.startsAsDump(input.bytes)
+        isDumpOfTool = DumpEnd.line(ofDumpWithStart: input.bytes.prefix(DumpEnd.startSize)) != nil
 
         while true {
             try queue?.check()
@@ -145,12 +145,6 @@ public final class SQLLoader {
         }
     }
 
-    private static func startsAsDump(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
-        let start = String(decoding: bytes.prefix(4000), as: UTF8.self)
-
-        return start.split(whereSeparator: \.isNewline).contains { $0.hasPrefix("-- MySQL dump ") || $0.hasPrefix("-- MariaDB dump ") }
-    }
-
     // Spaces and comments between two statements. mariadb-dump starts with a line that only its own
     // client knows: /*M!999999\- enable the sandbox mode */.
     private func skipBlank() throws {
@@ -170,7 +164,7 @@ public final class SQLLoader {
                 continue
             }
 
-            if bytes[0] == Byte.slash, bytes.starts(with: Array("/*M!999999\\- ".utf8)) || bytes.starts(with: Array("/*!999999\\- ".utf8)) {
+            if SQLScanner.isSandboxLine(bytes) {
                 input.drop((bytes.firstIndex(of: Byte.newline) ?? bytes.count - 1) + 1)
                 continue
             }
@@ -179,7 +173,7 @@ public final class SQLLoader {
             case .none:
                 return
             case .ends(let end):
-                hasLastLine = hasLastLine || bytes.starts(with: Array("-- Dump completed".utf8))
+                hasLastLine = hasLastLine || bytes.starts(with: Array("-- \(DumpEnd.mysqlLine)".utf8))
                 input.drop(end)
             case .needsMore:
                 guard try input.readMore(max(SQLInput.step, input.count)) else {
@@ -262,7 +256,7 @@ public final class SQLLoader {
         }
 
         guard !isDumpOfTool || hasLastLine else {
-            throw SQLLoadFailure.incomplete("The last line of the dump, \"Dump completed\", is not there.")
+            throw SQLLoadFailure.incomplete(DumpEnd.missingText(DumpEnd.mysqlLine))
         }
 
         if let name = savedSettings.subtracting(restoredSettings).sorted().first {

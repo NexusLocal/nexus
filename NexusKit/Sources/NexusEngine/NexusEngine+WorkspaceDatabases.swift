@@ -41,14 +41,10 @@ extension NexusEngine {
 
     // The record names the server after the last statement (markEmptied). So a stop of nexusd in
     // between gives a new run, and a retry later keeps the tables that the commands made.
-    func emptyDatabases(_ names: [String], tools: DatabaseTools, client: DatabaseClient) async throws {
+    func emptyDatabases(_ names: [String], client: DatabaseClient) async throws {
         for name in Set(names).sorted() {
             let validated = try DatabaseName.validated(name)
-            let settings = DatabaseClient.rows(in: try await client.query(EmptyDatabase.settingsQuery(validated, kind: tools.kind))).first ?? []
-
-            for statement in EmptyDatabase.statements(validated, kind: tools.kind, settings: settings) {
-                try await client.query(statement)
-            }
+            try await EmptyDatabase.make(validated, settings: try await EmptyDatabase.settings(of: validated, on: client), on: client)
         }
     }
 
@@ -64,6 +60,16 @@ extension NexusEngine {
 // The statements that make a database again without tables. A setting that the catalog gives in
 // another form is left out, and the server then uses its default.
 enum EmptyDatabase {
+    static func settings(of name: String, on client: DatabaseClient) async throws -> [String] {
+        try await client.rows(settingsQuery(name, kind: client.tools.kind)).first ?? []
+    }
+
+    static func make(_ name: String, settings: [String], on client: DatabaseClient) async throws {
+        for statement in statements(name, kind: client.tools.kind, settings: settings) {
+            try await client.query(statement)
+        }
+    }
+
     static func settingsQuery(_ name: String, kind: DatabaseKind) -> String {
         kind.usesMySQLProtocol
             ? "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '\(name)'"

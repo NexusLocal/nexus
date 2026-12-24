@@ -96,6 +96,27 @@ struct DatabaseClient {
         return Command(executable: tools.client, arguments: ["--defaults-file=\(options.path(percentEncoded: false))", "-N", "-B", "-n"])
     }
 
+    // The client of MySQL or MariaDB that loads a dump from its standard input. filter is for sed, and
+    // first is a command that changes the dump before it. pipefail gives the exit status of the client, so
+    // a refused table stops the load. LC_ALL=C lets sed read bytes that are no valid text.
+    func loadCommand(into database: String, filter: String?, first: MySQLLoad.Filter? = nil, session: String? = nil) -> Command {
+        let arguments = ["--defaults-file=\(options.path(percentEncoded: false))", "--default-character-set=utf8mb4", "--max-allowed-packet=1G", DatabaseConfig.plainDump]
+            + (session.map { ["--init-command=\($0)"] } ?? []) + [database]
+
+        guard let filter else {
+            return Command(executable: tools.client, arguments: arguments)
+        }
+
+        let start = first.map { "\($0.script) | " } ?? ""
+
+        return Command(
+            executable: URL(filePath: "/bin/bash"),
+            arguments: ["-c", "set -o pipefail; \(start)" + #"LC_ALL=C /usr/bin/sed -E "$1" | "$2" "${@:3}""#, "load", filter, tools.client.path(percentEncoded: false)] + arguments,
+            environment: first?.environment ?? [:],
+            name: tools.client.lastPathComponent
+        )
+    }
+
     // Runs SQL that holds a password. The SQL goes in a private file next to the option file and
     // reaches the client on its standard input. So the password does not show in the process
     // list as an argument does.

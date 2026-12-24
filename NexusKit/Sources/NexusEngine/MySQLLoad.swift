@@ -4,7 +4,6 @@ import NexusCore
 import NexusRuntime
 import NexusSQL
 import NexusSupervisor
-import Synchronization
 
 // Loads a dump into an empty database of MySQL or MariaDB with nexus load-dump. That program sends the
 // rows over 8 connections. A file that it does not understand goes through the client of the
@@ -59,29 +58,25 @@ struct MySQLLoad: Sendable {
         return .loaded(try JSONDecoder().decode(SQLLoadReport.self, from: Data(contentsOf: report)))
     }
 
-    // Loads into an empty database. fallback is the client of the server, for a file that the loader
-    // does not understand. The loader can stop in the middle of the file, so the client starts in a
-    // database that Nexus made again. Each of the two gets an observer of its own, so a count starts
-    // again.
-    func run(_ reader: Command, into database: String, fallback: Command, observer: () -> (@Sendable (Data) -> Void)?) async throws -> [SQLLoadReport.ChangedRows] {
+    // Loads into an empty database, and returns what the user must know about the values. fallback is
+    // the client of the server, for a file that the loader does not understand. The loader can stop
+    // in the middle of the file, so the client starts in a database that Nexus made again. Each of the
+    // two gets an observer of its own, so a count starts again.
+    func run(_ reader: Command, into database: String, fallback: Command, observer: () -> (@Sendable (Data) -> Void)?) async throws -> String? {
         try await Self.withLargePackets(client) {
-            let settings = DatabaseClient.rows(in: try await client.query(EmptyDatabase.settingsQuery(database, kind: tools.kind))).first ?? []
+            let settings = try await EmptyDatabase.settings(of: database, on: client)
 
             if case .loaded(let report) = try await run(reader, into: database, observer: observer()) {
-                return report.changedRows
+                return SQLLoadReport.notice(of: report.changedRows, server: tools.kind.displayName)
             }
 
             // After a stop, the server can still make the database that its client asked for. So a stop
             // waits for the end of these statements.
-            try await Task {
-                for statement in EmptyDatabase.statements(database, kind: tools.kind, settings: settings) {
-                    try await client.query(statement)
-                }
-            }.value
+            try await Task { try await EmptyDatabase.make(database, settings: settings, on: client) }.value
             try Task.checkCancellation()
 
             try await DumpEnd.pipe(reader, into: fallback, observer: observer())
-            return []
+            return nil
         }
     }
 
@@ -126,11 +121,6 @@ struct MySQLLoad: Sendable {
         return [isolation, "SET SESSION innodb_ddl_buffer_size=268435456", "SET SESSION innodb_ddl_threads=8", "SET SESSION innodb_parallel_read_threads=8"]
     }
 
-    // The server refuses a statement above its max_allowed_packet, 16 MB in MariaDB and 64 MB in MySQL. A
-    // dump writes a binary value with twice its size. So the limit goes up during a load. A new
-    // connection gets the limit, and a restart of the server ends it.
-    static let largestPacket: Int64 = 1 << 30
-
     static func withLargePackets<Answer>(_ client: DatabaseClient, _ work: () async throws -> Answer) async throws -> Answer {
         try await PacketLimits.shared.raise(for: client)
 
@@ -139,140 +129,76 @@ struct MySQLLoad: Sendable {
             await PacketLimits.shared.putBack(for: client)
             return answer
         } catch {
-            // A stopped task stops each program that it starts. So this has a task of its own.
-            await Task { await PacketLimits.shared.putBack(for: client) }.value
+            await PacketLimits.shared.putBack(for: client)
             throw error
         }
-    }
-
-    fileprivate static func allowLargePackets(_ client: DatabaseClient) async throws -> Int64 {
-        let old = Int64(try await client.query("SELECT @@global.max_allowed_packet")) ?? largestPacket
-
-        if old < largestPacket {
-            try await client.query("SET GLOBAL max_allowed_packet = \(largestPacket)")
-        }
-
-        return old
-    }
-
-    fileprivate static func restorePacketLimit(_ old: Int64, _ client: DatabaseClient) async {
-        guard old < largestPacket else {
-            return
-        }
-
-        _ = try? await client.query("SET GLOBAL max_allowed_packet = \(old)")
     }
 }
 
-// Two loads into one server can run at the same time. The first one raises the limit, and the last one
-// puts back the old limit.
+// The server refuses a statement above its max_allowed_packet, 16 MB in MariaDB and 64 MB in MySQL. A
+// dump writes a binary value with twice its size. So the limit goes up during a load. A new
+// connection gets the limit, and a restart of the server ends it. Two loads into one server can run at
+// the same time. The first one raises the limit, and the last one puts back the old one.
 private actor PacketLimits {
     static let shared = PacketLimits()
+    private static let largest: Int64 = 1 << 30
 
-    private struct Limit {
+    private struct Server {
+        var turns = SerialQueue()
         var loads = 0
-        let old: Task<Int64, any Error>
+        var old = PacketLimits.largest
     }
 
-    private var limits: [String: Limit] = [:]
-    private var lastRestores: [String: Task<Void, Never>] = [:]
+    private var servers: [String: Server] = [:]
 
+    // The queue runs each turn in a task of its own. So a stop of the caller does not reach it.
     func raise(for client: DatabaseClient) async throws {
-        let server = client.endpoint.address
-        let lastRestore = lastRestores[server]
-
-        var limit = limits[server] ?? Limit(old: Task {
-            await lastRestore?.value
-            return try await MySQLLoad.allowLargePackets(client)
-        })
-        limit.loads += 1
-        limits[server] = limit
-
-        do {
-            _ = try await limit.old.value
-        } catch {
-            await putBack(for: client)
-            throw error
-        }
+        try await servers[client.endpoint.address, default: Server()].turns.run { try await self.addLoad(on: client) }.value
     }
 
     func putBack(for client: DatabaseClient) async {
+        await servers[client.endpoint.address, default: Server()].turns.runWithoutFailure { await self.removeLoad(on: client) }.value
+    }
+
+    private func addLoad(on client: DatabaseClient) async throws {
         let server = client.endpoint.address
 
-        guard var limit = limits[server] else {
-            return
-        }
+        if servers[server]?.loads == 0 {
+            let old = Int64(try await client.query("SELECT @@global.max_allowed_packet")) ?? Self.largest
 
-        limit.loads -= 1
-        limits[server] = limit.loads > 0 ? limit : nil
-
-        guard limit.loads == 0 else {
-            return
-        }
-
-        let old = limit.old
-        let restore = Task {
-            guard let value = try? await old.value else {
-                return
+            if old < Self.largest {
+                try await client.query("SET GLOBAL max_allowed_packet = \(Self.largest)")
             }
 
-            await MySQLLoad.restorePacketLimit(value, client)
+            servers[server]?.old = old
         }
-        lastRestores[server] = restore
-        await restore.value
+
+        servers[server]?.loads += 1
+    }
+
+    private func removeLoad(on client: DatabaseClient) async {
+        let server = client.endpoint.address
+        servers[server]?.loads -= 1
+
+        guard let limit = servers[server], limit.loads == 0, limit.old < Self.largest else {
+            return
+        }
+
+        _ = try? await client.query("SET GLOBAL max_allowed_packet = \(limit.old)")
     }
 }
 
-// The client of a server loads a dump that is cut off after a complete row without an error. The
-// tools of the servers write a last line, so a dump of such a tool without that line is not complete.
-final class DumpEnd: Sendable {
-    private struct Part {
-        var start = Data()
-        var end = Data()
-    }
-
-    private static let startSize = 4000
-    private static let endSize = 64 << 10
-    private static let tools = [
-        (start: "-- PostgreSQL database dump\n", end: "PostgreSQL database dump complete"),
-        (start: "-- PostgreSQL database cluster dump\n", end: "PostgreSQL database cluster dump complete"),
-        (start: "-- MySQL dump ", end: "Dump completed"),
-        (start: "-- MariaDB dump ", end: "Dump completed"),
-    ]
-
-    private let part = Mutex(Part())
-
-    func read(_ data: Data) {
-        part.withLock { part in
-            if part.start.count < Self.startSize {
-                part.start += data.prefix(Self.startSize - part.start.count)
-            }
-
-            part.end = Data((part.end + data.suffix(Self.endSize)).suffix(Self.endSize))
-        }
-    }
-
-    // The last line that is not there.
-    var missingLine: String? {
-        let (start, end) = part.withLock { ("\n" + String(decoding: $0.start, as: UTF8.self).replacing("\r\n", with: "\n"), String(decoding: $0.end, as: UTF8.self)) }
-
-        guard let tool = Self.tools.first(where: { start.contains("\n\($0.start)") }), !end.contains(tool.end) else {
-            return nil
-        }
-
-        return tool.end
-    }
-
-    static func pipe(_ reader: Command, into client: Command, secondDecides: Bool = false, observer: (@Sendable (Data) -> Void)?) async throws {
+extension DumpEnd {
+    static func pipe(_ reader: Command, into client: Command, observer: (@Sendable (Data) -> Void)?) async throws {
         let end = DumpEnd()
 
-        try await CommandRunner.pipe(reader, into: client, secondDecides: secondDecides) { data in
+        try await CommandRunner.pipe(reader, into: client) { data in
             end.read(data)
             observer?(data)
         }
 
         if let line = end.missingLine {
-            throw RuntimeError.unsupported("The last line of the dump, \"\(line)\", is not there. So the file is not complete.")
+            throw RuntimeError.unsupported(missingText(line))
         }
     }
 }

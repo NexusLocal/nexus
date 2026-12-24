@@ -906,7 +906,6 @@ public actor NexusEngine {
 
         sitesChanged()
         startDevServerChecks()
-        resumeRestorePointWrites()
         startRestorePointChecks()
         // A watcher from before the start has the list without the receiver and the library.
         await publishDumpList()

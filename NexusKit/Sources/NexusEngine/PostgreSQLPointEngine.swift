@@ -346,7 +346,7 @@ struct PostgreSQLPointEngine: PointEngine {
 
     private func write(_ dump: Command, to file: URL, format: ExportFormat, progress: TaskProgress) async throws {
         try await DumpFile.write(dump, plan: DumpPackPlan(compresses: format == .sqlGzip, lastLine: Self.lastLine), command: command, to: file, observer: { progress.count($0.count) }) { [database] in
-            "\(dump.name) wrote nothing for \(DumpFile.quietLimitText), so Nexus stopped it. A program can hold a lock on \(database)."
+            DumpFile.quietText(dump.name, database: database)
         }
     }
 
