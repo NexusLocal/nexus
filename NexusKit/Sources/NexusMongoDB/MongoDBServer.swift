@@ -11,6 +11,27 @@ public struct MongoDBDatabase: Sendable, Equatable {
     }
 }
 
+public struct MongoDBCollection: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        case normal
+        // It keeps the order of its documents and throws the oldest ones away.
+        case capped
+        case view
+        case timeSeries = "time_series"
+    }
+
+    // The stored functions of a database.
+    public static let functions = "system.js"
+
+    public let name: String
+    public let kind: Kind
+
+    public init(name: String, kind: Kind) {
+        self.name = name
+        self.kind = kind
+    }
+}
+
 // The commands that Nexus sends to a MongoDB server.
 public struct MongoDBServer: Sendable {
     // Each server of Nexus is a replica set of one server, because transactions need one. A project
@@ -60,6 +81,48 @@ public struct MongoDBServer: Sendable {
         let names = try await allDocuments(of: answer, on: database).compactMap { $0["name"]?.string }
 
         return names.filter { !$0.hasPrefix("system.") }.sorted()
+    }
+
+    // MARK: Restore points
+
+    // The collections with their kind, without the ones that MongoDB makes itself. system.js holds
+    // the functions of the user.
+    public func collectionList(of database: String) async throws -> [MongoDBCollection] {
+        let answer = try await connection.run(["listCollections": .int32(1)], on: database)
+
+        return try await allDocuments(of: answer, on: database).compactMap { document in
+            guard let name = document["name"]?.string, !name.hasPrefix("system.") || name == MongoDBCollection.functions else {
+                return nil
+            }
+
+            let kind: MongoDBCollection.Kind = switch document["type"]?.string {
+            case "view": .view
+            case "timeseries": .timeSeries
+            default: document["options"]?.document?["capped"]?.bool == true ? .capped : .normal
+            }
+
+            return MongoDBCollection(name: name, kind: kind)
+        }.sorted { $0.name < $1.name }
+    }
+
+    // The size of the documents, the size on the disk with the indexes, and the number of collections.
+    public func size(of database: String) async throws -> (documents: Int64, disk: Int64, collections: Int) {
+        let stats = try await connection.run(["dbStats": .int32(1)], on: database)
+
+        return (stats["dataSize"]?.int64 ?? 0, stats["totalSize"]?.int64 ?? 0, Int(stats["collections"]?.int64 ?? 0))
+    }
+
+    // The documents move without a copy, inside one database. The old collection goes in the same step.
+    public func rename(_ collection: String, to name: String, in database: String) async throws {
+        try await connection.run(["renameCollection": .string("\(database).\(collection)"), "to": .string("\(database).\(name)"), "dropTarget": .bool(true)])
+    }
+
+    public func drop(_ collection: String, in database: String) async throws {
+        try await connection.run(["drop": .string(collection)], on: database)
+    }
+
+    public func removeAllDocuments(of collection: String, in database: String) async throws {
+        try await connection.run(["delete": .string(collection), "deletes": .array([.document(["q": .document([:]), "limit": .int32(0)])])], on: database)
     }
 
     // The answer of a command with a cursor has the first batch. getMore gives the next ones until

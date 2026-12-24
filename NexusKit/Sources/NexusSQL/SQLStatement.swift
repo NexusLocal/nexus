@@ -166,13 +166,13 @@ struct SQLStatement {
     }
 }
 
-enum SQLName {
-    static func quoted(_ name: String) -> String {
+public enum SQLName {
+    public static func quoted(_ name: String) -> String {
         "`\(name.replacing("`", with: "``"))`"
     }
 
     // A text for MySQL and MariaDB with a backslash as an escape.
-    static func string(_ value: String) -> String {
+    public static func string(_ value: String) -> String {
         "'\(value.replacing("\\", with: "\\\\").replacing("'", with: "''"))'"
     }
 }

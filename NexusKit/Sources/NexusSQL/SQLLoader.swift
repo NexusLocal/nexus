@@ -474,7 +474,7 @@ public final class SQLLoader {
         }
 
         let setting = Array("ALTER DATABASE ".utf8) + statement.bytes[statement.tokens[index].range.lowerBound...]
-        try applySetting(converted(setting), delimiter: statement.delimiter, asksMode: false)
+        try applySetting(converted(setting), delimiter: statement.delimiter, asksMode: false, kind: .databaseSetting)
     }
 
     private func noteDatabase(_ name: String?) throws {
@@ -588,11 +588,11 @@ public final class SQLLoader {
         try applySetting(Array("SET SESSION autocommit=1".utf8), delimiter: [Byte.semicolon], asksMode: false)
     }
 
-    private func applySetting(_ sql: [UInt8], delimiter: [UInt8], asksMode: Bool) throws {
+    private func applySetting(_ sql: [UInt8], delimiter: [UInt8], asksMode: Bool, kind: SQLObject.Kind = .setting) throws {
         let setting = ClientSession.Statement(sql, delimiter: delimiter)
 
         if plan.keepsObjectsForLater || plan.readsOnlyObjects {
-            report.objects.append(SQLObject(kind: .setting, sql: Data(sql), delimiter: String(decoding: delimiter, as: UTF8.self)))
+            report.objects.append(SQLObject(kind: kind, sql: Data(sql), delimiter: String(decoding: delimiter, as: UTF8.self)))
         }
 
         guard let control else {
@@ -607,7 +607,10 @@ public final class SQLLoader {
             try control.run([setting])
         }
 
-        queue?.add(setting: setting)
+        // The other connections need a setting of the session, and not a change of the database.
+        if kind == .setting {
+            queue?.add(setting: setting)
+        }
     }
 
     private static let modeMark = "nexus-mode|"

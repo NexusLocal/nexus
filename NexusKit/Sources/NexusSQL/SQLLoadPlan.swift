@@ -54,6 +54,8 @@ public struct SQLLoadReport: Codable, Sendable, Equatable {
 public struct SQLObject: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case setting
+        // ALTER DATABASE. The server refuses it while a client holds locks.
+        case databaseSetting = "database_setting"
         case view
         case trigger
         case procedure

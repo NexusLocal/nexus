@@ -229,6 +229,13 @@ public actor NexusEngine {
     var databaseRemovalRetry: Task<Void, Never>?
     var trashCheck: Task<Void, Never>?
     var trashCheckWait: Duration = .seconds(86_400)
+    // The restore points on the disk, by their id. The writes make the file of a large database from
+    // its clone. The queues hold the work of each database.
+    var restorePoints: [String: RestorePointRecord] = [:]
+    var restorePointWrites: [String: Task<Void, Never>] = [:]
+    var restorePointQueues: [String: SerialQueue] = [:]
+    var restorePointStore: RestorePointStore { RestorePointStore(root: paths.restorePoints) }
+    var freeDiskSpace: @Sendable (URL) -> Int64 = NexusEngine.volumeSpace
     // The idle stop of workspaces (owner, 2026-11-15). The key of each map is the owner of the
     // processes of a workspace. activityTimes holds the last command or request, and lastStarts the
     // last start. Both are in memory only. activityBaseline is the start of this nexusd, so a
@@ -509,6 +516,7 @@ public actor NexusEngine {
 
     public func handle(_ request: NexusRequest) async -> NexusResponse {
         let origin = Self.origin(of: request)
+        let agent: String? = if case .fromAgent(let name, _) = request { name } else { nil }
         let request = request.inner
 
         guard !stoppingForUpdate else {
@@ -724,6 +732,27 @@ public actor NexusEngine {
                 return try await importDump(request)
             case .inspectDump(let inspection):
                 return .dumpInfo(try await inspectDump(inspection))
+            case .restorePoints(let target):
+                return .restorePoints(await restorePointList(target))
+            case .restorePointTargets(let host, let workspace):
+                return .restorePointPlaces(try await restorePointPlaces(host: host, workspace: workspace))
+            // These can take minutes, so they do not wait in the queue of the changes.
+            case .saveRestorePoint(let target, let name, let site):
+                return .restorePointSaved(try await saveRestorePoint(target, name: name, reason: agent.map { .agent(name: $0) } ?? .user, site: site))
+            case .goBackToRestorePoint(let id):
+                return .wentBack(try await goBack(to: id))
+            case .exportDatabase(let export):
+                return .exported(try await exportDatabase(export))
+            case .prepareCommand(let check):
+                return .commandPrepared(try await prepareCommand(check))
+            case .keepRestorePoint(let id, let stays):
+                return .done(message: try setStays(stays, restorePoint: id))
+            case .removeRestorePoint(let id):
+                return .done(message: try await removeRestorePoint(id))
+            case .restorePointSettings:
+                return .restorePointSettings(await stateStore.current().restorePointSettings)
+            case .setRestorePointSettings(let settings):
+                return .done(message: try await setRestorePointSettings(settings))
             case .mailStatus:
                 return .mailStatus(try await mailStatus())
             case .clearOutbox:
@@ -2057,7 +2086,7 @@ extension NexusEngine {
 private extension NexusRequest {
     var mayChangeSites: Bool {
         switch self {
-        case .status, .available, .installed, .rootCertificate, .hosts, .sites, .siteDefaults, .extensions, .modules, .customSettings, .siteLines, .tld(nil), .databases, .databaseSizes, .sourceDatabases, .stopTask, .tool, .probe, .workspaceEnv, .backgroundPreset, .workspaceSettings, .setWorkspaceSettings, .oldWorkspaces, .oldWorkspaceNotices, .mergedWorkspaces, .mergedWorkspaceNotices, .dumps, .emptyTrash, .mailStatus, .clearOutbox, .setMailSettings, .acknowledgeRemovedMails, .siteMail, .sendMailToNexus, .restoreMailSettings, .useNexusInfo, .useNexus, .herdMovePlan, .siteDatabases, .databaseConnections, .serverDatabases, .createDatabase, .wordPressSite, .setUpWordPress, .createWordPressDatabase, .setWordPressDBHost, .changeWordPressURLs, .undoWordPressURLChange, .wordPressCopySource, .turnOffMailPlugins, .addWordPressWorkspaceLines, .serviceList, .tasks, .dumpList, .clearCaughtDumps, .removeCaughtDump, .removeDumpedRequest, .openCaughtDumpFile, .newDumps, .lastDumps, .dumpPlace, .dumpState, .requestDumps, .requestEntries, .shares, .sharePreview, .shareRequest, .checkOwnDomain: false
+        case .status, .available, .installed, .rootCertificate, .hosts, .sites, .siteDefaults, .extensions, .modules, .customSettings, .siteLines, .tld(nil), .databases, .databaseSizes, .sourceDatabases, .stopTask, .tool, .probe, .workspaceEnv, .backgroundPreset, .workspaceSettings, .setWorkspaceSettings, .oldWorkspaces, .oldWorkspaceNotices, .mergedWorkspaces, .mergedWorkspaceNotices, .dumps, .emptyTrash, .mailStatus, .clearOutbox, .setMailSettings, .acknowledgeRemovedMails, .siteMail, .sendMailToNexus, .restoreMailSettings, .useNexusInfo, .useNexus, .herdMovePlan, .siteDatabases, .databaseConnections, .serverDatabases, .createDatabase, .wordPressSite, .setUpWordPress, .createWordPressDatabase, .setWordPressDBHost, .changeWordPressURLs, .undoWordPressURLChange, .wordPressCopySource, .turnOffMailPlugins, .addWordPressWorkspaceLines, .serviceList, .tasks, .dumpList, .clearCaughtDumps, .removeCaughtDump, .removeDumpedRequest, .openCaughtDumpFile, .newDumps, .lastDumps, .dumpPlace, .dumpState, .requestDumps, .requestEntries, .shares, .sharePreview, .shareRequest, .checkOwnDomain, .restorePoints, .restorePointTargets, .saveRestorePoint, .goBackToRestorePoint, .keepRestorePoint, .removeRestorePoint, .exportDatabase, .restorePointSettings, .setRestorePointSettings, .prepareCommand: false
         // The app counts the requests of a link in the dump list (group 4, 4f).
         case .clearLinkRequests: false
         case .fromAgent(_, let inner): inner.mayChangeSites

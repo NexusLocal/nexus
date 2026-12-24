@@ -1,5 +1,6 @@
 import Foundation
 import NexusCore
+import NexusIPC
 import NexusRuntime
 
 public enum PortProfile: String, Codable, Sendable {
@@ -56,6 +57,7 @@ public struct EngineState: Codable, Sendable, Equatable {
     public var worktrees: [String: SiteWorktrees] = [:]
     public var databaseRemovals: [DatabaseRemoval] = []
     public var workspaceSettings = WorkspaceSettings()
+    public var restorePointSettings = RestorePointSettings()
     // The port of the Node.js app in the main checkout of each site, with the key of its worktree
     // record (D67). nginx and the app read the same port, also after a restart of nexusd. A
     // workspace keeps its port in its record.
@@ -127,6 +129,7 @@ public struct EngineState: Codable, Sendable, Equatable {
         // A settings group with a wrong value gets its defaults. It must not make the whole file
         // unreadable, because nexusd then starts without sites.
         workspaceSettings = (try? container.decodeIfPresent(WorkspaceSettings.self, forKey: .workspaceSettings)) ?? defaults.workspaceSettings
+        restorePointSettings = (try? container.decodeIfPresent(RestorePointSettings.self, forKey: .restorePointSettings)) ?? defaults.restorePointSettings
         appPorts = try container.decodeIfPresent([String: Int].self, forKey: .appPorts) ?? defaults.appPorts
         mailSettings = (try? container.decodeIfPresent(MailSettings.self, forKey: .mailSettings)) ?? defaults.mailSettings
         dumpSettings = (try? container.decodeIfPresent(DumpSettings.self, forKey: .dumpSettings)) ?? defaults.dumpSettings

@@ -22,6 +22,8 @@ public struct NexusPaths: Sendable, Equatable {
     public var logs: URL { folder("logs") }
     public var certs: URL { folder("certs") }
     public var trash: URL { folder("trash") }
+    // The saved states of databases, a folder for each one.
+    public var restorePoints: URL { folder("restore-points") }
     public var bin: URL { folder("bin") }
     public var mail: URL { folder("mail") }
     public var php: URL { folder("php") }

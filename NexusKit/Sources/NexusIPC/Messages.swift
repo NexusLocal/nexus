@@ -1207,6 +1207,10 @@ public enum TaskWork: Codable, Sendable, Equatable {
     // nexusd sends no workspace.
     case dumpDatabase(name: String, instance: String, workspace: String? = nil)
     case importDump(file: String, instance: String, name: String)
+    // A large database shows this work also after the command that asked for it goes on.
+    case saveRestorePoint(id: String, name: String, target: RestorePointTarget)
+    case goBack(id: String, name: String, target: RestorePointTarget)
+    case exportDatabase(name: String, target: RestorePointTarget?, file: String)
     case createSite(name: String, template: SiteTemplate)
     case importSite(name: String)
     case moveFromHerd
@@ -1346,6 +1350,7 @@ public enum NexusEvent: Codable, Sendable, Equatable {
     case tasks(TaskList)
     case dumpList(DumpList)
     case dumpChanges(DumpChange)
+    case restorePoints(RestorePointList)
 }
 
 public enum NexusRequest: Codable, Sendable, Equatable {
@@ -1498,6 +1503,21 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     case restoreDump(file: String, instance: String, name: String)
     case importDump(DumpImport)
     case inspectDump(DumpInspection)
+    // nil gives the restore points of each database.
+    case restorePoints(RestorePointTarget?)
+    // The databases of a site or of one of its workspaces that can have restore points. The default
+    // connection comes first.
+    case restorePointTargets(host: String, workspace: String?)
+    case saveRestorePoint(RestorePointTarget, name: String?, site: String? = nil)
+    case goBackToRestorePoint(id: String)
+    // stays: only the user removes it.
+    case keepRestorePoint(id: String, stays: Bool)
+    case removeRestorePoint(id: String)
+    case exportDatabase(DatabaseExport)
+    case restorePointSettings
+    case setRestorePointSettings(RestorePointSettings)
+    // The php and wp links ask this before a command that can empty a database.
+    case prepareCommand(CommandCheck)
     // The mail service (Phase 3): its ports, the outbox and the settings.
     case mailStatus
     case clearOutbox
@@ -2069,6 +2089,14 @@ public enum NexusResponse: Codable, Sendable, Equatable {
     case mergedWorkspaceNotices([MergedWorkspacesNotice])
     case dumps([DatabaseDump])
     case dumpInfo(DumpInfo)
+    case restorePoints(RestorePointList)
+    case restorePointPlaces([RestorePointPlace])
+    case restorePointSaved(SavedRestorePoint)
+    case wentBack(RestoredDatabase)
+    case exported(ExportedDatabase)
+    case restorePointSettings(RestorePointSettings)
+    // The restore points that Nexus saved before the command. Empty when there is nothing to save.
+    case commandPrepared([SavedRestorePoint])
     case backgroundPreset([String])
     case mailStatus(MailStatus)
     case siteMail(SiteMail)

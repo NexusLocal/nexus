@@ -19,10 +19,16 @@ extension NexusEngine {
     // follows a late lock at once. The lock is a counter that all clients share. So one clone of an
     // instance runs at a time, and the repair of a failed unlock cannot end the lock of another clone.
     func cloneDuringLock(_ tools: DatabaseTools, source: String, target: String) async throws {
-        let blocked = "A long write on \(tools.id) blocks the lock, so Nexus made no clone. Retry when that write ended."
+        try await cloneDuringLock(try await mongoDBAddress(of: tools), instance: tools, source: source, target: target)
+    }
+
+    // instance is nil for the server of a workspace.
+    func cloneDuringLock(_ address: MongoDBAddress, instance: DatabaseTools?, source: String, target: String) async throws {
+        let name = address.name
+        let blocked = "A long write on \(name) blocks the lock, so Nexus made no clone. Retry when that write ended."
         let deadline = ContinuousClock.now + Self.mongoDBLockLimit
 
-        while lockingMongoDBInstances.contains(tools.id) {
+        while lockingMongoDBInstances.contains(name) {
             guard ContinuousClock.now < deadline else {
                 throw RuntimeError.unsupported(blocked)
             }
@@ -30,15 +36,15 @@ extension NexusEngine {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        lockingMongoDBInstances.insert(tools.id)
+        lockingMongoDBInstances.insert(name)
         var waitsForLateLock = false
         defer {
             if !waitsForLateLock {
-                lockingMongoDBInstances.remove(tools.id)
+                lockingMongoDBInstances.remove(name)
             }
         }
 
-        let server = try await mongoDBServer(tools)
+        let server = try await mongoDBServer(at: address)
         let lock = Task {
             await server.connection.setTimeout(Self.lateLockTimeout)
             try await server.lock()
@@ -49,7 +55,7 @@ extension NexusEngine {
             isLocked = try await Self.ends(lock, within: Self.mongoDBLockLimit)
         } catch {
             await server.connection.disconnect()
-            throw RuntimeError.unsupported("\(tools.id) gave an error at the lock, so Nexus made no clone. \(ErrorText.plain(error))")
+            throw RuntimeError.unsupported("\(name) gave an error at the lock, so Nexus made no clone. \(ErrorText.plain(error))")
         }
 
         guard isLocked else {
@@ -61,7 +67,7 @@ extension NexusEngine {
                 }
 
                 await server.connection.disconnect()
-                lockingMongoDBInstances.remove(tools.id)
+                lockingMongoDBInstances.remove(name)
             }
 
             throw RuntimeError.unsupported(blocked)
@@ -82,7 +88,7 @@ extension NexusEngine {
         await server.connection.disconnect()
 
         if !unlocked {
-            await endLock(of: tools)
+            await endLock(at: address, instance: instance)
         }
 
         if let failure {
@@ -90,15 +96,24 @@ extension NexusEngine {
         }
 
         guard heldTheLock else {
-            throw RuntimeError.unsupported("The lock of \(tools.id) ended before the clone was complete, so Nexus made no clone. Retry when \(tools.id) runs.")
+            throw RuntimeError.unsupported("The lock of \(name) ended before the clone was complete, so Nexus made no clone. Retry when \(name) runs.")
+        }
+    }
+
+    private func mongoDBServer(at address: MongoDBAddress) async throws -> MongoDBServer {
+        do {
+            return MongoDBServer(try await MongoDBConnection.connect(port: address.port, account: address.account))
+        } catch let error as MongoDBError {
+            throw RuntimeError.unsupported("Nexus cannot connect to \(address.name) on port \(address.port). \(error.description)")
         }
     }
 
     // The connection of the lock failed after the lock. A server that does not run has no lock. One
     // clone of an instance runs at a time, so a lock here is the lock of this clone. A server that
-    // still has a lock after a new unlock gets a restart, because each write waits.
-    private func endLock(of tools: DatabaseTools) async {
-        guard let server = try? await mongoDBServer(tools) else {
+    // still has a lock after a new unlock gets a restart, because each write waits. The sync of the
+    // programs starts the server of a workspace again after its stop.
+    private func endLock(at address: MongoDBAddress, instance: DatabaseTools?) async {
+        guard let server = try? await mongoDBServer(at: address) else {
             return
         }
 
@@ -109,8 +124,17 @@ extension NexusEngine {
         let isStillLocked = (try? await server.isLocked()) != false
         await server.connection.disconnect()
 
-        if isStillLocked {
-            _ = try? await restart(tools.id, cause: "a lock for a clone that Nexus could not end")
+        guard isStillLocked else {
+            return
+        }
+
+        let cause = "a lock for a clone that Nexus could not end"
+
+        if let instance {
+            _ = try? await restart(instance.id, cause: cause)
+        } else {
+            await stopWorkspaceServers(of: address.tools.id, cause: cause)
+            await syncBackgroundProcesses().value
         }
     }
 

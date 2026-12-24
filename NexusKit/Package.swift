@@ -103,6 +103,8 @@ let package = Package(
             .product(name: "X509", package: "swift-certificates"),
             .product(name: "Crypto", package: "swift-crypto"),
         ]),
+        // The nexus command for the tests that load or save a real database. Xcode builds the real one.
+        .executableTarget(name: "NexusTestCommand", dependencies: ["NexusCommands"], path: "Tests/NexusTestCommand"),
         .target(name: "NexusTestSupport", dependencies: ["NexusTLS", "NexusIPC", "NexusDNS", "NexusDumps", "NexusCore"], path: "Tests/NexusTestSupport"),
     ]
 )

@@ -131,6 +131,11 @@ struct MongoDBTransfer {
 
         return Command(executable: tools.client, arguments: arguments, name: "mongorestore")
     }
+
+    // The way back of a restore point chooses the collections itself.
+    func restoreCommand(_ endpoint: Endpoint, options: [String]) throws -> Command {
+        Command(executable: tools.client, arguments: try connection(endpoint, file: "target") + ["--archive", "--quiet"] + options, name: "mongorestore")
+    }
 }
 
 extension NexusEngine {
