@@ -177,21 +177,21 @@ struct NexusEngineTests {
         )
     }
 
-    private func makeFakeRedis(version: String = "1.0.0") throws -> ManifestPackage {
+    private func makeFakeRedis(version: String = "1.0.0", revision: Int = 1) throws -> ManifestPackage {
         let source = workspace.appending(path: "source/redis-\(version)/bin", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         let server = source.appending(path: "redis-server")
-        try Data("#!/bin/sh\nexec \(fakeListener(port: "$3"))\n".utf8).write(to: server)
+        try Data("#!/bin/sh\n# build \(revision)\nexec \(fakeListener(port: "$3"))\n".utf8).write(to: server)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path(percentEncoded: false))
 
-        let archive = workspace.appending(path: "redis-\(version).tar.xz")
+        let archive = workspace.appending(path: "redis-\(version)-r\(revision).tar.xz")
         let tar = Process()
         tar.executableURL = URL(filePath: "/usr/bin/tar")
         tar.arguments = ["-cJf", archive.path(percentEncoded: false), "-C", workspace.appending(path: "source").path(percentEncoded: false), "redis-\(version)"]
         try tar.run()
         tar.waitUntilExit()
 
-        return ManifestPackage(name: "redis", version: version, line: "1.0", revision: 1, url: archive,
+        return ManifestPackage(name: "redis", version: version, line: "1.0", revision: revision, url: archive,
                                sha256: try FileChecksum.sha256(of: archive), format: .tarXZ)
     }
 
@@ -1076,6 +1076,18 @@ extension NexusEngineTests {
             }
             #expect(runtimes.map(\.version) == ["1.0.1"])
         }
+    }
+
+    @Test func anUpdateToANewBuildOfTheSameVersionSaysSo() async throws {
+        let first = try makeFakeRedis()
+        let manifest = ChangingManifest(first)
+        let engine = try makeEngine(package: first, port: freePort(), manifestSource: manifest)
+        _ = await engine.handle(.install(name: "redis", line: "1.0"))
+        manifest.change(to: try makeFakeRedis(revision: 2))
+
+        let update = await engine.handle(.install(name: "redis", line: "1.0"))
+
+        #expect(update == .done(message: "redis 1.0 is updated to a new build of 1.0.0 in \(paths.runtime("redis", line: "1.0").path(percentEncoded: false))"))
     }
 
     @Test func aSecondInstallOfAPackageThatDownloadsWaitsForTheFirstAndGetsItsResult() async throws {

@@ -1622,6 +1622,11 @@ public actor NexusEngine {
         }
 
         servicesChanged()
+
+        guard current.version != runtime.version else {
+            return "\(runtime.name) \(runtime.line) is updated to a new build of \(runtime.version) in \(folder)\(tools)"
+        }
+
         return "\(runtime.name) \(runtime.line) is updated from \(current.version) to \(runtime.version) in \(folder)\(tools)"
     }
 
