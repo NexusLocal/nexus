@@ -89,6 +89,8 @@ struct ClientServersTests {
         #expect(ProjectTool.mariadb.program(in: "mysql") == "mysql")
         #expect(ProjectTool.mysqldump.program(in: "mariadb") == "mariadb-dump")
         #expect(ProjectTool.mariadbDump.program(in: "mysql") == "mysqldump")
+        #expect(ProjectTool.mysqlcheck.program(in: "mariadb") == "mariadb-check")
+        #expect(ProjectTool.mariadbCheck.program(in: "mysql") == "mysqlcheck")
         #expect(ProjectTool.pgRestore.program(in: "postgresql") == "pg_restore")
         #expect(ProjectTool.redisCLI.program(in: "redis") == "redis-cli")
     }

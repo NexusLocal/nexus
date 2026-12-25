@@ -39,7 +39,7 @@ public enum ToolArguments {
             return optionValue(["--cwd"], in: arguments).map(folder)
         case .pnpm:
             return optionValue(["--dir", "-C"], in: arguments).map(folder)
-        case .mysql, .mysqldump, .mariadb, .mariadbDump, .psql, .pgDump, .pgRestore, .redisCLI:
+        case .mysql, .mysqldump, .mysqlcheck, .mariadb, .mariadbDump, .mariadbCheck, .psql, .pgDump, .pgRestore, .redisCLI:
             return nil
         }
     }
@@ -52,7 +52,7 @@ public enum ToolArguments {
         let server: ToolServer
 
         switch tool {
-        case .mysql, .mysqldump, .mariadb, .mariadbDump:
+        case .mysql, .mysqldump, .mysqlcheck, .mariadb, .mariadbDump, .mariadbCheck:
             server = ToolServer(port: optionValue(["--port", "-P"], in: arguments).flatMap(portNumber), socket: optionValue(["--socket", "-S"], in: arguments))
                 .orElse(ToolServer(port: environment["MYSQL_TCP_PORT"].flatMap(portNumber), socket: environment["MYSQL_UNIX_PORT"]))
         case .psql, .pgDump, .pgRestore:

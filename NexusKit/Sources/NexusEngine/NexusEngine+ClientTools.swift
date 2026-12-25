@@ -3,10 +3,10 @@ import NexusCore
 import NexusIPC
 import NexusRuntime
 
-// The links for mysql, mysqldump, mariadb, mariadb-dump, psql, pg_dump, pg_restore and redis-cli
-// (decision 24 of group 12). Laravel loads a schema dump with mysql or psql, so its tests failed
-// without these programs. ClientServers chooses the server, and the program comes from the
-// package of that server. Without a package, a link runs the next program on the PATH.
+// The links for mysql, mysqldump, mysqlcheck, mariadb, mariadb-dump, mariadb-check, psql, pg_dump,
+// pg_restore and redis-cli (decision 24 of group 12). Laravel loads a schema dump with mysql or psql, so
+// its tests failed without these programs, and wp db check needs mysqlcheck. ClientServers chooses the
+// server, and the program comes from the package of that server. Without a package, a link runs the next program on the PATH.
 extension NexusEngine {
     func clientCommand(_ tool: ProjectTool, in place: ToolPlace, named: ToolServer?) async throws -> ToolCommand {
         let servers = await clientServers(in: place.state)

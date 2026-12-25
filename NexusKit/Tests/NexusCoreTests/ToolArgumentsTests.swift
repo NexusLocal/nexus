@@ -78,6 +78,8 @@ struct ToolArgumentsTests {
         (.mysql, ["-uroot", "-proot", "-P3308", "shop"], 3308),
         (.mysqldump, ["-h", "127.0.0.1", "-P", "3309", "shop"], 3309),
         (.mariadbDump, ["--port", "3310", "shop"], 3310),
+        (.mysqlcheck, ["--no-defaults", "--check", "--host=127.0.0.1", "--port=3311", "shop"], 3311),
+        (.mariadbCheck, ["-P3312", "shop"], 3312),
         (.psql, ["--file=schema.sql", "--host=127.0.0.1", "--port=5433", "--dbname=shop"], 5433),
         (.pgRestore, ["-p", "5434", "-d", "shop", "dump.sql"], 5434),
         (.pgDump, ["postgresql://root@127.0.0.1:5435/shop"], 5435),

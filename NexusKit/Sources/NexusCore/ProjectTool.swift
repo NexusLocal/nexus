@@ -16,6 +16,8 @@ public enum ProjectTool: String, Codable, Sendable, CaseIterable {
     case mysqldump
     case mariadb
     case mariadbDump = "mariadb-dump"
+    case mysqlcheck
+    case mariadbCheck = "mariadb-check"
     case psql
     case pgDump = "pg_dump"
     case pgRestore = "pg_restore"
@@ -44,20 +46,21 @@ public enum ProjectTool: String, Codable, Sendable, CaseIterable {
     // The packages of the servers that this client reaches, the package of its own name first.
     public var serverPackages: [String]? {
         switch self {
-        case .mysql, .mysqldump: ["mysql", "mariadb"]
-        case .mariadb, .mariadbDump: ["mariadb", "mysql"]
+        case .mysql, .mysqldump, .mysqlcheck: ["mysql", "mariadb"]
+        case .mariadb, .mariadbDump, .mariadbCheck: ["mariadb", "mysql"]
         case .psql, .pgDump, .pgRestore: ["postgresql"]
         case .redisCLI: ["redis"]
         default: nil
         }
     }
 
-    // MySQL has no program with the name mariadb. MariaDB still has mysql and mysqldump, but these
-    // print a warning that the name is old.
+    // MySQL has no program with the name mariadb. MariaDB still has mysql, mysqldump and mysqlcheck, but
+    // these print a warning that the name is old.
     public func program(in package: String) -> String {
         switch self {
         case .mysql, .mariadb: package == "mariadb" ? "mariadb" : "mysql"
         case .mysqldump, .mariadbDump: package == "mariadb" ? "mariadb-dump" : "mysqldump"
+        case .mysqlcheck, .mariadbCheck: package == "mariadb" ? "mariadb-check" : "mysqlcheck"
         default: rawValue
         }
     }

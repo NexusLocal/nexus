@@ -38,6 +38,8 @@ struct ToolInvocationTests {
         #expect(NexusCLI.toolInvocation(["/Applications/Nexus.app/Contents/Helpers/nexus", "mysql", "-uroot"]) == nil)
         #expect(CommandLinks.names.contains("redis-cli"))
         #expect(CommandLinks.names.contains("mariadb-dump"))
+        #expect(CommandLinks.names.contains("mysqlcheck"))
+        #expect(CommandLinks.names.contains("mariadb-check"))
     }
 
     @Test func anotherCommandGoesToTheParser() {
