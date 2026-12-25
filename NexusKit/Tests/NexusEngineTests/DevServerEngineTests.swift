@@ -575,6 +575,7 @@ extension NexusEngineTests {
         )
         var waits, other, inertia, xhr, withHotFile, fails: (status: Int, body: String)?
         var hasPage = false
+        var phpAnswers = false
 
         try await whileRunning(engine) {
             await engine.startEnabledServices()
@@ -582,6 +583,7 @@ extension NexusEngineTests {
             hasPage = await eventually { exists(paths.devServerPage("shop.test")) }
 
             waits = await fetch("shop.test", port: httpPort, accept: "text/html")
+            phpAnswers = await eventually { await fetch("shop.test", port: httpPort, accept: "*/*").body == "shop" }
             other = await fetch("shop.test", port: httpPort, accept: "*/*")
             inertia = await fetch("shop.test", port: httpPort, accept: "text/html, application/xhtml+xml", header: "X-Inertia: true")
             xhr = await fetch("shop.test", port: httpPort, accept: "text/html", header: "X-Requested-With: XMLHttpRequest")
@@ -599,6 +601,7 @@ extension NexusEngineTests {
         #expect(hasPage)
         #expect(waits?.status == 503)
         #expect(waits?.body.contains("The dev server starts") == true)
+        #expect(phpAnswers)
         #expect(other?.body == "shop")
         #expect(inertia?.body == "shop")
         #expect(xhr?.body == "shop")
