@@ -16,8 +16,10 @@ public final class GzipWriter {
     private let level: Int32
     private let mostWaiting: Int
     private let write: ([UInt8]) throws -> Void
-    private let queue = DispatchQueue(label: "nl.roodfruit.nexus.gzip", attributes: .concurrent)
-    private let places: DispatchSemaphore
+    // One serial queue for each core. macOS always gives a serial queue a thread. A concurrent queue
+    // gets none while other threads of the program wait on each core of a Mac with few cores.
+    private let queues: [DispatchQueue]
+    private var nextQueue = 0
     private var waiting: [Block] = []
     private var buffer: [UInt8] = []
     private var checksum = crc32(0, nil, 0)
@@ -27,7 +29,7 @@ public final class GzipWriter {
         self.level = level
         self.write = write
         mostWaiting = threads * 4
-        places = DispatchSemaphore(value: threads)
+        queues = (0..<threads).map { DispatchQueue(label: "nl.roodfruit.nexus.gzip.\($0)") }
         buffer.reserveCapacity(Self.blockSize)
         try write([0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 4, 3])
     }
@@ -77,13 +79,13 @@ public final class GzipWriter {
         waiting.append(block)
         buffer.removeAll(keepingCapacity: true)
 
-        queue.async { [places, level] in
-            places.wait()
+        queues[nextQueue].async { [level] in
             let compressed = Self.compressed(bytes, level: level)
-            places.signal()
             block.result.withLock { $0 = compressed }
             block.done.signal()
         }
+
+        nextQueue = (nextQueue + 1) % queues.count
 
         if waiting.count >= mostWaiting {
             try writeFirst()
