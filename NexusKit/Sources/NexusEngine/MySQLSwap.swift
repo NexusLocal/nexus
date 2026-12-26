@@ -54,7 +54,6 @@ struct MySQLSwap: Sendable {
         let oldObjects: [SQLObject]
         let newObjects: [SQLObject]
         let lateTables: [LateTable]
-        // Only for an import that replaces some tables.
         var movedKeys: [MySQLMovedKey]?
         // The old tables are in place again, and only the helper databases must go. Without them, the
         // server looks the same as after a complete swap.
@@ -279,9 +278,10 @@ struct MySQLSwap: Sendable {
             + ["\(Self.place(note.new, Self.mark)) TO \(Self.place(note.old, Self.mark))"]
         let lateMoves = Self.moves(of: note.lateTables, note, leaves: \.leaves, arrives: \.arrives)
         // A file can have a key to a table that no database has. finish makes that key.
-        let staying = Dictionary(live.map { ($0.lowercased(), $0) }) { first, _ in first }
-        let keys = (note.movedKeys ?? []).filter { !$0.arrives || staying[$0.parent.lowercased()] != nil }
-        let ends = Set(keys.map { key in
+        let staying = Dictionary(live.filter { !leaving.contains($0.lowercased()) }.map { ($0.lowercased(), $0) }) { first, _ in first }
+        let keys = (note.movedKeys ?? []).filter { $0.parentArrives || staying[$0.parent.lowercased()] != nil }
+        // The two ends of a key between tables that both arrive have a lock already.
+        let ends = Set(keys.filter { !$0.arrives || !$0.parentArrives }.map { key in
             key.arrives ? Self.place(note.live, staying[key.parent.lowercased()] ?? key.parent) : Self.place(key.database, key.table)
         }).sorted()
 

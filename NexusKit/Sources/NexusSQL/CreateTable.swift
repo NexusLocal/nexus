@@ -9,7 +9,9 @@ struct CreateTable: Equatable {
 
     // Returns nil when the table must stay as it is: another form of the text, no primary key, a
     // primary key that does not start with the AUTO_INCREMENT column, or a table with a history.
-    init?(_ statement: [UInt8]) {
+    // INSERT IGNORE skips a row that a unique index already has. So that index must be there before the
+    // rows.
+    init?(_ statement: [UInt8], keepsUnique: Bool = false) {
         guard let text = String(validating: statement, as: UTF8.self), !text.contains("\r"), !text.contains("WITH SYSTEM VERSIONING") else {
             return nil
         }
@@ -37,7 +39,7 @@ struct CreateTable: Equatable {
         var foreignKeys: [String] = []
 
         for part in parts {
-            if Self.isIndex(part) {
+            if Self.isIndex(part), !(keepsUnique && part.hasPrefix(Self.uniqueStart)) {
                 indexes.append(Self.definition(part))
             } else if Self.isForeignKey(part) {
                 foreignKeys.append(Self.definition(part))
@@ -70,8 +72,14 @@ struct CreateTable: Equatable {
         return (first + ownStatement.map { "\(alter)ADD \($0)" }).map { Array($0.utf8) }
     }
 
+    var hasLateUnique: Bool {
+        indexes.contains { $0.hasPrefix("UNIQUE ") }
+    }
+
+    private static let uniqueStart = "  UNIQUE KEY `"
+
     private static func isIndex(_ line: String) -> Bool {
-        ["  KEY `", "  UNIQUE KEY `", "  FULLTEXT KEY `", "  SPATIAL KEY `"].contains { line.hasPrefix($0) }
+        ["  KEY `", uniqueStart, "  FULLTEXT KEY `", "  SPATIAL KEY `"].contains { line.hasPrefix($0) }
     }
 
     private static func isForeignKey(_ line: String) -> Bool {

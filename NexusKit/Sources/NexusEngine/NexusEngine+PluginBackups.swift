@@ -89,17 +89,25 @@ extension NexusEngine {
         return try handle.read(upToCount: startSize) ?? Data()
     }
 
-    // nil when the zip is not one of Duplicator.
-    func readDuplicatorZip(_ source: URL, entries: [BackupEntry], archivePaths: [String: String], path: String, password: String?) async throws -> BackupAnswer? {
+    // nil when the zip is not one of Duplicator. Duplicator leaves its files on a site that it moved. So a
+    // zip of such a site, with a newer dump, is only a site with a dump.
+    func readDuplicatorZip(_ source: URL, entries: [BackupEntry], archivePaths: [String: String], hasOtherDump: Bool, path: String, password: String?) async throws -> BackupAnswer? {
         let paths = Set(entries.map { BackupLayout.normalized($0.path) })
         let name = DuplicatorBackup.suggestedName(for: path)
 
-        guard let descriptionPath = DuplicatorBackup.descriptionPath(in: paths) else {
-            return DuplicatorBackup.isOld(paths) ? (BackupInfo(path: path, format: .duplicator, suggestedName: name, problem: DuplicatorBackup.oldVersion), nil) : nil
+        guard let descriptionPath = DuplicatorBackup.descriptionPath(in: paths, archive: source.lastPathComponent) else {
+            return !hasOtherDump && DuplicatorBackup.isOld(paths) ? (BackupInfo(path: path, format: .duplicator, suggestedName: name, problem: DuplicatorBackup.oldVersion), nil) : nil
+        }
+
+        guard !hasOtherDump || DuplicatorBackup.isArchive(source.lastPathComponent, of: descriptionPath) else {
+            return nil
         }
 
         let original = archivePaths[descriptionPath] ?? descriptionPath
-        let isEncrypted = try await Self.isEncrypted(original, in: source)
+
+        guard let isEncrypted = try await Self.isEncrypted(original, in: source) else {
+            return (BackupInfo(path: path, format: .duplicator, suggestedName: name, problem: DuplicatorBackup.damaged), nil)
+        }
 
         if isEncrypted, password == nil {
             return (BackupInfo(path: path, format: .duplicator, passwordCheck: .needed, suggestedName: name), nil)
@@ -110,7 +118,7 @@ extension NexusEngine {
         do {
             let text = try await CommandRunner.run(command, input: isEncrypted ? password.map(Self.tarInput) : nil).standardOutput
             let plan = { SiteBackupPlan(source: source, kind: .archive, layout: $0, archivePaths: archivePaths, duplicator: $1, prefix: $2, siteURL: $3, wordPressVersion: $1.description.wordPressVersion, dumpBytes: $4, password: isEncrypted ? password : nil) }
-            return Self.readDuplicator(Data(text.utf8), entries: entries, paths: paths, path: path, isEncrypted: isEncrypted, plan: plan)
+            return Self.readDuplicator(Data(text.utf8), at: descriptionPath, entries: entries, paths: paths, path: path, isEncrypted: isEncrypted, plan: plan)
         } catch is CommandError {
             return isEncrypted
                 ? (BackupInfo(path: path, format: .duplicator, passwordCheck: .wrong, suggestedName: name), nil)
@@ -134,7 +142,7 @@ extension NexusEngine {
         let entries = archive.entries.map { BackupEntry(path: $0.path, size: $0.size, date: $0.date) }
         let paths = Set(entries.map(\.path))
 
-        guard let descriptionPath = DuplicatorBackup.descriptionPath(in: paths), let entry = archive.entries.first(where: { $0.path == descriptionPath }) else {
+        guard let descriptionPath = DuplicatorBackup.descriptionPath(in: paths, archive: source.lastPathComponent), let entry = archive.entries.first(where: { $0.path == descriptionPath }) else {
             return answer(DuplicatorBackup.damaged)
         }
 
@@ -160,16 +168,16 @@ extension NexusEngine {
                 return data
             }
             let plan = { SiteBackupPlan(source: source, kind: .dupArchive, layout: $0, duplicator: $1, dupArchive: archive, prefix: $2, siteURL: $3, wordPressVersion: $1.description.wordPressVersion, dumpBytes: $4, password: key) }
-            return Self.readDuplicator(description, entries: entries, paths: paths, path: path, isEncrypted: entry.isEncrypted, plan: plan)
+            return Self.readDuplicator(description, at: descriptionPath, entries: entries, paths: paths, path: path, isEncrypted: entry.isEncrypted, plan: plan)
         } catch let error as RuntimeError {
             return answer(ErrorText.plain(error))
         }
     }
 
-    private static func readDuplicator(_ json: Data, entries: [BackupEntry], paths: Set<String>, path: String, isEncrypted: Bool, plan: (BackupLayout, DuplicatorBackup, String?, String?, Int64) -> SiteBackupPlan) -> BackupAnswer {
+    private static func readDuplicator(_ json: Data, at descriptionPath: String, entries: [BackupEntry], paths: Set<String>, path: String, isEncrypted: Bool, plan: (BackupLayout, DuplicatorBackup, String?, String?, Int64) -> SiteBackupPlan) -> BackupAnswer {
         let name = DuplicatorBackup.suggestedName(for: path)
         let check: BackupPasswordCheck? = isEncrypted ? .right : nil
-        let result = DuplicatorDescription(json).map { DuplicatorBackup.read($0, paths: paths) } ?? .problem(DuplicatorBackup.damaged)
+        let result = DuplicatorDescription(json).map { DuplicatorBackup.read($0, at: descriptionPath, paths: paths) } ?? .problem(DuplicatorBackup.damaged)
 
         switch result {
         case .problem(let problem):
@@ -188,11 +196,22 @@ extension NexusEngine {
     }
 
     // zipinfo shows the type of an encrypted file with a capital letter: Bx or T-, and else b- or tx. tar
-    // without a password asks for it thousands of times.
-    private static func isEncrypted(_ path: String, in archive: URL) async throws -> Bool {
-        let output = try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-s", archive.path(percentEncoded: false), path], name: "zipinfo")).standardOutput
-        let columns = output.split(separator: " ", omittingEmptySubsequences: true)
-        return columns.count > 4 && ["T", "B"].contains(columns[4].prefix(1))
+    // without a password asks for it thousands of times. nil when zipinfo cannot read the file. zipinfo
+    // also ends with an error status after a warning, for example about bytes before the first file. tar
+    // reads such a zip, so only the line of the file counts.
+    private static func isEncrypted(_ path: String, in archive: URL) async throws -> Bool? {
+        let command = Command(executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-s", archive.path(percentEncoded: false), path], name: "zipinfo")
+        let output: String
+
+        do {
+            output = try await CommandRunner.run(command).standardOutput
+        } catch CommandError.failed(_, _, let text) {
+            output = text
+        }
+
+        let line = output.split(whereSeparator: \.isNewline).first { $0.hasSuffix(" \(path)") }
+        let columns = line?.split(separator: " ", omittingEmptySubsequences: true) ?? []
+        return columns.count > 4 ? ["T", "B"].contains(columns[4].prefix(1)) : nil
     }
 
     // tar reads the password from its input, because nexusd has no terminal.
@@ -317,20 +336,58 @@ extension NexusEngine {
     // because each import worked without this step before.
     func removeServerConstants(wpCLI: ToolCommand, context: NewSiteContext) async throws {
         let path = "--path=\(context.project.path(percentEncoded: false))"
-        let output = try await wpOutput(["config", "list", "--format=json", path], display: "wp config list", wpCLI: wpCLI, context: context)
+        let file = context.project.appending(path: "wp-config.php")
+        let list = ["config", "list", "--format=json", path]
+
+        guard let original = try? Data(contentsOf: file), let values = ServerConstants.values(in: try await wpOutput(list, display: "wp config list", wpCLI: wpCLI, context: context) ?? "") else {
+            return
+        }
+
         // PHP gives a path in the project with or without symbolic links.
         let project = [RealPath.of(context.project), RealPath.trimmed(context.project.path(percentEncoded: false))]
-        let names = ServerConstants.toRemove(output.flatMap(ServerConstants.values) ?? []) { place in
+        let changes = ServerConstants.changes(values, config: String(decoding: original, as: UTF8.self), url: context.url) { place in
             FileManager.default.fileExists(atPath: place) || project.contains { RealPath.contains($0, place) }
         }
-        var removed: [String] = []
+        var done: [ServerConstants.Change] = []
 
-        for name in names where try await wpOutput(["config", "delete", name, "--type=constant", path], display: "wp config delete \(name)", wpCLI: wpCLI, context: context) != nil {
-            removed.append(name)
+        for change in changes {
+            let work = change.code.map { ["set", change.name, $0, "--raw"] } ?? ["delete", change.name]
+
+            if try await wpOutput(["config"] + work + ["--type=constant", path], display: "wp config \(work.joined(separator: " "))", wpCLI: wpCLI, context: context) != nil {
+                done.append(change)
+            }
         }
 
-        if !removed.isEmpty {
-            context.notes.add(ServerConstants.message(removed))
+        guard !done.isEmpty else {
+            return
+        }
+
+        // A file that wp-config.php loads can still need an old value.
+        guard ServerConstants.values(in: try await wpOutput(list, display: "wp config list", wpCLI: wpCLI, context: context) ?? "") != nil else {
+            Self.appendToLog("PHP cannot read wp-config.php after these changes. So Nexus puts the old file back.\n", context.log)
+            try original.write(to: file)
+            return
+        }
+
+        context.notes.add(ServerConstants.message(done))
+    }
+
+    // A repository of the site takes a folder with a repository of its own as a link without its files. A
+    // plugin or a theme can have one.
+    static func removeInnerRepositories(in project: URL) throws {
+        let root = project.path(percentEncoded: false)
+
+        guard let enumerator = FileManager.default.enumerator(atPath: root) else {
+            return
+        }
+
+        while let relative = enumerator.nextObject() as? String {
+            guard (relative as NSString).lastPathComponent == ".git", relative != ".git" else {
+                continue
+            }
+
+            enumerator.skipDescendants()
+            try FileManager.default.removeItem(at: project.appending(path: relative))
         }
     }
 

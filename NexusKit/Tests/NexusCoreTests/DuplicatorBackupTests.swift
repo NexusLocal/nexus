@@ -26,7 +26,7 @@ struct DuplicatorBackupTests {
     }
 
     private func problem(_ description: DuplicatorDescription, _ paths: Set<String> = site) -> String? {
-        guard case .problem(let problem) = DuplicatorBackup.read(description, paths: paths) else {
+        guard case .problem(let problem) = DuplicatorBackup.read(description, at: DuplicatorBackup.descriptionPath(in: paths, archive: "") ?? "", paths: paths) else {
             return nil
         }
 
@@ -34,7 +34,7 @@ struct DuplicatorBackupTests {
     }
 
     private func found(_ description: DuplicatorDescription, _ paths: Set<String> = site) throws -> DuplicatorBackup {
-        guard case .found(let backup) = DuplicatorBackup.read(description, paths: paths) else {
+        guard case .found(let backup) = DuplicatorBackup.read(description, at: DuplicatorBackup.descriptionPath(in: paths, archive: "") ?? "", paths: paths) else {
             Issue.record("There is no backup: \(problem(description, paths) ?? "")")
             throw CancellationError()
         }
@@ -88,8 +88,34 @@ struct DuplicatorBackupTests {
         #expect(version14.config == "dup-wp-config-arc__1a.txt")
         #expect(version14.htaccess == ".htaccess__1a")
         #expect(version15.config == "dup-installer/original_files_1a/source_site_wpconfig")
-        #expect(DuplicatorBackup.descriptionPath(in: ["a.php", "dup-installer/dup-archive__1a.txt"]) == "dup-installer/dup-archive__1a.txt")
-        #expect(DuplicatorBackup.descriptionPath(in: ["wp-content/dup-installer/dup-archive__1a.txt"]) == nil)
+        #expect(DuplicatorBackup.descriptionPath(in: ["a.php", "dup-installer/dup-archive__1a.txt"], archive: "shop.zip") == "dup-installer/dup-archive__1a.txt")
+        #expect(DuplicatorBackup.descriptionPath(in: ["wp-content/dup-installer/dup-archive__1a.txt"], archive: "shop.zip") == nil)
+    }
+
+    // The site came from another server with Duplicator before, and that left its files.
+    @Test func theFilesOfAnEarlierMoveStayOut() throws {
+        let earlier = "dup-installer/dup_descriptors_1111111-01010101"
+        let name = "20261226_shop_6e4d1b737619b13e7481_20261226134041_archive.zip"
+        let paths = Self.site.union(["\(earlier)/archive.txt", "\(earlier)/orig_files/source_site_wpconfig", "\(earlier)/db_dumps/schema.sql.gz", "dup-installer/dup-database__2222222-02020202.sql"])
+        let path = try #require(DuplicatorBackup.descriptionPath(in: paths, archive: name))
+
+        guard case .found(let backup) = DuplicatorBackup.read(try description(["dbInfo": [String: Any]()]), at: path, paths: paths) else {
+            Issue.record("There is no backup.")
+            return
+        }
+
+        #expect(path == "\(Self.folder)/archive.txt")
+        #expect(backup.dumps == ["\(Self.folder)/db_dumps/schema.sql.gz", "\(Self.folder)/db_dumps/wp_options-h1.sql.gz"])
+        #expect(backup.config == "\(Self.folder)/orig_files/source_site_wpconfig")
+    }
+
+    @Test func theNameOfTheArchiveHasItsHash() {
+        let path = "\(Self.folder)/archive.txt"
+
+        #expect(DuplicatorBackup.isArchive("20261226_shop_6e4d1b737619b13e7481_20261226134041_archive.zip", of: path))
+        #expect(DuplicatorBackup.isArchive("shop_6E4D1B737619b13e7481_20261226134041_archive (1).zip", of: path))
+        #expect(!DuplicatorBackup.isArchive("20261226_shop_6e4d1b737619b13e7481_20261227134041_archive.zip", of: path))
+        #expect(!DuplicatorBackup.isArchive("shop.zip", of: path))
     }
 
     @Test func aBackupThatIsNotCompleteHasAReason() throws {

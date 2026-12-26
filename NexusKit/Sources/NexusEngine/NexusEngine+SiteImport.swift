@@ -187,7 +187,7 @@ extension NexusEngine {
             entries = listed.map(\.entry)
             archivePaths = Dictionary(listed.map { (BackupLayout.normalized($0.entry.path), $0.original) }) { first, _ in first }
 
-            if let duplicator = try await readDuplicatorZip(source, entries: entries, archivePaths: archivePaths, path: path, password: password) {
+            if lower.hasSuffix(".zip"), let duplicator = try await readDuplicatorZip(source, entries: entries, archivePaths: archivePaths, hasOtherDump: BackupLayout.detect(entries) != nil, path: path, password: password) {
                 return duplicator
             }
         case .wpress:
@@ -371,6 +371,10 @@ extension NexusEngine {
             try await unpackUpdraft(plan, context: context, other: other)
         case .dupArchive:
             try await unpackDupArchive(plan, context: context, other: other)
+        }
+
+        if context.site.git {
+            try await Self.detached { try Self.removeInnerRepositories(in: project) }
         }
     }
 

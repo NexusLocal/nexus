@@ -226,6 +226,67 @@ extension NexusEngineTests {
         #expect(try await self.info(engine, old).problem == DuplicatorBackup.oldVersion)
     }
 
+    // Duplicator leaves its files on a site that it moved to another server.
+    @Test func aSiteWithTheFilesOfAnEarlierMoveIsOnlyASite() async throws {
+        let root = siteTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let dump = DupArchiveFixture.File(path: "dump.sql", data: Data("CREATE TABLE `new_options` (a int);\nINSERT INTO `new_options` VALUES (1,'siteurl','https://new.example','yes'),(2,'home','https://new.example','yes');\n".utf8))
+        let site = try DuplicatorFixture.files() + [dump]
+        let old: [DupArchiveFixture.File] = [dump, .init(path: "wp-load.php", data: Data("<?php".utf8)), .init(path: "wp-content/a.php", data: Data("<?php".utf8)), .init(path: "installer-backup.php", data: Data("<?php".utf8))]
+        let ofSite = try await zip(site, in: root, name: "site.zip")
+        let ofOldSite = try await zip(old, in: root, name: "old-site.zip")
+        let ofDuplicator = try await zip(site, in: root, name: "shop_6e4d1b737619b13e7481_20261226134041_archive.zip")
+        let tar = root.appending(path: "site.tar.gz")
+        let content = try folder(root, "unpacked")
+        try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/tar"), arguments: ["-xf", ofSite.path(percentEncoded: false), "-C", content.path(percentEncoded: false)]))
+        try await CommandRunner.run(Command(executable: URL(filePath: "/usr/bin/tar"), arguments: ["-czf", tar.path(percentEncoded: false), "-C", content.path(percentEncoded: false), "."]))
+
+        for file in [ofSite, ofOldSite, tar] {
+            let info = try await info(engine, file)
+            #expect(info.problem == nil, "\(file.lastPathComponent)")
+            #expect(info.format == .folder, "\(file.lastPathComponent)")
+            #expect(info.siteURL == "https://new.example", "\(file.lastPathComponent)")
+        }
+
+        let info = try await info(engine, ofDuplicator)
+        #expect(info.format == .duplicator)
+        #expect(info.siteURL == "https://shop.example")
+    }
+
+    // zipinfo ends with an error status after a warning, and tar reads such a zip.
+    @Test func aZipWithBytesBeforeItsFirstFileStillWorks() async throws {
+        let root = siteTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = try makeSiteEngine(root: root)
+        let whole = try await zip(DuplicatorFixture.files(), in: root, name: "shop_archive.zip")
+        let file = root.appending(path: "more_archive.zip")
+        try (Data("more".utf8) + Data(contentsOf: whole)).write(to: file)
+
+        let info = try await info(engine, file)
+
+        #expect(info.problem == nil)
+        #expect(info.siteURL == "https://shop.example")
+    }
+
+    @Test func theRepositoriesInTheSiteGoAndItsOwnOneStays() throws {
+        let root = siteTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = try folder(root, "shop")
+
+        for folder in [".git", "wp-content/plugins/a/.git", "wp-content/themes/b/c/.git"] {
+            try self.folder(project, folder).appending(path: "HEAD").path(percentEncoded: false).write(to: project.appending(path: "\(folder)/HEAD"), atomically: true, encoding: .utf8)
+        }
+
+        try Data("gitdir: ../../.git/modules/d".utf8).write(to: try folder(project, "wp-content/plugins/d").appending(path: ".git"))
+        try Data("x".utf8).write(to: project.appending(path: "wp-content/plugins/a/.gitignore"))
+
+        try NexusEngine.removeInnerRepositories(in: project)
+
+        let left = try FileManager.default.subpathsOfDirectory(atPath: project.path(percentEncoded: false)).filter { $0.contains(".git") }
+        #expect(Set(left) == [".git", ".git/HEAD", "wp-content/plugins/a/.gitignore"])
+    }
+
     @Test(.enabled(if: hasNoTerminal))
     func aZipWithAPasswordOpensOnlyWithIt() async throws {
         let root = siteTestRoot()
@@ -254,7 +315,7 @@ extension NexusEngineTests {
             return true
         }
 
-        guard case .found(let backup) = DuplicatorBackup.read(try #require(DuplicatorDescription(description)), paths: Set(archive.entries.map(\.path))) else {
+        guard case .found(let backup) = DuplicatorBackup.read(try #require(DuplicatorDescription(description)), at: "\(DuplicatorFixture.folder)/archive.txt", paths: Set(archive.entries.map(\.path))) else {
             Issue.record("There is no backup.")
             return
         }

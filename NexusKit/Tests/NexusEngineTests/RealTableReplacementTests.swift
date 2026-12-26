@@ -125,6 +125,43 @@ extension NexusEngineTests {
         }
     }
 
+    // Some tools write the database in front of the table that a key points to.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.0", "mysql/8.4", "mariadb/11.4"], [DumpExisting.replaceTables, .replaceDatabase])
+    func aForeignKeyWithTheNameOfTheDatabasePointsToTheTableOfTheFile(_ runtime: String, _ existing: DumpExisting) async throws {
+        try await withRealServer(runtime) { server in
+            try await server.client.query(Self.family, database: "shop")
+            let sql = """
+                SET FOREIGN_KEY_CHECKS=0;
+                DROP TABLE IF EXISTS `customers`;
+                CREATE TABLE `customers` (id INT PRIMARY KEY, region INT NOT NULL, UNIQUE KEY place (region, id)) ENGINE=InnoDB;
+                INSERT INTO `customers` VALUES (1,10),(3,30);
+                DROP TABLE IF EXISTS `invoices`;
+                CREATE TABLE `invoices` (id INT PRIMARY KEY, customer_id INT, product_id INT, KEY (customer_id), KEY (product_id),
+                  CONSTRAINT invoice_customer FOREIGN KEY (customer_id) REFERENCES `shop`.`customers` (id) ON DELETE CASCADE,
+                  CONSTRAINT invoice_product FOREIGN KEY (product_id) REFERENCES `shop`.`products` (id)) ENGINE=InnoDB;
+                INSERT INTO `invoices` VALUES (5,3,7);
+
+                """
+
+            let answer = try await load(sql, into: "shop", existing: existing, on: server)
+
+            if case .done = answer {} else { Issue.record("the import failed: \(answer)") }
+            let parents = Set(try await foreignKeys(of: server).compactMap { row in
+                let columns = row.split(separator: "\t")
+                return columns[1] == "invoices" ? "\(columns[4]).\(columns[5])" : nil
+            })
+            #expect(parents == ["shop.customers", "shop.products"])
+            #expect(try await databases(of: server) == ["shop"])
+            let takesRight = await accepts("INSERT INTO invoices VALUES (6, 1, NULL)", on: server)
+            let takesWrong = await accepts("INSERT INTO invoices VALUES (7, 99, NULL)", on: server)
+            #expect(takesRight)
+            #expect(!takesWrong)
+            try await server.client.query("DELETE FROM customers WHERE id = 1", database: "shop")
+            #expect(try await server.client.query("SELECT GROUP_CONCAT(id) FROM invoices", database: "shop") == "5")
+            #expect(journals(of: server) == [])
+        }
+    }
+
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: servers)
     func nothingChangesWhenTheFileDoesNotFit(_ runtime: String) async throws {
         try await withRealServer(runtime) { server in

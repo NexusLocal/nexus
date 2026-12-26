@@ -340,6 +340,10 @@ public final class SQLLoader {
             return
         }
 
+        if insert.keepsFirstRow, table.hasLateUnique {
+            try finishIndexes(of: table)
+        }
+
         if insert.letsServerNumber || insert.keepsFirstRow, !table.needsOrder {
             try queue.wait(for: [table])
             table.needsOrder = true
@@ -795,9 +799,10 @@ public final class SQLLoader {
         let table = LoadTable(name: name)
         var sql = converted(statement.bytes)
 
-        if !mode.checksForeignKeys, let created = CreateTable(sql), try isLarge(statement.bytes[statement.tokens[nameIndex].range]) {
+        if !mode.checksForeignKeys, CreateTable(sql) != nil, let rows = try largeRows(statement.bytes[statement.tokens[nameIndex].range]), let created = CreateTable(sql, keepsUnique: rows == .keepFirst) {
             sql = created.sql
             table.lateIndexes = created.indexStatements(table: name)
+            table.hasLateUnique = created.hasLateUnique
             table.lateForeignKeys = created.foreignKeys
         }
 
@@ -815,18 +820,24 @@ public final class SQLLoader {
         return true
     }
 
-    // Looks ahead in the file. The rows of a large table go on after this many bytes.
-    private func isLarge(_ name: ArraySlice<UInt8>) throws -> Bool {
+    private enum LargeRows: String, CaseIterable {
+        case keepFirst = "INSERT IGNORE INTO "
+        case all = "INSERT INTO "
+    }
+
+    // Looks ahead in the file. The rows of a large table go on after this many bytes. nil for a small
+    // table.
+    private func largeRows(_ name: ArraySlice<UInt8>) throws -> LargeRows? {
         if input.count < plan.largeTable {
             try input.readMore(plan.largeTable - input.count)
         }
 
         guard input.count >= plan.largeTable else {
-            return false
+            return nil
         }
 
-        return ["INSERT INTO ", "INSERT IGNORE INTO "].contains { start in
-            input.contains(Array(start.utf8) + name, after: plan.largeTable / 2, before: plan.largeTable + (2 << 20))
+        return LargeRows.allCases.first { rows in
+            input.contains(Array(rows.rawValue.utf8) + name, after: plan.largeTable / 2, before: plan.largeTable + (2 << 20))
         }
     }
 
@@ -946,6 +957,7 @@ public final class SQLLoader {
 
         let statements = table.lateIndexes.map { ClientSession.Statement($0) }
         table.lateIndexes = []
+        table.hasLateUnique = false
         try queue.send(statements, to: table, inOrder: true)
     }
 

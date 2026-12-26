@@ -4,10 +4,11 @@ import NexusRuntime
 import NexusSQL
 import NexusSupervisor
 
-// A foreign key between a table that moves in a swap of some tables and a table that stays. RENAME TABLE
-// takes the key along, so the key then points to a helper database, and the server refuses each new
-// row. So Nexus makes it again. The key is in the note on the disk, because both servers refuse to drop
-// and add a key with the same name in one ALTER TABLE.
+// A foreign key between a table that moves in a swap and a table that stays, or a key of the file that names
+// the database, such as REFERENCES `shop`.`customers`. RENAME TABLE takes the key along, so the key then
+// points to a helper database, and the server refuses each new row. So Nexus makes it again. The key is in
+// the note on the disk, because both servers refuse to drop and add a key with the same name in one ALTER
+// TABLE.
 struct MySQLMovedKey: Codable, Sendable, Equatable {
     // The database of the table with the key. It can be another one than the database of the import.
     let database: String
@@ -18,9 +19,10 @@ struct MySQLMovedKey: Codable, Sendable, Equatable {
     let parentColumns: [String]
     let onUpdate: String
     let onDelete: String
-    // The table comes from the file, and parent stays. Else the table stays, and parent comes from the
-    // file.
+    // The table comes from the file.
     let arrives: Bool
+    // The table that the key points to comes from the file.
+    let parentArrives: Bool
 
     // Without a rule, MySQL gives a key NO ACTION and MariaDB gives it RESTRICT. An ALTER TABLE of MariaDB
     // changes a RESTRICT in the statement into NO ACTION. So a key with the standard rule names none.
@@ -30,10 +32,6 @@ struct MySQLMovedKey: Codable, Sendable, Equatable {
         let rules = [("UPDATE", onUpdate), ("DELETE", onDelete)].filter { $0.1 != standard }.map { " ON \($0.0) \($0.1)" }.joined()
 
         return "FOREIGN KEY (\(list(columns))) REFERENCES \(SQLName.quoted(parentDatabase)).\(SQLName.quoted(parent)) (\(list(parentColumns)))\(rules)"
-    }
-
-    func moved(to database: String) -> MySQLMovedKey {
-        MySQLMovedKey(database: database, table: table, name: name, columns: columns, parent: parent, parentColumns: parentColumns, onUpdate: onUpdate, onDelete: onDelete, arrives: arrives)
     }
 }
 
@@ -47,17 +45,38 @@ extension MySQLSwap {
         return try await tables(of: live).filter { arriving.contains($0.lowercased()) }
     }
 
-    func movedKeys(live: String, new: String, replaced: [String]) async throws -> [MySQLMovedKey] {
-        let leaving = Set(replaced.map { $0.lowercased() })
+    // replaced is nil when all tables of live go away. A key of a table that stays is then a key of another
+    // database, and Nexus refuses such an import before the load.
+    func movedKeys(live: String, new: String, replaced: [String]?) async throws -> [MySQLMovedKey] {
+        let liveTables = try await tables(of: live)
+        let leaving = Set((replaced ?? liveTables).map { $0.lowercased() })
         let arriving = Set(try await tables(of: new).map { $0.lowercased() })
+        let toLive = try await keys(to: live)
 
-        let staying = try await keys(to: live, arrive: false).filter { key in
+        let staying = replaced == nil ? [] : toLive.filter { key in
             let leaves = key.database.lowercased() == live.lowercased() && leaving.contains(key.table.lowercased())
             return !leaves && !HelperDatabase.isHelper(key.database) && leaving.contains(key.parent.lowercased())
         }
-        let coming = try await keys(to: new, arrive: true).filter { !arriving.contains($0.parent.lowercased()) }
+        // The file names the database in these keys. A key to a table that stays is right already.
+        let byName = toLive.filter { $0.database.lowercased() == new.lowercased() && leaving.contains($0.parent.lowercased()) }
+        let coming = try await keys(to: new).filter { !arriving.contains($0.parent.lowercased()) }
 
-        return staying + coming.map { $0.moved(to: live) }
+        func moved(_ key: KeyFacts, arrives: Bool) -> MySQLMovedKey {
+            MySQLMovedKey(
+                database: arrives ? live : key.database,
+                table: key.table,
+                name: key.name,
+                columns: key.columns,
+                parent: key.parent,
+                parentColumns: key.parentColumns,
+                onUpdate: key.onUpdate,
+                onDelete: key.onDelete,
+                arrives: arrives,
+                parentArrives: arriving.contains(key.parent.lowercased())
+            )
+        }
+
+        return staying.map { moved($0, arrives: false) } + (byName + coming).map { moved($0, arrives: true) }
     }
 
     // Nothing goes back after the tables moved. So the server must accept each key before that, on an empty
@@ -73,7 +92,7 @@ extension MySQLSwap {
                     \(keySettings) \
                     DROP TABLE IF EXISTS \(copy); \
                     CREATE TABLE \(copy) LIKE \(table); \
-                    ALTER TABLE \(copy) ADD \(key.definition(parentDatabase: key.arrives ? live : new, on: tools.kind)); \
+                    ALTER TABLE \(copy) ADD \(key.definition(parentDatabase: key.parentArrives ? new : live, on: tools.kind)); \
                     DROP TABLE \(copy)
                     """)
             } catch CommandError.failed(_, _, let output) {
@@ -133,7 +152,18 @@ extension MySQLSwap {
         }
     }
 
-    private func keys(to database: String, arrive: Bool) async throws -> [MySQLMovedKey] {
+    private struct KeyFacts {
+        let database: String
+        let table: String
+        let name: String
+        let columns: [String]
+        let parent: String
+        let parentColumns: [String]
+        let onUpdate: String
+        let onDelete: String
+    }
+
+    private func keys(to database: String) async throws -> [KeyFacts] {
         let rows = try await client.rows("""
             SELECT k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE \
             FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
@@ -144,7 +174,7 @@ extension MySQLSwap {
 
         return Dictionary(grouping: rows) { $0[..<3].joined(separator: "\n") }.sorted { $0.key < $1.key }.compactMap { _, columns in
             columns.first.map { first in
-                MySQLMovedKey(
+                KeyFacts(
                     database: first[0],
                     table: first[1],
                     name: first[2],
@@ -152,8 +182,7 @@ extension MySQLSwap {
                     parent: first[4],
                     parentColumns: columns.map { $0[5] },
                     onUpdate: first[6],
-                    onDelete: first[7],
-                    arrives: arrive
+                    onDelete: first[7]
                 )
             }
         }

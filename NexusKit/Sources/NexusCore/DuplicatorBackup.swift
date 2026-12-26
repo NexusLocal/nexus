@@ -26,11 +26,27 @@ public struct DuplicatorBackup: Sendable, Equatable {
         case problem(String)
     }
 
-    // The path of the description. nil when the archive is not one of Duplicator.
-    public static func descriptionPath(in paths: some Sequence<String>) -> String? {
-        paths.first { path in
-            path.wholeMatch(of: /dup-installer\/(dup_descriptors_[^\/]+\/archive\.txt|dup-archive__[^\/]+\.txt)/) != nil
+    // The path of the description. nil when the archive is not one of Duplicator. A site that Duplicator
+    // moved before can have the files of that move too. So the one of this archive comes first.
+    public static func descriptionPath(in paths: some Sequence<String>, archive name: String) -> String? {
+        let found = paths.filter { hash(of: $0) != nil }
+        return found.first { isArchive(name, of: $0) } ?? found.min()
+    }
+
+    // The part that each name in the folder of Duplicator has, for example 6e4d1b7-26134041.
+    static func hash(of descriptionPath: String) -> String? {
+        let match = descriptionPath.wholeMatch(of: /dup-installer\/(?:dup_descriptors_([^\/]+)\/archive\.txt|dup-archive__([^\/]+)\.txt)/)
+        return (match?.output.1 ?? match?.output.2).map(String.init)
+    }
+
+    // The hash has the first 7 characters of the hash in the name of the archive and the last 8 digits of its
+    // time. For 6e4d1b7-26134041 the archive is shop_6e4d1b737619b13e7481_20261226134041_archive.zip.
+    public static func isArchive(_ name: String, of descriptionPath: String) -> Bool {
+        guard let match = hash(of: descriptionPath)?.wholeMatch(of: /([a-z0-9]{7})-([0-9]{8})/) else {
+            return false
         }
+
+        return name.lowercased().range(of: "_\(match.output.1)[a-z0-9]*_[0-9]{6}\(match.output.2)_", options: .regularExpression) != nil
     }
 
     // Before 1.3 the archive had no description.
@@ -53,7 +69,7 @@ public struct DuplicatorBackup: Sendable, Equatable {
         return BackupName.suggested(for: String(match.output.1))
     }
 
-    public static func read(_ description: DuplicatorDescription, paths: Set<String>) -> Result {
+    public static func read(_ description: DuplicatorDescription, at descriptionPath: String, paths: Set<String>) -> Result {
         guard !description.hasOnlyDatabase else {
             return .problem(onlyDatabase)
         }
@@ -66,7 +82,9 @@ public struct DuplicatorBackup: Sendable, Equatable {
             return .problem(network)
         }
 
-        let inFolder = paths.filter { $0.hasPrefix("\(folder)/") }
+        let hash = hash(of: descriptionPath) ?? ""
+        let own = paths.filter { $0.contains("_\(hash)") }
+        let inFolder = own.filter { $0.hasPrefix("\(folder)/") }
         let dumps: [String]
 
         if description.dumpFiles.isEmpty {
@@ -92,7 +110,7 @@ public struct DuplicatorBackup: Sendable, Equatable {
         }
 
         func original(_ name: String, _ inRoot: Regex<Substring>) -> String? {
-            inFolder.filter { $0.hasSuffix("/\(name)") && $0.contains("orig") }.min { $0.count < $1.count } ?? paths.first { $0.wholeMatch(of: inRoot) != nil }
+            inFolder.filter { $0.hasSuffix("/\(name)") && $0.contains("orig") }.min { $0.count < $1.count } ?? own.first { $0.wholeMatch(of: inRoot) != nil }
         }
 
         return .found(DuplicatorBackup(

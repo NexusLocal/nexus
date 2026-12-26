@@ -172,6 +172,17 @@ struct SQLScannerTests {
         ])
     }
 
+    @Test func aUniqueIndexStaysForRowsWithInsertIgnore() throws {
+        let sql = Array("CREATE TABLE `t` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `a` (`id`),\n  KEY `b` (`id`)\n) ENGINE=InnoDB".utf8)
+        let kept = try #require(CreateTable(sql, keepsUnique: true))
+        let late = try #require(CreateTable(sql))
+
+        #expect(String(decoding: kept.sql, as: UTF8.self) == "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `a` (`id`)\n) ENGINE=InnoDB")
+        #expect(kept.indexes == ["KEY `b` (`id`)"])
+        #expect(!kept.hasLateUnique)
+        #expect(late.hasLateUnique)
+    }
+
     @Test(arguments: [
         "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  KEY `id` (`id`)\n) ENGINE=InnoDB",
         "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  `id` int NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`a`),\n  KEY `id` (`id`)\n) ENGINE=InnoDB",

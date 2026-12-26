@@ -12,6 +12,7 @@ final class LoadTable {
     var hasBinaryColumn = false
     // The statements for the indexes and the foreign keys that come after the rows.
     var lateIndexes: [[UInt8]] = []
+    var hasLateUnique = false
     var lateForeignKeys: [String] = []
 
     // Only the queue uses these, under its lock.

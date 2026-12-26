@@ -71,6 +71,27 @@ extension NexusEngineTests {
         }
     }
 
+    // The loader makes the indexes of a large table after its rows. But INSERT IGNORE needs a unique index to
+    // see which row is a second one. In the second file, those rows start after 8 MB.
+    @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"], [0, 1600])
+    func aLargeTableSkipsTheSecondRowsOfInsertIgnore(_ runtime: String, _ firstIgnore: Int) async throws {
+        try await withRealServer(runtime) { server in
+            let text = String(repeating: "x", count: 5000)
+            let rows = (1...2400).map { id in
+                let isSecond = id > firstIgnore && id % 100 == 0
+                return "INSERT \(id > firstIgnore ? "IGNORE " : "")INTO `people` VALUES (\(id),'\(isSecond ? id - 1 : id)@example.com','\(id) \(text)');\n"
+            }.joined()
+            let sql = "SET FOREIGN_KEY_CHECKS=0;\nCREATE TABLE `people` (\n  `id` int NOT NULL,\n  `email` varchar(100) NOT NULL,\n  `body` text,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `email` (`email`),\n  KEY `body` (`body`(20))\n) ENGINE=InnoDB;\n\(rows)"
+
+            let answer = try await load(sql, into: "people", on: server)
+
+            if case .done = answer {} else { Issue.record("the import failed: \(answer)") }
+            let skipped = (2400 - firstIgnore) / 100
+            #expect(try await server.client.query("SELECT COUNT(*), COUNT(DISTINCT email), SUM(id > \(firstIgnore) AND id % 100 = 0) FROM people", database: "people") == "\(2400 - skipped)\t\(2400 - skipped)\t0")
+            #expect(try await server.client.query("SELECT GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = 'people'") == "body,email,PRIMARY")
+        }
+    }
+
     @Test(.enabled(if: realRuntimes != nil), .timeLimit(.minutes(3)), arguments: ["mysql/8.4", "mariadb/11.4"])
     func aRealImportLeavesTheOtherDatabasesAlone(_ runtime: String) async throws {
         try await withRealServer(runtime) { server in

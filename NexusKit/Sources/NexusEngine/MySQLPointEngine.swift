@@ -138,14 +138,13 @@ struct MySQLPointEngine: PointEngine {
     private func loadAndSwap(new: String, id: String, onlyItsTables: Bool, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
         let objects = try await load()
         let onlyTables = onlyItsTables ? try await swap.replacedTables(live: database, new: new) : nil
-        var movedKeys: [MySQLMovedKey]?
 
         if let onlyTables {
             try await swap.checkNames(of: objects, live: database, replaced: onlyTables)
-            let keys = try await swap.movedKeys(live: database, new: new, replaced: onlyTables)
-            try await swap.check(keys, live: database, new: new)
-            movedKeys = keys
         }
+
+        let movedKeys = try await swap.movedKeys(live: database, new: new, replaced: onlyTables)
+        try await swap.check(movedKeys, live: database, new: new)
 
         let note = MySQLSwap.Note(
             instance: tools.id,
