@@ -12,6 +12,9 @@ See [Ideas](#ideas) to send a wish.
 
 ## Done recently
 
+- **1.9.0:** the import of UpdraftPlus and Duplicator backups, "Replace only the tables" that changes all
+  tables of MySQL and MariaDB at one moment, and the PHP extension Swoole for Laravel Octane.
+
 - **1.8.0:** restore points for each database, also before `php artisan migrate:fresh`, an export of a
   database as a file, and the PHP extensions for Microsoft SQL Server and Tidy.
 

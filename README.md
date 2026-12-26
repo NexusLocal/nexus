@@ -83,8 +83,8 @@ error details. Webhooks still reach the site. [How sharing works](#-share-a-site
 ### 🧱 Built for WordPress
 
 - Bedrock, multisite on subdomains and WP-CLI with the PHP version of the site.
-- Import a backup of Local, Studio, Jetpack or All-in-One WP Migration. Nexus makes the site, the
-  database and a git repository.
+- Import a backup of UpdraftPlus, Duplicator, All-in-One WP Migration, Jetpack, Local or Studio. Nexus
+  makes the site, the database and a git repository.
 - Give each workspace a dump of your live site. Nexus changes the URLs while the dump loads, also in
   serialized data.
 - Change the URLs of a site in one click. Undo it with one click too.
@@ -286,9 +286,11 @@ phone.
   dump loads, also in serialized data and JSON. So the workspace opens with its own URL at once.
 - Nexus warns when a plugin sends real mail. It can turn that plugin off for you.
 
-**📥 Import a site:** drop a backup on the Overview. Nexus reads exports of Local, Studio and Jetpack,
-`.wpress` files of All-in-One WP Migration and a folder with a dump. It makes the site, the database
-and a git repository. Then it changes the URLs. In the terminal: `nexus import`.
+**📥 Import a site:** drop a backup on the Overview. Nexus reads the files of UpdraftPlus, the `.zip` and
+`.daf` archives of Duplicator, `.wpress` files of All-in-One WP Migration, exports of Local, Studio and
+Jetpack, and a folder with a dump. A backup with a password works too. Nexus makes the site, the database
+and a git repository. Then it changes the URLs. It turns UpdraftPlus and Duplicator off in the copy, so the
+copy cannot change the backups of your live site. In the terminal: `nexus import`.
 
 ## ✨ A new site in one click
 
