@@ -97,7 +97,7 @@ enum DuplicatorFixture {
             "dbInfo": ["dumpFiles": ["schema.sql", "shop_options-h1.sql"]],
             "wpInfo": ["configs": ["realValues": ["homeUrl": "https://shop.example"], "defines": ["DB_CHARSET": ["value": "utf8"]]]],
         ]
-        let json = try JSONSerialization.data(withJSONObject: description.merging(changes) { _, new in new })
+        let json = try JSONSerialization.data(withJSONObject: description.merging(changes) { _, new in new }, options: .sortedKeys)
 
         return [
             .init(path: "__dup__archive__index.json", data: Data(count: 2000)),

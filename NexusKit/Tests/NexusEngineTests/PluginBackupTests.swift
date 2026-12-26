@@ -97,18 +97,26 @@ extension NexusEngineTests {
         }
     }
 
-    // Each cut is in the middle of a tag, of a path or of the content of a file.
-    @Test func aDafFileThatIsCutGivesAClearError() async throws {
+    // A cut in the middle of a tag, of a path or of the content of a file is damage. After a whole file, the
+    // archive only misses the files that come later, and Nexus refuses it for that reason.
+    @Test func aDafFileThatIsCutIsRefused() async throws {
         let root = siteTestRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let engine = try makeSiteEngine(root: root)
-        let data = try DupArchiveFixture.data(DuplicatorFixture.files())
+        let files = try DuplicatorFixture.files()
+        let data = try DupArchiveFixture.data(files)
+        let endsOfFiles = Set(try files.indices.map { try DupArchiveFixture.data(Array(files[..<$0])).count })
+        let file = root.appending(path: "shop.daf")
 
-        for length in stride(from: 0, to: data.count - 1, by: 97) {
-            let file = root.appending(path: "shop.daf")
+        for length in 0..<data.count {
             try data.prefix(length).write(to: file)
+            let problem = try await info(engine, file).problem
 
-            #expect(try await info(engine, file).problem == DuplicatorBackup.damaged, "\(length) of \(data.count) bytes")
+            if endsOfFiles.contains(length) {
+                #expect(problem != nil, "\(length) of \(data.count) bytes")
+            } else {
+                #expect(problem == DuplicatorBackup.damaged, "\(length) of \(data.count) bytes")
+            }
         }
     }
 
