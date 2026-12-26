@@ -112,6 +112,24 @@ extension NexusEngineTests {
         }
     }
 
+    @Test func aStopReachesTheUnpackingOfADafFile() async throws {
+        let root = siteTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = try folder(root, "site")
+        let file = root.appending(path: "shop.daf")
+        try DupArchiveFixture.write(Self.dupFiles, to: file)
+        let archive = try DupArchive(file)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await NexusEngine.detached { try archive.extract(to: target, password: nil) { _ in false } }
+        }
+
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+    }
+
     @Test func aPathOutsideTheFolderIsRefused() throws {
         let root = siteTestRoot()
         defer { try? FileManager.default.removeItem(at: root) }

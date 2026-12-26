@@ -426,6 +426,7 @@ PHP screen. They need the ODBC driver of Microsoft:
 
 PHP 8.2 to 8.5 also have `swoole` for Laravel Octane. Turn it on on the PHP screen and start Octane with
 `php artisan octane:start --server=swoole`. Then add a site of the type "Proxy to a port" with port 8000.
+Put `OCTANE_HTTPS=true` in `.env`, so Laravel makes links with `https`.
 
 ## Go back to an earlier state of a database
 
