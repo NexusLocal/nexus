@@ -84,7 +84,7 @@ struct MySQLLoad: Sendable {
         var plan = SQLLoadPlan(client: tools.client.path(percentEncoded: false), optionsFile: client.options.path(percentEncoded: false), database: database)
         plan.convertsFromMariaDB = convertsFromMariaDB
         plan.keepsObjectsForLater = keepsObjectsForLater
-        plan.sessionSQL = ownSessionSQL + sessionSQL
+        plan.sessionSQL = Self.foreignKeySQL(for: tools) + sessionSQL
         plan.rowSessionSQL = rowSessionSQL
         plan.report = report.path(percentEncoded: false)
 
@@ -105,7 +105,7 @@ struct MySQLLoad: Sendable {
 
     // A foreign key can name an index that is not unique, in a database that came from MySQL 8.0. New
     // versions save such a table and refuse to make it again.
-    private var ownSessionSQL: [String] {
+    static func foreignKeySQL(for tools: DatabaseTools) -> [String] {
         tools.kind == .mysql && !VersionLine.isOlder(tools.runtime.line, than: "8.4") ? ["SET SESSION restrict_fk_on_non_standard_key=OFF"] : []
     }
 

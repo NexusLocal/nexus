@@ -22,9 +22,14 @@ struct MySQLMovedKey: Codable, Sendable, Equatable {
     // file.
     let arrives: Bool
 
-    func definition(parentDatabase: String) -> String {
+    // Without a rule, MySQL gives a key NO ACTION and MariaDB gives it RESTRICT. An ALTER TABLE of MariaDB
+    // changes a RESTRICT in the statement into NO ACTION. So a key with the standard rule names none.
+    func definition(parentDatabase: String, on kind: DatabaseKind) -> String {
+        let standard = kind == .mysql ? "NO ACTION" : "RESTRICT"
         let list = { (names: [String]) in names.map(SQLName.quoted).joined(separator: ", ") }
-        return "FOREIGN KEY (\(list(columns))) REFERENCES \(SQLName.quoted(parentDatabase)).\(SQLName.quoted(parent)) (\(list(parentColumns))) ON UPDATE \(onUpdate) ON DELETE \(onDelete)"
+        let rules = [("UPDATE", onUpdate), ("DELETE", onDelete)].filter { $0.1 != standard }.map { " ON \($0.0) \($0.1)" }.joined()
+
+        return "FOREIGN KEY (\(list(columns))) REFERENCES \(SQLName.quoted(parentDatabase)).\(SQLName.quoted(parent)) (\(list(parentColumns)))\(rules)"
     }
 
     func moved(to database: String) -> MySQLMovedKey {
@@ -65,10 +70,10 @@ extension MySQLSwap {
 
             do {
                 try await client.query("""
-                    SET SESSION foreign_key_checks = 0; \
+                    \(keySettings) \
                     DROP TABLE IF EXISTS \(copy); \
                     CREATE TABLE \(copy) LIKE \(table); \
-                    ALTER TABLE \(copy) ADD \(key.definition(parentDatabase: key.arrives ? live : new)); \
+                    ALTER TABLE \(copy) ADD \(key.definition(parentDatabase: key.arrives ? live : new, on: tools.kind)); \
                     DROP TABLE \(copy)
                     """)
             } catch CommandError.failed(_, _, let output) {
@@ -86,21 +91,25 @@ extension MySQLSwap {
 
         let places = try await keyPlaces(names: Set(keys.map(\.name)))
 
-        return Self.keyScript(keys.compactMap { key in
+        return keyScript(keys.compactMap { key in
             let place = places.first { $0.isPlace(of: key) }
             return place?.parentDatabase.lowercased() == note.live.lowercased() ? nil : (key, place != nil)
         }, live: note.live)
     }
 
-    static func keyScript(_ keys: [(key: MySQLMovedKey, exists: Bool)], live: String) -> String {
+    private var keySettings: String {
+        (["SET SESSION foreign_key_checks = 0"] + MySQLLoad.foreignKeySQL(for: tools)).map { "\($0);" }.joined(separator: " ")
+    }
+
+    func keyScript(_ keys: [(key: MySQLMovedKey, exists: Bool)], live: String) -> String {
         guard !keys.isEmpty else {
             return ""
         }
 
-        return "SET SESSION foreign_key_checks = 0;\n" + keys.map { key, exists in
-            let table = place(key.database, key.table)
+        return "\(keySettings)\n" + keys.map { key, exists in
+            let table = Self.place(key.database, key.table)
             let drop = exists ? "ALTER TABLE \(table) DROP FOREIGN KEY \(SQLName.quoted(key.name));\n" : ""
-            return drop + "ALTER TABLE \(table) ADD CONSTRAINT \(SQLName.quoted(key.name)) \(key.definition(parentDatabase: live));\n"
+            return drop + "ALTER TABLE \(table) ADD CONSTRAINT \(SQLName.quoted(key.name)) \(key.definition(parentDatabase: live, on: tools.kind));\n"
         }.joined()
     }
 

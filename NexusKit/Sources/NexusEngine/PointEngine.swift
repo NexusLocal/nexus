@@ -67,12 +67,16 @@ struct PointReturn: Sendable, Equatable {
     var undo: PointContent?
 }
 
-// The server went away during the last steps, so the way back or the import is neither complete nor undone.
+// The way back or the import is neither complete nor undone, because the server went away during the last
+// steps or refused them.
 struct SwapInterrupted: Error, CustomStringConvertible {
+    let serverStopped: Bool
     let reason: String
 
     var description: String {
-        "The database server stopped before Nexus was done. Nexus completes or undoes this when the server runs again. \(reason)"
+        serverStopped
+            ? "The database server stopped before Nexus was done. Nexus completes or undoes this when the server runs again. \(reason)"
+            : "The database server refused the last steps. Nexus starts the server again and then completes or undoes this. \(reason)"
     }
 }
 
@@ -99,7 +103,7 @@ extension PointEngine {
             return try await work()
         } catch {
             guard await !Task(operation: { await hasStopped(since: begin) }).value else {
-                throw SwapInterrupted(reason: ErrorText.plain(error))
+                throw SwapInterrupted(serverStopped: true, reason: ErrorText.plain(error))
             }
 
             // A stopped task stops each program that it starts. So the recovery has a task of its own.
@@ -108,8 +112,8 @@ extension PointEngine {
                 return result
             case .success(nil):
                 throw error
-            case .failure:
-                throw SwapInterrupted(reason: ErrorText.plain(error))
+            case .failure(let refusal):
+                throw SwapInterrupted(serverStopped: false, reason: ErrorText.plain(refusal))
             }
         }
     }

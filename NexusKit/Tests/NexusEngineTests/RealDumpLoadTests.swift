@@ -11,7 +11,7 @@ extension NexusEngineTests {
     private static let mysqlHead = "-- MySQL dump 10.13  Distrib 8.4.0, for macos (arm64)\n"
     private static let postgresHead = "--\n-- PostgreSQL database dump\n--\n\n"
 
-    private func write(_ sql: String, as name: String, on server: RealServer) throws -> URL {
+    func write(_ sql: String, as name: String, on server: RealServer) throws -> URL {
         let folder = server.paths.run.appending(path: "test", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: name, directoryHint: .notDirectory)
@@ -19,7 +19,7 @@ extension NexusEngineTests {
         return file
     }
 
-    private func load(_ sql: String, into name: String, existing: DumpExisting? = nil, on server: RealServer) async throws -> NexusResponse {
+    func load(_ sql: String, into name: String, existing: DumpExisting? = nil, on server: RealServer) async throws -> NexusResponse {
         let file = try write(sql, as: "\(name).sql", on: server)
         return await server.engine.handle(.importDump(DumpImport(file: file.path(percentEncoded: false), target: .instance(server.id), name: name, existing: existing)))
     }

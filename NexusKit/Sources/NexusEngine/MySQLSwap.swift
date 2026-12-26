@@ -144,18 +144,20 @@ struct MySQLSwap: Sendable {
         return objects
     }
 
-    // A view cannot take the name of a table that stays.
-    func checkViews(of objects: [SQLObject], live: String, replaced: [String]) async throws {
-        let views = Set(ObjectScript(objects).names(of: .view).map { $0.lowercased() })
-
-        guard !views.isEmpty else {
-            return
-        }
-
+    // A view cannot take the name of a table that stays. The name of a trigger is unique in its database,
+    // so a trigger of the file would remove the one of a table that stays.
+    func checkNames(of objects: [SQLObject], live: String, replaced: [String]) async throws {
+        let script = ObjectScript(objects)
+        let views = Set(script.names(of: .view).map { $0.lowercased() })
+        let newTriggers = Set(script.names(of: .trigger).map { $0.lowercased() })
         let leaving = Set(replaced.map { $0.lowercased() })
 
-        if let table = try await tables(of: live).first(where: { views.contains($0.lowercased()) && !leaving.contains($0.lowercased()) }) {
+        if !views.isEmpty, let table = try await tables(of: live).first(where: { views.contains($0.lowercased()) && !leaving.contains($0.lowercased()) }) {
             throw RuntimeError.unsupported("The file has a view with the name \(table), and \(live) has a table with that name. Remove or rename the table first.")
+        }
+
+        if !newTriggers.isEmpty, let trigger = try await triggers(of: live).first(where: { newTriggers.contains($0.name.lowercased()) && !leaving.contains($0.table.lowercased()) }) {
+            throw RuntimeError.unsupported("The file has a trigger with the name \(trigger.name), and the table \(trigger.table) of \(live) has a trigger with that name. Remove or rename that trigger first.")
         }
     }
 
@@ -261,7 +263,8 @@ struct MySQLSwap: Sendable {
         let live = try await tables(of: note.live)
         let new = try await tables(of: note.new)
         let going = note.onlyTables.map { only in live.filter(Set(only).contains) } ?? live
-        let triggers = try await triggers(of: note.live, on: note.onlyTables)
+        let leaving = Set(going.map { $0.lowercased() })
+        let triggers = try await triggers(of: note.live).filter { leaving.contains($0.table.lowercased()) }.map(\.name)
         let arriving = ObjectScript(note.newObjects)
 
         // A table cannot take the name of a view. A view cannot move to another database, but it can get
@@ -275,23 +278,35 @@ struct MySQLSwap: Sendable {
             + new.filter { $0 != Self.mark && !late.contains($0) }.map { "\(Self.place(note.new, $0)) TO \(Self.place(note.live, $0))" }
             + ["\(Self.place(note.new, Self.mark)) TO \(Self.place(note.old, Self.mark))"]
         let lateMoves = Self.moves(of: note.lateTables, note, leaves: \.leaves, arrives: \.arrives)
-        let keys = note.movedKeys ?? []
+        // A file can have a key to a table that no database has. finish makes that key.
+        let staying = Dictionary(live.map { ($0.lowercased(), $0) }) { first, _ in first }
+        let keys = (note.movedKeys ?? []).filter { !$0.arrives || staying[$0.parent.lowercased()] != nil }
+        let ends = Set(keys.map { key in
+            key.arrives ? Self.place(note.live, staying[key.parent.lowercased()] ?? key.parent) : Self.place(key.database, key.table)
+        }).sorted()
 
         var script = "SET SESSION lock_wait_timeout = \(lockSeconds);\n"
 
         if tools.kind == .mysql {
-            let ends = keys.map { Self.place($0.arrives ? note.live : $0.database, $0.arrives ? $0.parent : $0.table) }
-            let locks = (going + views).map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) } + Set(ends).sorted()
-            script += "LOCK TABLES \(locks.map { "\($0) WRITE" }.joined(separator: ", "));\n"
+            let locks = (going + views).map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) } + ends
+            script += Self.lock(locks)
+        } else if !ends.isEmpty {
+            // MariaDB cannot keep this lock during the rename. But a table that another program holds then
+            // stops the import before the first change.
+            script += Self.lock(ends) + "UNLOCK TABLES;\n"
         }
 
         script += triggers.map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
         script += Self.rename(moves) + Self.rename(lateMoves)
-        script += Self.keyScript(keys.map { ($0, true) }, live: note.live)
+        script += keyScript(keys.map { ($0, true) }, live: note.live)
 
         // finish makes the triggers again when this part does not run. So each one drops first.
         let again = arriving.names(of: .trigger).map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
         return [Data((script + again).utf8), arriving.triggers(), Data((tools.kind == .mysql ? "UNLOCK TABLES;\n" : "").utf8)]
+    }
+
+    private static func lock(_ places: [String]) -> String {
+        "LOCK TABLES \(places.map { "\($0) WRITE" }.joined(separator: ", "));\n"
     }
 
     private static func rename(_ moves: [String]) -> String {
@@ -313,12 +328,11 @@ struct MySQLSwap: Sendable {
         let leaving = onlyTables.map { only in all.filter { Set(only).contains($0.key) } } ?? all
         let arriving = try await engines(of: new)
 
-        return Set(leaving.keys).union(arriving.keys).sorted().compactMap { name in
-            guard [leaving[name], arriving[name]].contains(where: { $0 != nil && $0 != "InnoDB" }) else {
-                return nil
-            }
+        // Orders cannot arrive before orders leaves, so the two move in the same statement.
+        let late = Set((Array(leaving) + Array(arriving)).filter { $0.value != "InnoDB" }.map { $0.key.lowercased() })
 
-            return LateTable(name: name, leaves: leaving[name] != nil, arrives: arriving[name] != nil)
+        return Set(leaving.keys).union(arriving.keys).filter { late.contains($0.lowercased()) }.sorted().map { name in
+            LateTable(name: name, leaves: leaving[name] != nil, arrives: arriving[name] != nil)
         }
     }
 
@@ -356,10 +370,18 @@ struct MySQLSwap: Sendable {
     private func finish(_ note: Note) async throws -> String? {
         try await moveLateTables(note)
 
+        var problems: [String] = []
         let keys = try await keyScript(note)
 
         if !keys.isEmpty {
-            try await runScript([Data("SET SESSION lock_wait_timeout = \(lockSeconds);\n\(keys)".utf8)], in: note.live)
+            let script = [Data("SET SESSION lock_wait_timeout = \(lockSeconds);\n\(keys)".utf8)]
+
+            do {
+                try await runScript(script, in: note.live)
+            } catch CommandError.failed(_, _, let output) where !output.contains("Lock wait timeout") {
+                problems.append("Not every foreign key to the tables of the file works: \(ErrorDetails.summary(of: output))")
+                try? await runScript(script, in: note.live, goesOn: true)
+            }
         }
 
         let arriving = ObjectScript(note.newObjects)
@@ -367,7 +389,7 @@ struct MySQLSwap: Sendable {
         let existing = try await existingObjects(of: note.live)
         var script = Data()
 
-        let missing = Set(arriving.names(of: .trigger)).subtracting(try await triggers(of: note.live, on: nil))
+        let missing = Set(arriving.names(of: .trigger)).subtracting(try await triggers(of: note.live).map(\.name))
 
         if !missing.isEmpty {
             script += Data(arriving.names(of: .trigger).map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined().utf8)
@@ -394,19 +416,17 @@ struct MySQLSwap: Sendable {
         script += Data(note.settings.map { "\($0.replacing("{database}", with: SQLName.quoted(note.live)));\n" }.joined().utf8)
 
         // The tables are in place. So a view or a routine that the server refuses must not stop the rest.
-        var problem: String?
-
         do {
             try await runScript([script], in: note.live)
         } catch CommandError.failed(_, _, let output) {
-            problem = "Not every view, trigger or routine of \(note.live) works: \(ErrorDetails.summary(of: output))"
+            problems.append("Not every view, trigger or routine of \(note.live) works: \(ErrorDetails.summary(of: output))")
             try? await runScript([script], in: note.live, goesOn: true)
         }
 
         // The mark is in the old one. So that one goes last.
         try await drop(note.new)
         try await drop(note.old)
-        return problem
+        return problems.isEmpty ? nil : problems.joined(separator: " ")
     }
 
     // MARK: What a database has
@@ -424,12 +444,9 @@ struct MySQLSwap: Sendable {
         try await names("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(SQLName.string(database)) AND TABLE_TYPE NOT IN ('VIEW', 'SYSTEM VIEW') ORDER BY TABLE_NAME")
     }
 
-    private func triggers(of database: String, on tables: [String]?) async throws -> [String] {
+    private func triggers(of database: String) async throws -> [(name: String, table: String)] {
         let rows = try await client.rows("SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = \(SQLName.string(database))")
-
-        return rows.filter { $0.count == 2 }.map { $0.map(MySQLPoint.unescaped) }.filter { row in
-            tables?.contains(row[1]) ?? true
-        }.map { $0[0] }
+        return rows.filter { $0.count == 2 }.map { $0.map(MySQLPoint.unescaped) }.map { ($0[0], $0[1]) }
     }
 
     private struct Existing {

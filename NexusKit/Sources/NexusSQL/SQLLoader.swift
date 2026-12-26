@@ -403,8 +403,9 @@ public final class SQLLoader {
             return
         }
 
+        // The database is empty, so a DROP TABLE without IF EXISTS would stop the load.
         if first == "DROP", let name = droppedTable(statement), tables[name.lowercased()] == nil {
-            try run(converted(statement.bytes), delimiter: statement.delimiter)
+            try run(Array("DROP TABLE IF EXISTS \(SQLName.quoted(name))".utf8), delimiter: statement.delimiter)
             return
         }
 

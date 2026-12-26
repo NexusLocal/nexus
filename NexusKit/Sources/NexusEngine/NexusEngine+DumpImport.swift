@@ -218,7 +218,7 @@ extension NexusEngine {
         } catch let stopped as TaskStopped {
             endJournal(helper)
             throw stopped
-        } catch CommandError.failed(_, _, let output) where output.contains(Self.unknownTable) {
+        } catch CommandError.failed(_, _, let output) where Self.unknownTable.contains(where: output.contains) {
             endJournal(helper)
             return .needsTheDatabase
         } catch {
@@ -227,7 +227,8 @@ extension NexusEngine {
         }
     }
 
-    private static let unknownTable = "ERROR 1146 "
+    // A statement that needs the table, and a DROP TABLE of more than one table.
+    private static let unknownTable = ["ERROR 1146 ", "ERROR 1051 "]
 
     // nil for PostgreSQL. Without the program nexus of this build, the client of the server loads the
     // dump.

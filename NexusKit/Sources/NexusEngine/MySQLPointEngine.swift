@@ -141,7 +141,7 @@ struct MySQLPointEngine: PointEngine {
         var movedKeys: [MySQLMovedKey]?
 
         if let onlyTables {
-            try await swap.checkViews(of: objects, live: database, replaced: onlyTables)
+            try await swap.checkNames(of: objects, live: database, replaced: onlyTables)
             let keys = try await swap.movedKeys(live: database, new: new, replaced: onlyTables)
             try await swap.check(keys, live: database, new: new)
             movedKeys = keys
