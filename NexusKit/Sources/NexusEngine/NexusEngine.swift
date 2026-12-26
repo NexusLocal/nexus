@@ -600,8 +600,8 @@ public actor NexusEngine {
                 return .siteCreated(try await createSite(site))
             case .removeSiteLeftovers(let id):
                 return .done(message: try await removeSiteLeftovers(id: id))
-            case .inspectBackup(let path):
-                return .backup(try await inspectBackup(path: path))
+            case .inspectBackup(let path, let password):
+                return .backup(try await inspectBackup(path: path, password: password))
             case .importSite(let site):
                 return .siteCreated(try await importSite(site))
             case .removeSite(let host):

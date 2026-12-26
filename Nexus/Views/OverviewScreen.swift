@@ -356,11 +356,11 @@ private struct DropArea: View {
     }
 }
 
-// Accepts one folder, or one backup of WordPress (3f). It refuses other files and apps while the
-// pointer is still over the area. The item provider is read before each await, because the drop
-// info is not valid after the drop.
+// Accepts one folder, or one backup of WordPress (3f). A backup of UpdraftPlus is a folder or several
+// files. It refuses other files and apps while the pointer is still over the area. The item providers
+// are read before each await, because the drop info is not valid after the drop.
 private struct FolderDropDelegate: DropDelegate {
-    static let backupSuffixes = [".zip", ".wpress", ".tar.gz", ".tgz", ".tar"]
+    static let backupSuffixes = [".zip", ".wpress", ".daf", ".tar.gz", ".tgz", ".tar"]
 
     @Binding var targeted: Bool
     @Binding var pointerInside: Bool
@@ -368,18 +368,15 @@ private struct FolderDropDelegate: DropDelegate {
     var onBackup: (URL) -> Void = { _ in }
 
     func validateDrop(info: DropInfo) -> Bool {
-        info.itemProviders(for: [.fileURL]).count == 1
+        !info.itemProviders(for: [.fileURL]).isEmpty
     }
 
     func dropEntered(info: DropInfo) {
         pointerInside = true
-
-        guard let provider = info.itemProviders(for: [.fileURL]).first else {
-            return
-        }
+        let providers = info.itemProviders(for: [.fileURL])
 
         Task {
-            let accepted = await item(from: provider) != nil
+            let accepted = await item(from: providers) != nil
             targeted = pointerInside && accepted
         }
     }
@@ -396,14 +393,15 @@ private struct FolderDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         pointerInside = false
 
-        guard targeted, let provider = info.itemProviders(for: [.fileURL]).first else {
+        guard targeted else {
             return false
         }
 
         targeted = false
+        let providers = info.itemProviders(for: [.fileURL])
 
         Task {
-            switch await item(from: provider) {
+            switch await item(from: providers) {
             case .folder(let url):
                 onFolder(url)
             case .backup(let url):
@@ -421,19 +419,40 @@ private struct FolderDropDelegate: DropDelegate {
         case backup(URL)
     }
 
-    private func item(from provider: NSItemProvider) async -> Item? {
-        guard let url = try? await provider.loadFileURL() else {
+    private func item(from providers: [NSItemProvider]) async -> Item? {
+        guard let first = providers.first, let url = try? await first.loadFileURL() else {
             return nil
+        }
+
+        // nexusd finds the other files of the backup in the folder of the first one.
+        guard providers.count == 1 else {
+            return await areUpdraftFiles(providers) ? .backup(url) : nil
         }
 
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
 
         if values?.isDirectory == true {
-            return values?.isPackage == true ? nil : .folder(url)
+            guard values?.isPackage != true else {
+                return nil
+            }
+
+            let names = await Task.detached { (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] }.value
+            return UpdraftSet.isBackupFolder(names) ? .backup(url) : .folder(url)
         }
 
         let name = url.lastPathComponent.lowercased()
-        return Self.backupSuffixes.contains(where: name.hasSuffix) ? .backup(url) : nil
+        return Self.backupSuffixes.contains(where: name.hasSuffix) || UpdraftFile(name: name) != nil ? .backup(url) : nil
+    }
+
+    private func areUpdraftFiles(_ providers: [NSItemProvider]) async -> Bool {
+        var backups: Set<String?> = []
+
+        for provider in providers {
+            let url = try? await provider.loadFileURL()
+            backups.insert(url.flatMap { UpdraftFile(name: $0.lastPathComponent)?.backup })
+        }
+
+        return backups.count == 1 && !backups.contains(nil)
     }
 }
 

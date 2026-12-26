@@ -14,18 +14,25 @@ struct SiteBackupPlan: Sendable {
         case archive
         case wpress
         case folder
+        case updraft
+        case dupArchive
     }
 
+    // For UpdraftPlus the folder with the files of the backup.
     let source: URL
     let kind: Kind
     let layout: BackupLayout
     // The paths of the archive as tar lists them, for a path in the layout.
-    let archivePaths: [String: String]
-    let wpressEntries: [WpressArchive.Entry]
+    var archivePaths: [String: String] = [:]
+    var wpressEntries: [WpressArchive.Entry] = []
+    var updraft: UpdraftSet?
+    // For a .zip and a .daf file of Duplicator.
+    var duplicator: DuplicatorBackup?
+    var dupArchive: DupArchive?
     // nil when the dump has no options table. Then the wp-config.php of the backup keeps its prefix.
     let prefix: String?
     // .wpress writes SERVMASK_PREFIX_ in place of the table prefix (3f).
-    let replacesPrefix: Bool
+    var replacesPrefix = false
     let siteURL: String?
     let wordPressVersion: String?
     let dumpBytes: Int64
@@ -35,20 +42,25 @@ struct SiteBackupPlan: Sendable {
     var plugins: [String] = []
     // package.json of .wpress gives the compression and the files that stay plain.
     var coding = WpressCoding.plain
+    // The password of UpdraftPlus or Duplicator. lastBackupRead never holds a plan with it.
+    var password: String?
 
-    var reader: BackupFileReader {
-        BackupFileReader(source: source, kind: kind, archivePaths: archivePaths, wpressEntries: wpressEntries)
+    // The files that the import reads. A new dump does not change the date of its folder.
+    var files: [URL] {
+        switch kind {
+        case .archive, .wpress, .dupArchive: [source]
+        case .folder: [source] + layout.dumps.map { source.appending(path: $0) }
+        case .updraft: [source] + (updraft?.used ?? []).map { source.appending(path: $0.name) }
+        }
     }
 }
 
-// The size and the date of a backup file. For a folder also those of its dumps, because a new dump
-// does not change the date of the folder.
+// The sizes and the dates of the files of a backup.
 struct BackupStamp: Sendable, Equatable {
     let dates: [Date?]
     let sizes: [Int64?]
 
-    init(_ source: URL, kind: SiteBackupPlan.Kind, dumps: [String]) {
-        let files = kind == .folder ? [source] + dumps.map { source.appending(path: $0) } : [source]
+    init(_ files: [URL]) {
         let attributes = files.map { try? FileManager.default.attributesOfItem(atPath: $0.path(percentEncoded: false)) }
 
         dates = attributes.map { $0?[.modificationDate] as? Date }
@@ -66,9 +78,16 @@ struct BackupRead: Sendable {
 
 final class NewSiteNotes: Sendable {
     private let lines = Mutex<[String]>([])
+    private let names = Mutex<[String]>([])
 
     func add(_ line: String) {
         lines.withLock { $0.append(line) }
+    }
+
+    // The backup plugins that Nexus turned off.
+    var pluginsOff: [String] {
+        get { names.withLock { $0 } }
+        set { names.withLock { $0 = newValue } }
     }
 
     var text: String {
@@ -80,15 +99,16 @@ final class NewSiteNotes: Sendable {
 // files and database come from the backup. So it has the steps, the log, Stop and "Move to trash"
 // of a new site. The URLs change at the end with the code of "Change the URLs" (3d).
 extension NexusEngine {
-    func inspectBackup(path: String) async throws -> BackupInfo {
-        try await readBackup(at: path).info
+    func inspectBackup(path: String, password: String?) async throws -> BackupInfo {
+        try await readBackup(at: path, password: password).info
     }
 
     func importSite(_ request: SiteImport) async throws -> CreatedSite {
-        let (info, plan) = try await readBackup(at: request.backup)
+        let (info, plan) = try await readBackup(at: request.backup, password: request.password)
 
         guard var plan else {
-            throw RuntimeError.unsupported(info.problem ?? BackupLayout.problem)
+            let lock = info.passwordCheck == .wrong ? BackupText.wrongPassword : BackupText.needsPassword
+            throw RuntimeError.unsupported(info.problem ?? (info.isLocked ? lock : BackupLayout.problem))
         }
 
         if let signature = info.passwordSignature {
@@ -107,24 +127,23 @@ extension NexusEngine {
         return try await createSite(site, importing: plan)
     }
 
-    func readBackup(at path: String) async throws -> (info: BackupInfo, plan: SiteBackupPlan?) {
-        let source = URL(filePath: path).standardizedFileURL
-        let sourcePath = source.path(percentEncoded: false)
+    func readBackup(at path: String, password: String?) async throws -> (info: BackupInfo, plan: SiteBackupPlan?) {
+        let sourcePath = URL(filePath: path).standardizedFileURL.path(percentEncoded: false)
 
-        if let last = lastBackupRead, last.path == sourcePath, last.stamp == BackupStamp(source, kind: last.plan.kind, dumps: last.plan.layout.dumps) {
+        if let last = lastBackupRead, last.path == sourcePath, last.stamp == BackupStamp(last.plan.files) {
             return (last.info, last.plan)
         }
 
-        let (info, plan) = try await readBackupAgain(at: path)
+        let (info, plan) = try await readBackupAgain(at: path, password: password.flatMap { $0.isEmpty ? nil : $0 })
 
-        if let plan {
-            lastBackupRead = BackupRead(path: sourcePath, stamp: BackupStamp(source, kind: plan.kind, dumps: plan.layout.dumps), info: info, plan: plan)
+        if let plan, plan.password == nil {
+            lastBackupRead = BackupRead(path: sourcePath, stamp: BackupStamp(plan.files), info: info, plan: plan)
         }
 
         return (info, plan)
     }
 
-    private func readBackupAgain(at path: String) async throws -> (info: BackupInfo, plan: SiteBackupPlan?) {
+    private func readBackupAgain(at path: String, password: String?) async throws -> (info: BackupInfo, plan: SiteBackupPlan?) {
         let source = URL(filePath: path).standardizedFileURL
         let name = BackupName.suggested(for: path)
         var isFolder: ObjCBool = false
@@ -137,15 +156,25 @@ extension NexusEngine {
         let kind: SiteBackupPlan.Kind
 
         if isFolder.boolValue {
+            if let updraft = Self.updraftSet(inFolder: source), updraft.set.problem == nil {
+                return try await readUpdraft(updraft.set, others: updraft.others, folder: source, path: path, password: password)
+            }
+
             kind = .folder
+        } else if UpdraftFile(name: source.lastPathComponent) != nil {
+            return try await readUpdraft(chosen: source, path: path, password: password)
         } else if lower.hasSuffix(".wpress") {
             kind = .wpress
+        } else if lower.hasSuffix(".daf") {
+            return try await readDupArchive(source, path: path, password: password)
+        } else if DuplicatorBackup.isInstaller(lower) {
+            return (BackupInfo(path: path, format: .duplicator, suggestedName: name, problem: DuplicatorBackup.installer), nil)
         } else if [".zip", ".tar", ".tar.gz", ".tgz"].contains(where: lower.hasSuffix) {
             kind = .archive
         } else if BackupLayout.isDump(lower) {
             return (BackupInfo(path: path, format: nil, suggestedName: name, problem: "A dump has no files of the site. Choose the folder with wp-content and the dump, or a zip of both."), nil)
         } else {
-            return (BackupInfo(path: path, format: nil, suggestedName: name, problem: "Nexus cannot read this file. Choose a .zip, .tar.gz or .wpress file, or a folder."), nil)
+            return (BackupInfo(path: path, format: nil, suggestedName: name, problem: "Nexus cannot read this file. Choose a .zip, .tar.gz, .wpress or .daf file, a file of an UpdraftPlus backup, or a folder."), nil)
         }
 
         let entries: [BackupEntry]
@@ -157,17 +186,22 @@ extension NexusEngine {
             let listed = try await Self.archiveEntries(source)
             entries = listed.map(\.entry)
             archivePaths = Dictionary(listed.map { (BackupLayout.normalized($0.entry.path), $0.original) }) { first, _ in first }
+
+            if let duplicator = try await readDuplicatorZip(source, entries: entries, archivePaths: archivePaths, path: path, password: password) {
+                return duplicator
+            }
         case .wpress:
             wpressEntries = try await Self.detached { try WpressArchive.entries(source) }
             entries = wpressEntries.map { BackupEntry(path: $0.header.path, size: $0.header.size, date: $0.header.date) }
-        case .folder:
+        case .folder, .updraft, .dupArchive:
             entries = try await Self.detached { Self.folderEntries(source) }
         }
 
         let layout = kind == .wpress ? Self.wpressLayout(entries) : BackupLayout.detect(entries)
 
         guard let layout else {
-            return (BackupInfo(path: path, format: nil, suggestedName: name, problem: BackupLayout.problem), nil)
+            let updraftProblem = kind == .folder ? Self.updraftSet(inFolder: source)?.set.problem : Self.zipOfUpdraftProblem(entries)
+            return (BackupInfo(path: path, format: updraftProblem == nil ? nil : .updraftPlus, suggestedName: name, problem: updraftProblem ?? BackupLayout.problem), nil)
         }
 
         let reader = BackupFileReader(source: source, kind: kind, archivePaths: archivePaths, wpressEntries: wpressEntries)
@@ -277,6 +311,8 @@ extension NexusEngine {
             if plan.kind == .wpress {
                 try await self.activateBackupTheme(plan, wpCLI: wpCLI, context: context)
             }
+
+            try await self.turnOffBackupPlugins(wpCLI: wpCLI, context: context)
         })
 
         if context.site.git {
@@ -305,9 +341,11 @@ extension NexusEngine {
         switch plan.kind {
         case .archive:
             let command = Command(executable: URL(filePath: "/usr/bin/tar"), arguments: ["-xf", plan.source.path(percentEncoded: false), "-C", other.path(percentEncoded: false)], name: "tar")
-            try await runLogged(command, display: "tar -xf \(plan.source.lastPathComponent)", context: context)
+            try await runLogged(command, display: "tar -xf \(plan.source.lastPathComponent)", context: context, input: plan.password.map(Self.tarInput))
 
-            if root.isEmpty {
+            if let duplicator = plan.duplicator {
+                try Self.moveDuplicatorSite(duplicator, from: other, to: project)
+            } else if root.isEmpty {
                 let kept = Set(plan.layout.dumps.compactMap { $0.split(separator: "/").first.map(String.init) } + ["meta.json", "studio.json", "local-site.json"])
                 try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
 
@@ -329,6 +367,10 @@ extension NexusEngine {
             try await Self.detached {
                 try Self.copyFolder(source, to: project, skipping: skipped)
             }
+        case .updraft:
+            try await unpackUpdraft(plan, context: context, other: other)
+        case .dupArchive:
+            try await unpackDupArchive(plan, context: context, other: other)
         }
     }
 
@@ -379,7 +421,9 @@ extension NexusEngine {
         switch plan.kind {
         case .folder:
             return plan.source.appending(path: dump)
-        case .wpress:
+        case .updraft:
+            return plan.updraft?.database?.isEncrypted == true ? other.appending(path: decryptedName(dump)) : plan.source.appending(path: dump)
+        case .wpress, .dupArchive:
             return other.appending(path: dump)
         case .archive:
             if !plan.layout.siteRoot.isEmpty, let inSite = pathInSite(dump, root: plan.layout.siteRoot) {
@@ -398,6 +442,15 @@ extension NexusEngine {
         return dump.hasPrefix(root + "/") ? String(dump.dropFirst(root.count + 1)) : nil
     }
 
+    // The dumps in their order, as one text. A line end between two files keeps the first line of the
+    // second one apart from the last line of the first one. Duplicator does not name the character set of
+    // its texts in the dump.
+    static func dumpReader(_ files: [String], characterSet: String?) -> Command {
+        let start = characterSet.map { "SET NAMES \($0);\n" } ?? ""
+        let script = #"printf %s "$1"; shift; for f in "$@"; do case "$f" in *.gz|*.GZ) /usr/bin/gzip -dc "$f" || exit 1;; *) /bin/cat "$f" || exit 1;; esac; [ $# -eq 1 ] || echo; done"#
+        return Command(executable: URL(filePath: "/bin/sh"), arguments: ["-c", script, "reader", start] + files, name: "the dump")
+    }
+
     private func importDump(_ plan: SiteBackupPlan, into database: NewSiteDatabase, context: NewSiteContext, other: URL) async throws {
         let files = plan.layout.dumps.map { Self.dumpFile($0, plan: plan, project: context.project, other: other).path(percentEncoded: false) }
 
@@ -413,11 +466,7 @@ extension NexusEngine {
         let (tools, client, work) = try await runningClient(database.instance.id)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let reader = Command(
-            executable: URL(filePath: "/bin/sh"),
-            arguments: ["-c", #"for f in "$@"; do case "$f" in *.gz|*.GZ) /usr/bin/gzip -dc "$f" || exit 1;; *) /bin/cat "$f" || exit 1;; esac; done"#, "reader"] + files,
-            name: "the dump"
-        )
+        let reader = Self.dumpReader(files, characterSet: plan.duplicator?.description.characterSet)
         let prefix = plan.replacesPrefix ? plan.prefix ?? "wp_" : nil
         let restore = client.loadCommand(into: database.name, filter: Self.importFilter(prefix: prefix, toMySQL: tools.kind == .mysql), session: Self.importSession)
 
@@ -439,6 +488,10 @@ extension NexusEngine {
         }
 
         Self.appendToLog("$ \(tools.client.lastPathComponent) \(database.name) < \(plan.layout.dumps.joined(separator: " "))\n", context.log)
+
+        if plan.duplicator?.description.hasTriggers == true {
+            context.notes.add("The database of the live site has triggers. Duplicator does not put them in its backup, so this copy has none.")
+        }
 
         guard var loader = importLoader(on: client, work: work) else {
             try await DumpEnd.pipe(reader, into: restore, observer: observer())
@@ -504,6 +557,7 @@ extension NexusEngine {
 
         // WP-CLI prints the new value after a change. --quiet keeps the password out of the log.
         try await runWP(["config", "set", "DB_PASSWORD", database.account.password, "--type=constant", "--quiet", path], wpCLI: wpCLI, context: context, display: "wp config set DB_PASSWORD … --type=constant --quiet")
+        try await removeServerConstants(wpCLI: wpCLI, context: context)
 
         guard let prefix = plan.prefix else {
             Self.appendToLog("The dump has no options table. So table_prefix of wp-config.php stays.\n", context.log)
@@ -717,7 +771,8 @@ struct BackupFileReader: Sendable {
             }
 
             try await ProcessStream.read(commands, maximumBytes: maximumBytes, handle)
-        case .folder:
+        // Nexus reads the backups of UpdraftPlus and Duplicator in its own way, without this reader.
+        case .folder, .updraft, .dupArchive:
             let file = source.appending(path: path)
 
             if compressed {

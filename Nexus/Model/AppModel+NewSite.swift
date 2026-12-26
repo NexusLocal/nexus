@@ -64,8 +64,8 @@ extension AppModel {
     }
 
     // The answer to the import sheet before an import: what nexusd found in the backup.
-    func inspectBackup(_ backup: URL) async -> Result<BackupInfo, ImportProblem> {
-        switch await outcome(of: .inspectBackup(path: backup.path(percentEncoded: false))) {
+    func inspectBackup(_ backup: URL, password: String) async -> Result<BackupInfo, ImportProblem> {
+        switch await outcome(of: .inspectBackup(path: backup.path(percentEncoded: false), password: password.isEmpty ? nil : password)) {
         case .answer(.backup(let info)):
             .success(info)
         case .failure(let message):

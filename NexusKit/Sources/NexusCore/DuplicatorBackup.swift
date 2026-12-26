@@ -17,6 +17,7 @@ public struct DuplicatorBackup: Sendable, Equatable {
     public static let onlyFiles = "This backup has no database. Make a full backup in Duplicator."
     public static let earlierBackup = "This backup leaves out tables that are in an earlier backup. Make a full backup in Duplicator."
     public static let partOfNetwork = "This backup has only a part of a WordPress network. Make a backup of the whole network."
+    public static let network = "This is a backup of a WordPress network. Nexus cannot import a network from Duplicator yet."
     public static let otherFolders = "This site keeps WordPress or wp-content in a folder of its own. Nexus cannot import that."
     public static let damaged = "The backup is damaged or not complete. Download it again."
 
@@ -61,6 +62,10 @@ public struct DuplicatorBackup: Sendable, Equatable {
             return .problem(partOfNetwork)
         }
 
+        guard !description.isNetwork else {
+            return .problem(network)
+        }
+
         let inFolder = paths.filter { $0.hasPrefix("\(folder)/") }
         let dumps: [String]
 
@@ -94,7 +99,7 @@ public struct DuplicatorBackup: Sendable, Equatable {
             description: description,
             dumps: dumps,
             config: original("source_site_wpconfig", /dup-wp-config-arc__[^\/]+\.txt/),
-            htaccess: original(".htaccess", /\.htaccess__[^\/]+/),
+            htaccess: original("source_site_htaccess", /\.htaccess__[^\/]+/),
             hasCore: hasCore
         ))
     }
@@ -116,6 +121,7 @@ public struct DuplicatorDescription: Sendable, Equatable {
     public let characterSet: String
     public let hasOnlyDatabase: Bool
     public let hasPartOfNetwork: Bool
+    public let isNetwork: Bool
     public let dumpFiles: [String]
     public let hasTriggers: Bool
 
@@ -146,6 +152,7 @@ public struct DuplicatorDescription: Sendable, Equatable {
         characterSet = Self.connectionCharacterSet(text((defines?["DB_CHARSET"] as? [String: Any])?["value"]))
         hasOnlyDatabase = isOn(values["exportOnlyDB"]) || !components.isEmpty && Set(components).isSubset(of: ["package_component_db"])
         hasPartOfNetwork = isOn(values["mu_is_filtered"])
+        isNetwork = isOn(values["mu_mode"]) || isOn(wordPress?["is_multisite"])
         dumpFiles = (database?["dumpFiles"] as? [Any] ?? []).compactMap { $0 as? String }
         hasTriggers = (database?["triggerList"] as? [Any])?.isEmpty == false || (database?["triggerList"] as? [String: Any])?.isEmpty == false
     }

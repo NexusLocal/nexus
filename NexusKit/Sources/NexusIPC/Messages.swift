@@ -1297,14 +1297,17 @@ public struct CreatedSite: Codable, Sendable, Equatable {
     public let message: String
     public let adminUser: String?
     public let adminPassword: String?
+    // The names of the backup plugins that Nexus turned off in a site from a backup.
+    public let pluginsOff: [String]?
 
-    public init(host: String, url: String, folder: String, message: String, adminUser: String? = nil, adminPassword: String? = nil) {
+    public init(host: String, url: String, folder: String, message: String, adminUser: String? = nil, adminPassword: String? = nil, pluginsOff: [String]? = nil) {
         self.host = host
         self.url = url
         self.folder = folder
         self.message = message
         self.adminUser = adminUser
         self.adminPassword = adminPassword
+        self.pluginsOff = pluginsOff
     }
 }
 
@@ -1384,8 +1387,9 @@ public enum NexusRequest: Codable, Sendable, Equatable {
     // that task made goes.
     case removeSiteLeftovers(id: String)
     // A backup of WordPress (3f). The answer to inspect is backup, and an import answers as
-    // createSite does.
-    case inspectBackup(path: String)
+    // createSite does. nexusd checks the password of UpdraftPlus and Duplicator, because the prefix and
+    // the URL of the site are encrypted too.
+    case inspectBackup(path: String, password: String? = nil)
     case importSite(SiteImport)
     case removeSite(host: String)
     case editSite(host: String, change: SiteChange)

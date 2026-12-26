@@ -60,6 +60,11 @@ public struct UpdraftSet: Sendable, Equatable {
             .sorted { $0.time == $1.time ? $0.files[0].name < $1.files[0].name : $0.time > $1.time }
     }
 
+    // A site can also have files of UpdraftPlus at its root. Then it is a site and not a backup.
+    public static func isBackupFolder(_ names: [String]) -> Bool {
+        names.contains { UpdraftFile(name: $0) != nil } && !names.contains("wp-content")
+    }
+
     // The backup of the chosen file, or the newest complete one of the folder.
     public static func choose(from names: [String], chosen: String?) -> (set: UpdraftSet, others: Int)? {
         let sets = sets(in: names)

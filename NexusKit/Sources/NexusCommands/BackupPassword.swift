@@ -3,16 +3,16 @@ import Darwin
 import Foundation
 import NexusCore
 
-// The password of a .wpress backup for nexus import. The terminal does not show it.
+// The password of a backup for nexus import. The terminal does not show it.
 enum BackupPassword {
     static let prompt = "Password of the backup: "
     static let noTerminal = "This backup has a password. Run the command in a terminal, or give the password with --password-stdin."
 
-    static func ask(signature: String, fromInput: Bool) throws -> String {
+    static func ask(fromInput: Bool, isRight: (String) async throws -> Bool) async throws -> String {
         if fromInput {
             let password = Self.fromInput(FileHandle.standardInput.readDataToEndOfFile())
 
-            guard WpressCipher.isPassword(password, of: signature) else {
+            guard try await isRight(password) else {
                 try fail(BackupText.wrongPassword)
             }
 
@@ -30,7 +30,7 @@ enum BackupPassword {
                 try fail(noTerminal)
             }
 
-            if WpressCipher.isPassword(password, of: signature) {
+            if try await isRight(password) {
                 return password
             }
 

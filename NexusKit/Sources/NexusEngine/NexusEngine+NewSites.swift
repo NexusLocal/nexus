@@ -219,7 +219,8 @@ extension NexusEngine {
         }
 
         if backup != nil {
-            return CreatedSite(host: host, url: context.url, folder: final.path(percentEncoded: false), message: "\(context.url) shows the site of the backup. \(context.notes.text)")
+            let pluginsOff = context.notes.pluginsOff
+            return CreatedSite(host: host, url: context.url, folder: final.path(percentEncoded: false), message: "\(context.url) shows the site of the backup. \(context.notes.text)", pluginsOff: pluginsOff.isEmpty ? nil : pluginsOff)
         }
 
         let wordPress = site.template == .wordpress

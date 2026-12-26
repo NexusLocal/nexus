@@ -7,6 +7,8 @@ public enum BackupFormat: String, Codable, Sendable {
     case jetpack
     case studio
     case wpress
+    case updraftPlus = "updraft_plus"
+    case duplicator
     case folder
 
     public var displayName: String {
@@ -16,9 +18,19 @@ public enum BackupFormat: String, Codable, Sendable {
         case .jetpack: "Jetpack backup"
         case .studio: "Export of Studio"
         case .wpress: "All-in-One WP Migration"
+        case .updraftPlus: "UpdraftPlus"
+        case .duplicator: "Duplicator"
         case .folder: "Folder with a dump"
         }
     }
+}
+
+// The password of a backup of UpdraftPlus or Duplicator, after nexusd tried it. The prefix and the URL
+// are encrypted too, so nexusd knows them only with the right password.
+public enum BackupPasswordCheck: String, Codable, Sendable {
+    case needed
+    case wrong
+    case right
 }
 
 // The compression of a .wpress file. An extension of All-in-One WP Migration adds it.
@@ -44,10 +56,16 @@ public struct BackupInfo: Codable, Sendable, Equatable {
     // import check a password with it. It is in plain text in the backup, so it is not a secret.
     public let passwordSignature: String?
     public let compression: BackupCompression?
+    // nil for a backup of UpdraftPlus or Duplicator without a password.
+    public let passwordCheck: BackupPasswordCheck?
+    // The files of a backup of UpdraftPlus, for example "Plugins, themes, uploads and others".
+    public let parts: String?
+    // The other backups of UpdraftPlus in the chosen folder.
+    public let otherBackups: Int?
     public let suggestedName: String
     public let problem: String?
 
-    public init(path: String, format: BackupFormat?, wordPressVersion: String? = nil, hasCore: Bool = false, dump: String? = nil, dumpBytes: Int64? = nil, dumpDate: Date? = nil, tablePrefix: String? = nil, siteURL: String? = nil, passwordSignature: String? = nil, compression: BackupCompression? = nil, suggestedName: String, problem: String? = nil) {
+    public init(path: String, format: BackupFormat?, wordPressVersion: String? = nil, hasCore: Bool = false, dump: String? = nil, dumpBytes: Int64? = nil, dumpDate: Date? = nil, tablePrefix: String? = nil, siteURL: String? = nil, passwordSignature: String? = nil, compression: BackupCompression? = nil, passwordCheck: BackupPasswordCheck? = nil, parts: String? = nil, otherBackups: Int? = nil, suggestedName: String, problem: String? = nil) {
         self.path = path
         self.format = format
         self.wordPressVersion = wordPressVersion
@@ -59,8 +77,20 @@ public struct BackupInfo: Codable, Sendable, Equatable {
         self.siteURL = siteURL
         self.passwordSignature = passwordSignature
         self.compression = compression
+        self.passwordCheck = passwordCheck
+        self.parts = parts
+        self.otherBackups = otherBackups
         self.suggestedName = suggestedName
         self.problem = problem
+    }
+
+    public var hasPassword: Bool {
+        passwordSignature != nil || passwordCheck != nil
+    }
+
+    // Without the right password, nexusd knows only the format.
+    public var isLocked: Bool {
+        passwordCheck == .needed || passwordCheck == .wrong
     }
 }
 
@@ -70,7 +100,7 @@ public struct SiteImport: Codable, Sendable, Equatable {
     public var parent: String
     public var database: String?
     public var git: Bool
-    // The password of a .wpress file. Only the request has it. nexusd never writes it.
+    // The password of the backup. Only the request has it. nexusd never writes it.
     public var password: String?
 
     public init(backup: String, name: String, parent: String, database: String? = nil, git: Bool = true, password: String? = nil) {
@@ -182,13 +212,55 @@ public enum BackupText {
         }
 
         let details = [
-            info.passwordSignature.map { _ in "with a password" },
+            info.hasPassword ? "with a password" : nil,
             info.compression.map { "compressed with \($0.rawValue)" },
         ].compactMap { $0 }
 
         return details.isEmpty ? format.displayName : "\(format.displayName), \(details.joined(separator: " and "))"
     }
 
+    // The dump of Duplicator has a name that says nothing, so only its size counts. The dump of a Local
+    // site folder can be older than the site.
+    public static func dump(_ info: BackupInfo) -> String? {
+        let size = info.dumpBytes.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }
+        let date = info.format == .localSiteFolder ? info.dumpDate.map { $0.formatted(.dateTime.day().month(.wide).locale(english)) } : nil
+        let texts = [info.dump, size, date].compactMap { $0 }
+        return texts.isEmpty ? nil : texts.joined(separator: ", ")
+    }
+
+    // For example 24 December 2026, 03:10. Only a backup of UpdraftPlus has its date in its names.
+    public static func date(_ info: BackupInfo) -> String? {
+        guard info.format == .updraftPlus, let date = info.dumpDate else {
+            return nil
+        }
+
+        return "\(date.formatted(.dateTime.day().month(.wide).year().locale(english))), \(date.formatted(.dateTime.hour().minute().locale(english)))"
+    }
+
+    public static func otherBackups(_ info: BackupInfo) -> String? {
+        guard let count = info.otherBackups, count > 0 else {
+            return nil
+        }
+
+        return count == 1
+            ? "This folder has 1 other backup too. To import it, choose its file that ends in -db.gz."
+            : "This folder has \(count) other backups too. To import one of them, choose its file that ends in -db.gz."
+    }
+
+    public static func pluginsOff(_ names: [String]) -> String {
+        "\(EnglishList.joined(names)) \(names.count == 1 ? "is" : "are") off"
+    }
+
+    public static func whyPluginsOff(_ names: [String]) -> String {
+        let plugin = names.count == 1 ? "the plugin" : "these plugins"
+        return "The database has the schedule and the login for the backups of the live site. With \(plugin) on, this copy could upload its own backups there and delete old ones. You can turn \(plugin) on again in wp-admin."
+    }
+
+    private static let english = Locale(identifier: "en_GB")
+
+    public static let olderDump = "Local writes this dump when the site stops. So it can be older than the site. For a current copy, use Export in Local."
+    public static let otherFiles = "Nexus takes the other files of this backup from the same folder."
+    public static let locked = "The table prefix and the site URL are encrypted too. Nexus shows them after the right password."
     public static let wrongPassword = "This is not the password of the backup."
     public static let needsPassword = "This backup has a password. Type the password of the backup."
 }

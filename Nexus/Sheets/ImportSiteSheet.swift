@@ -7,7 +7,7 @@ import SwiftUI
 // "· Done". nexusd reads the backup first, and the sheet shows what it found. The steps, a failure
 // and Stop are the ones of a new site.
 struct ImportSiteForm: View {
-    static let formats = "A zip of Local, Jetpack or Studio, a .wpress file of All-in-One WP Migration, or a folder with the files of WordPress and a .sql or .sql.gz dump."
+    static let formats = "A zip of Local, Jetpack or Studio, a .wpress file of All-in-One WP Migration, the files of UpdraftPlus, an archive of Duplicator, or a folder with the files of WordPress and a .sql or .sql.gz dump."
 
     @Environment(AppModel.self) private var model
     @AppStorage("newSiteFolder") private var savedFolder = ""
@@ -24,6 +24,8 @@ struct ImportSiteForm: View {
     @State private var git = true
     @State private var password = ""
     @State private var typedPassword = ""
+    // The password that nexusd tried on a backup of UpdraftPlus or Duplicator.
+    @State private var checkedPassword = ""
     @State private var errorReport: ErrorReport?
 
     let refusal: String?
@@ -71,7 +73,11 @@ struct ImportSiteForm: View {
                             .foregroundStyle(Color.redText)
                     } else if reading {
                         Text("Nexus reads the backup…")
-                    } else if info == nil {
+                    } else if let info {
+                        if info.format == .updraftPlus, info.otherBackups == nil {
+                            Text(BackupText.otherFiles)
+                        }
+                    } else {
                         Text(backup == nil ? "\(Self.formats) You can also drop it on the Overview." : Self.formats)
                     }
                 }
@@ -121,18 +127,12 @@ struct ImportSiteForm: View {
     private func foundSection(_ info: BackupInfo) -> some View {
         Section {
             LabeledContent("Format", value: BackupText.format(info))
-            LabeledContent("WordPress", value: BackupText.wordPress(info))
-            LabeledContent("Dump") {
-                Text(dumpText(info))
-                    .rowValue(.middle)
-            }
-            LabeledContent("Table prefix", value: info.format == .wpress ? "SERVMASK_PREFIX, Nexus uses \(info.tablePrefix ?? "wp_")" : info.tablePrefix ?? "As in wp-config.php")
-            LabeledContent("Site URL") {
-                Text(info.siteURL ?? "Unknown")
-                    .rowValue(.middle)
+
+            if !info.isLocked {
+                detailRows(info)
             }
 
-            if info.passwordSignature != nil {
+            if info.hasPassword {
                 LabeledContent("Password") {
                     SecureField("Password", text: $password)
                         .labelsHidden()
@@ -144,6 +144,7 @@ struct ImportSiteForm: View {
 
                             if !Task.isCancelled {
                                 typedPassword = password
+                                await checkPassword()
                             }
                         }
                 }
@@ -156,10 +157,37 @@ struct ImportSiteForm: View {
                     .foregroundStyle(Color.redText)
             } else if info.passwordSignature != nil {
                 Text("All-in-One WP Migration protected this backup with a password. Nexus checks the password while you type. \"Import site\" works after the right password.")
+            } else if info.isLocked {
+                Text(BackupText.locked)
             } else if info.format == .localSiteFolder {
-                Text("Local writes this dump when the site stops. So it can be older than the site. For a current copy, use Export in Local.")
+                Text(BackupText.olderDump)
                     .foregroundStyle(Color.orangeText)
+            } else if let others = BackupText.otherBackups(info) {
+                Text(others)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func detailRows(_ info: BackupInfo) -> some View {
+        if let date = BackupText.date(info) {
+            LabeledContent("Date", value: date)
+        }
+
+        LabeledContent("WordPress", value: BackupText.wordPress(info))
+
+        if let parts = info.parts {
+            LabeledContent("Files", value: parts)
+        }
+
+        LabeledContent("Dump") {
+            Text(BackupText.dump(info) ?? "")
+                .rowValue(.middle)
+        }
+        LabeledContent("Table prefix", value: info.format == .wpress ? "SERVMASK_PREFIX, Nexus uses \(info.tablePrefix ?? "wp_")" : info.tablePrefix ?? "As in wp-config.php")
+        LabeledContent("Site URL") {
+            Text(info.siteURL ?? "Unknown")
+                .rowValue(.middle)
         }
     }
 
@@ -193,12 +221,6 @@ struct ImportSiteForm: View {
         }
     }
 
-    private func dumpText(_ info: BackupInfo) -> String {
-        let size = info.dumpBytes.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }
-        let date = info.format == .localSiteFolder ? info.dumpDate.map { $0.formatted(.dateTime.day().month(.wide)) } : nil
-        return ([info.dump] + [size, date]).compactMap { $0 }.joined(separator: ", ")
-    }
-
     private func footer(_ info: BackupInfo) -> String {
         let siteName = name.isEmpty ? info.suggestedName : name
         let place = folder.map { shortPath($0.appending(path: siteName)) } ?? siteName
@@ -223,6 +245,10 @@ struct ImportSiteForm: View {
     }
 
     private var passwordIsRight: Bool {
+        if let check = info?.passwordCheck {
+            return check == .right && password == checkedPassword
+        }
+
         guard let signature = info?.passwordSignature else {
             return true
         }
@@ -233,7 +259,19 @@ struct ImportSiteForm: View {
     // The red text waits until the user stops typing. Else it shows after each letter of the right
     // password.
     private var passwordIsWrong: Bool {
-        !password.isEmpty && password == typedPassword && !passwordIsRight
+        if let check = info?.passwordCheck {
+            return check == .wrong && !password.isEmpty && password == checkedPassword
+        }
+
+        return !password.isEmpty && password == typedPassword && !passwordIsRight
+    }
+
+    // nexusd checks the password of UpdraftPlus and Duplicator, and the app checks the one of a
+    // .wpress file. A check that stopped because of a new letter leaves reading on.
+    private func checkPassword() async {
+        if info?.passwordCheck != nil, password != checkedPassword || reading {
+            await read()
+        }
     }
 
     private func read() async {
@@ -244,14 +282,17 @@ struct ImportSiteForm: View {
         reading = true
         problem = nil
 
-        let answer = await model.inspectBackup(backup)
+        let tried = password
+        let answer = await model.inspectBackup(backup, password: tried)
 
-        // The answer about an older choice comes after the choice of another backup.
+        // The answer about an older choice comes after the choice of another backup, or after a change
+        // of the password. The next check of the password starts with a new read.
         guard !Task.isCancelled else {
             return
         }
 
         reading = false
+        checkedPassword = tried
 
         switch answer {
         case .success(let found):
@@ -292,6 +333,7 @@ struct ImportSiteForm: View {
         name = ""
         password = ""
         typedPassword = ""
+        checkedPassword = ""
         info = nil
         problem = nil
         backup = chosen
@@ -319,7 +361,7 @@ struct ImportSiteForm: View {
         }
 
         savedFolder = folder.path(percentEncoded: false)
-        model.startImport(SiteImport(backup: backup.path(percentEncoded: false), name: name.isEmpty ? info.suggestedName : name, parent: folder.path(percentEncoded: false), database: database, git: git, password: info.passwordSignature == nil ? nil : password), format: info.format)
+        model.startImport(SiteImport(backup: backup.path(percentEncoded: false), name: name.isEmpty ? info.suggestedName : name, parent: folder.path(percentEncoded: false), database: database, git: git, password: info.hasPassword ? password : nil), format: info.format)
     }
 }
 
@@ -351,6 +393,14 @@ struct ImportDoneView: View {
                     }
                 } footer: {
                     Text("Log in with an account of the original site. wp-admin can send a new password to the inbox of Nexus.")
+                }
+
+                if let plugins = created.pluginsOff {
+                    Section {
+                        LabeledContent("Backups", value: BackupText.pluginsOff(plugins))
+                    } footer: {
+                        Text(BackupText.whyPluginsOff(plugins))
+                    }
                 }
 
                 if let site = model.site(created.host) {

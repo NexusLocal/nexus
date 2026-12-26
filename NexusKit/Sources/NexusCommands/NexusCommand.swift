@@ -1737,12 +1737,12 @@ struct New: AsyncParsableCommand {
 struct Import: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Makes a WordPress site from a backup, or moves your sites from Herd, Valet or Local, for example: nexus import ~/Downloads/foo.wpress, or: nexus import herd")
 
-    @Argument(help: "A zip of Local, Jetpack or Studio, a .wpress file, or a folder with wp-content and a .sql or .sql.gz dump. Or herd, valet or local for the move from that app.") var backup: String
+    @Argument(help: "A zip of Local, Jetpack or Studio, a .wpress file, the folder or one file of an UpdraftPlus backup, an archive of Duplicator, or a folder with wp-content and a .sql or .sql.gz dump. Or herd, valet or local for the move from that app.") var backup: String
     @Option(help: "The name of the site. The default comes from the name of the backup.") var name: String?
     @Option(help: "The folder that gets the new site. The default is the current folder.") var folder: String = "."
     @Option(help: "The database instance, for example mysql-8.4. The default is MySQL 8.4 or the newest MySQL that runs.") var database: String?
     @Flag(inversion: .prefixedNo, help: "Makes a git repository with a first commit. It ignores wp-config.php and the uploads.") var git = true
-    @Flag(help: "Reads the password of a .wpress backup from the input. Without it, the command asks for the password.") var passwordStdin = false
+    @Flag(help: "Reads the password of the backup from the input. Without it, the command asks for the password.") var passwordStdin = false
     @Flag(help: "The move from Herd, Valet or Local starts without a question.") var yes = false
 
     func run() async throws {
@@ -1755,33 +1755,24 @@ struct Import: AsyncParsableCommand {
             return
         }
 
-        let inspected = try await send(.inspectBackup(path: path))
+        var info = try await inspected(path, password: nil)
+        var password: String?
 
-        guard case .backup(let info) = inspected else {
-            try finish(inspected)
-            return
+        print(Self.found(info).joined(separator: "\n"))
+
+        if info.isLocked {
+            password = try await BackupPassword.ask(fromInput: passwordStdin) { typed in
+                info = try await inspected(path, password: typed)
+                return !info.isLocked
+            }
+
+            print(Self.found(info).dropFirst().joined(separator: "\n"))
         }
 
-        if let problem = info.problem {
-            FileHandle.standardError.write(Data("\(problem)\n".utf8))
-            throw ExitCode.failure
+        if let signature = info.passwordSignature {
+            password = try await BackupPassword.ask(fromInput: passwordStdin) { WpressCipher.isPassword($0, of: signature) }
         }
 
-        let found = [
-            info.format == nil ? nil : "Format: \(BackupText.format(info))",
-            "WordPress: \(BackupText.wordPress(info))",
-            info.dump.map { "Dump: \($0)" },
-            "Table prefix: \(info.tablePrefix ?? "as in wp-config.php")",
-            info.siteURL.map { "Site URL: \($0)" },
-        ].compactMap { $0 }
-
-        print(found.joined(separator: "\n"))
-
-        if info.format == .localSiteFolder {
-            print("Local writes this dump when the site stops. So it can be older than the site. For a current copy, use Export in Local.")
-        }
-
-        let password = try info.passwordSignature.map { try BackupPassword.ask(signature: $0, fromInput: passwordStdin) }
         let siteName = name ?? info.suggestedName
         print("Nexus imports the site as \(siteName). This can take some minutes. The log is \(NexusPaths.standard.log("new-site-\(siteName)").path(percentEncoded: false))")
         let response = try await send(.importSite(SiteImport(backup: path, name: siteName, parent: absolutePath(folder), database: database, git: git, password: password)))
@@ -1789,11 +1780,49 @@ struct Import: AsyncParsableCommand {
         switch response {
         case .siteCreated(let created):
             print(created.message)
+
+            if let plugins = created.pluginsOff {
+                print("\(BackupText.pluginsOff(plugins)). \(BackupText.whyPluginsOff(plugins))")
+            }
         case .siteNotCreated(let failure):
             New.reportFailure(failure)
         default:
             try finish(response)
         }
+    }
+
+    private func inspected(_ path: String, password: String?) async throws -> BackupInfo {
+        let answer = try await send(.inspectBackup(path: path, password: password))
+
+        guard case .backup(let info) = answer else {
+            try finish(answer)
+            throw ExitCode.failure
+        }
+
+        if let problem = info.problem {
+            FileHandle.standardError.write(Data("\(problem)\n".utf8))
+            throw ExitCode.failure
+        }
+
+        return info
+    }
+
+    static func found(_ info: BackupInfo) -> [String] {
+        guard !info.isLocked else {
+            return ["Format: \(BackupText.format(info))"]
+        }
+
+        return [
+            info.format == nil ? nil : "Format: \(BackupText.format(info))",
+            BackupText.date(info).map { "Date: \($0)" },
+            "WordPress: \(BackupText.wordPress(info))",
+            info.parts.map { "Files: \($0)" },
+            BackupText.dump(info).map { "Dump: \($0)" },
+            "Table prefix: \(info.tablePrefix ?? "as in wp-config.php")",
+            info.siteURL.map { "Site URL: \($0)" },
+            info.format == .localSiteFolder ? BackupText.olderDump : nil,
+            BackupText.otherBackups(info),
+        ].compactMap { $0 }
     }
 }
 

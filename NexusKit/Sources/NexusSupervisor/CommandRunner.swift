@@ -59,8 +59,10 @@ public enum CommandError: Error, Equatable, CustomStringConvertible {
 // output cannot block. A program runs on its own process, and the caller waits without a
 // blocked thread. A cancelled task stops its programs and gets a CancellationError.
 public enum CommandRunner {
+    // input goes to the standard input of the program, for example a password that must not be in the
+    // arguments.
     @discardableResult
-    public static func run(_ command: Command) async throws -> CommandOutput {
+    public static func run(_ command: Command, input: Data? = nil) async throws -> CommandOutput {
         let output = try OutputFile()
         let errors = try OutputFile()
         defer {
@@ -69,11 +71,10 @@ public enum CommandRunner {
         }
 
         let process = try makeProcess(command)
-        process.standardInput = FileHandle.nullDevice
         process.standardOutput = output.handle
         process.standardError = errors.handle
 
-        let exit = try start(process)
+        let exit = try start(process, input: input)
         let end = await withTaskCancellationHandler {
             await exit.wait()
         } onCancel: {
@@ -92,8 +93,6 @@ public enum CommandRunner {
 
     // For a program whose output the user reads while it runs, such as a tool that makes a new
     // site. Both outputs go to the end of the log file, in the order that the program writes them.
-    // input goes to the standard input of the program, for example a password that must not be in
-    // the arguments.
     public static func run(_ command: Command, appendingTo log: URL, input: Data? = nil) async throws {
         let handle = try FileHandle(forWritingTo: log)
         defer { try? handle.close() }
@@ -103,19 +102,7 @@ public enum CommandRunner {
         process.standardOutput = handle
         process.standardError = handle
 
-        let inputPipe = input.map { _ in Pipe() }
-        process.standardInput = inputPipe ?? FileHandle.nullDevice
-
-        let exit = try start(process)
-
-        // A program that ends before it reads its input closes the pipe. The write then fails with
-        // an error and not with a SIGPIPE that ends nexusd.
-        if let input, let inputPipe {
-            _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-            try? inputPipe.fileHandleForWriting.write(contentsOf: input)
-            try? inputPipe.fileHandleForWriting.close()
-        }
-
+        let exit = try start(process, input: input)
         let end = await withTaskCancellationHandler {
             await exit.wait()
         } onCancel: {
@@ -225,6 +212,24 @@ public enum CommandRunner {
         let exit = ExitStatus()
         process.terminationHandler = { exit.finish(ProcessEnd(reason: $0.terminationReason, status: $0.terminationStatus)) }
         try ProcessLaunch.run(process)
+        return exit
+    }
+
+    // A program that ends before it reads its input closes the pipe. The write then fails with an
+    // error and not with a SIGPIPE that ends nexusd.
+    private static func start(_ process: Process, input: Data?) throws -> ExitStatus {
+        guard let input else {
+            process.standardInput = FileHandle.nullDevice
+            return try start(process)
+        }
+
+        let pipe = Pipe()
+        process.standardInput = pipe
+        let exit = try start(process)
+
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try? pipe.fileHandleForWriting.write(contentsOf: input)
+        try? pipe.fileHandleForWriting.close()
         return exit
     }
 
