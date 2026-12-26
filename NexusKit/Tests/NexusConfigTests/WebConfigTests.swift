@@ -647,6 +647,16 @@ struct WebConfigTests {
         #expect(PHPConfig.defaultExtensions.contains("pcov"))
     }
 
+    @Test func swooleIsOffAndLoadsWithoutItsShortNames() throws {
+        let ini = try PHPConfig.nexusIni(extensionDirectory: URL(filePath: "/ext"), extensions: ["swoole"])
+
+        #expect(ini.contains("extension = swoole\nswoole.use_shortname = Off\n"))
+        #expect(try !PHPConfig.nexusIni(extensionDirectory: URL(filePath: "/ext"), extensions: ["tidy"]).contains("swoole"))
+        #expect(PHPConfig.packageExtensions.contains("swoole"))
+        #expect(!PHPConfig.defaultExtensions.contains("swoole"))
+        #expect(ToggleHelp.phpExtensionNotAvailable("swoole", line: "8.6") == "Not yet available for PHP 8.6. A package update adds it when Swoole supports PHP 8.6.")
+    }
+
     @Test func theFPMPoolListensOnASocketThatOnlyTheUserCanUse() throws {
         let config = try PHPConfig.fpmConfig(socket: URL(filePath: "/Nexus/run/php-8.5.sock"), pidFile: URL(filePath: "/Nexus/run/php-8.5.pid"))
 

@@ -15,7 +15,7 @@ public enum PHPConfig {
     // The shared extensions of the PHP packages of Nexus. A PHP version without one of them shows
     // its switch as locked, for example a new PHP version before a release of Xdebug supports it.
     // opcache is not in the list, because PHP 8.5 and newer have it built in.
-    public static let packageExtensions: Set<String> = ["apcu", "gmp", "igbinary", "imagick", "mailparse", "memcached", "mongodb", "pcov", "pdo_pgsql", "pdo_sqlsrv", "pgsql", "redis", "sqlsrv", "tidy", "xdebug", "yaml"]
+    public static let packageExtensions: Set<String> = ["apcu", "gmp", "igbinary", "imagick", "mailparse", "memcached", "mongodb", "pcov", "pdo_pgsql", "pdo_sqlsrv", "pgsql", "redis", "sqlsrv", "swoole", "tidy", "xdebug", "yaml"]
 
     public static let nexusIniName = "00-nexus.ini"
     public static let customIniName = "99-custom.ini"
@@ -319,6 +319,11 @@ public enum PHPConfig {
 
         if extensions.contains("pcov") {
             lines.append("pcov.enabled = 0")
+        }
+
+        // The short names of Swoole have a global function defer(), and Laravel has one too.
+        if extensions.contains("swoole") {
+            lines.append("swoole.use_shortname = Off")
         }
 
         if xdebugSettings {

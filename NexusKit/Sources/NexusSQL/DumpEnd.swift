@@ -6,6 +6,9 @@ import Synchronization
 public final class DumpEnd: Sendable {
     public static let startSize = 4000
     public static let mysqlLine = "Dump completed"
+    // Duplicator, the backup plugin of WordPress, writes its own dump.
+    static let duplicatorStart = "/* DUPLICATOR"
+    static let duplicatorLine = "DUPLICATOR_MYSQLDUMP_EOF"
     private static let endSize = 64 << 10
 
     private static let tools = [
@@ -13,6 +16,7 @@ public final class DumpEnd: Sendable {
         (start: "-- PostgreSQL database cluster dump\n", line: "PostgreSQL database cluster dump complete"),
         (start: "-- MySQL dump ", line: mysqlLine),
         (start: "-- MariaDB dump ", line: mysqlLine),
+        (start: duplicatorStart, line: duplicatorLine),
     ]
 
     private struct Part {

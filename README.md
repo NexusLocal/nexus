@@ -422,6 +422,9 @@ The packages of PHP also have `sqlsrv` and `pdo_sqlsrv` for Microsoft SQL Server
 PHP screen. They need the ODBC driver of Microsoft:
 `brew install microsoft/mssql-release/msodbcsql18`.
 
+PHP 8.2 to 8.5 also have `swoole` for Laravel Octane. Turn it on on the PHP screen and start Octane with
+`php artisan octane:start --server=swoole`. Then add a site of the type "Proxy to a port" with port 8000.
+
 ## Go back to an earlier state of a database
 
 A restore point is a copy of one database at one moment. Save one before you try something, and go

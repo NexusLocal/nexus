@@ -9,9 +9,9 @@ struct SQLScannerTests {
         }
     }
 
-    private func scan(_ text: String, counter: PlainInsert.Counter = .none, zeroGivesNumber: Bool = false) -> PlainInsert.Scan {
+    private func scan(_ text: String, counter: PlainInsert.Counter = .none, zeroGivesNumber: Bool = false, readsDoubleQuotesAsName: Bool = false) -> PlainInsert.Scan {
         Array(text.utf8).withUnsafeBufferPointer { bytes in
-            PlainInsert.scan(SQLScanner(bytes: bytes), from: 0, zeroGivesNumber: zeroGivesNumber) { _, _ in counter }
+            PlainInsert.scan(SQLScanner(bytes: bytes), from: 0, zeroGivesNumber: zeroGivesNumber, readsDoubleQuotesAsName: readsDoubleQuotesAsName) { _, _ in counter }
         }
     }
 
@@ -88,7 +88,6 @@ struct SQLScannerTests {
         "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a=1;",
         "INSERT INTO t SELECT * FROM u;",
         "INSERT INTO db.t VALUES (1);",
-        "INSERT IGNORE INTO t VALUES (1);",
         "INSERT INTO t VALUES (DEFAULT);",
         "INSERT INTO t VALUES (@a);",
         "INSERT INTO t SET a = 1;",
@@ -96,6 +95,19 @@ struct SQLScannerTests {
     ])
     func anotherInsertIsNotPlain(_ text: String) {
         #expect(scan(text) == .other)
+    }
+
+    @Test func theInsertOfDuplicatorIsPlainAndKeepsItsOrder() {
+        let text = #"INSERT IGNORE INTO `wp_options` VALUES \#n("1", "note", "caf\"é""x;"),("2","","");"#
+
+        guard case .plain(let insert) = scan(text) else {
+            Issue.record("not plain")
+            return
+        }
+
+        #expect(insert == PlainInsert(table: "wp_options", end: text.utf8.count, letsServerNumber: false, keepsFirstRow: true))
+        #expect(scan(text, readsDoubleQuotesAsName: true) == .other)
+        #expect(scan(#"INSERT INTO t VALUES ("0","x");"#, counter: .column(0), zeroGivesNumber: true) == .plain(PlainInsert(table: "t", end: 31, letsServerNumber: true, keepsFirstRow: false)))
     }
 
     @Test(arguments: ["INSERT INTO `t` VALUES (1,'a", "INSERT INTO `t` VALUES (1),(2)", "INSERT INTO `t` VALUES (12", "INS"])

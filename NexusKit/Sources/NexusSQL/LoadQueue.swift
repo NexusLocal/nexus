@@ -9,6 +9,7 @@ final class LoadTable {
     var columns: [String] = []
     var counter: String?
     var hasTrigger = false
+    var hasBinaryColumn = false
     // The statements for the indexes and the foreign keys that come after the rows.
     var lateIndexes: [[UInt8]] = []
     var lateForeignKeys: [String] = []

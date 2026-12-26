@@ -995,6 +995,7 @@ extension AppModel {
             ToggleItem(name: "mongodb", enabled: false, help: "Connects to a MongoDB server, for example a MongoDB of Nexus. mongodb/laravel-mongodb needs it."),
             ToggleItem(name: "sqlsrv", enabled: true, help: "Connects to Microsoft SQL Server with the sqlsrv_ functions. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)"),
             ToggleItem(name: "pdo_sqlsrv", enabled: true, help: "Connects PDO and Laravel to Microsoft SQL Server. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)"),
+            ToggleItem(name: "swoole", enabled: false, help: "Runs a web server in PHP that keeps your app in memory. Laravel Octane can use it."),
             ToggleItem(name: "tidy", enabled: false, help: "Repairs and cleans HTML with HTML Tidy."),
             ToggleItem(name: "xdebug", enabled: false, help: "Step debugger. Only a request that starts a debug session uses Xdebug, for example with the browser extension Xdebug helper. Other requests stay fast. nexus debug runs one command with Xdebug."),
             ToggleItem(name: "pcov", enabled: false, help: "Measures code coverage for tests. It is faster than Xdebug for coverage."),

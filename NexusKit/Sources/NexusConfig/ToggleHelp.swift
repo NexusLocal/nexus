@@ -21,6 +21,7 @@ public enum ToggleHelp {
         "pdo_sqlsrv": "the SQL Server extension",
         "redis": "PhpRedis",
         "sqlsrv": "the SQL Server extension",
+        "swoole": "Swoole",
         "xdebug": "Xdebug",
         "yaml": "the YAML extension",
     ]
@@ -48,6 +49,7 @@ public enum ToggleHelp {
         "pgsql": "Connects to PostgreSQL with the pg_ functions.",
         "redis": "Connects to Redis. Laravel uses it for the cache, sessions and queues. It needs igbinary.",
         "sqlsrv": "Connects to Microsoft SQL Server with the sqlsrv_ functions. It needs the ODBC driver of Microsoft. Install it with: \(SQLServerDriver.installCommand)",
+        "swoole": "Runs a web server in PHP that keeps your app in memory. Laravel Octane can use it.",
         "tidy": "Repairs and cleans HTML with HTML Tidy.",
         "xdebug": "Step debugger. Only a request that starts a debug session uses Xdebug, for example with the browser extension Xdebug helper. Other requests stay fast. nexus debug runs one command with Xdebug.",
         "yaml": "Reads and writes YAML.",

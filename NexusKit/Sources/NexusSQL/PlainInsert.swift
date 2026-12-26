@@ -9,6 +9,8 @@ struct PlainInsert: Equatable {
     // The server gives a number to at least one row, because the row has no AUTO_INCREMENT number of
     // its own. The order of the rows then counts.
     let letsServerNumber: Bool
+    // INSERT IGNORE keeps the first of two rows with the same key. So the order counts too.
+    let keepsFirstRow: Bool
 
     enum Scan: Equatable {
         case plain(PlainInsert)
@@ -23,8 +25,8 @@ struct PlainInsert: Equatable {
         case column(Int)
     }
 
-    static func scan(_ scanner: SQLScanner, from start: Int, zeroGivesNumber: Bool, counter: (_ table: String, _ columns: [String]?) -> Counter) -> Scan {
-        var reader = Reader(scanner: scanner, index: start, zeroGivesNumber: zeroGivesNumber)
+    static func scan(_ scanner: SQLScanner, from start: Int, zeroGivesNumber: Bool, readsDoubleQuotesAsName: Bool, counter: (_ table: String, _ columns: [String]?) -> Counter) -> Scan {
+        var reader = Reader(scanner: scanner, index: start, zeroGivesNumber: zeroGivesNumber, readsDoubleQuotesAsName: readsDoubleQuotesAsName)
 
         do {
             return .plain(try reader.read(counter: counter))
@@ -44,12 +46,22 @@ struct PlainInsert: Equatable {
         let scanner: SQLScanner
         var index: Int
         let zeroGivesNumber: Bool
+        let readsDoubleQuotesAsName: Bool
 
         private var bytes: UnsafeBufferPointer<UInt8> { scanner.bytes }
 
         mutating func read(counter: (String, [String]?) -> Counter) throws(Stop) -> PlainInsert {
             try expect("INSERT")
             try skipSpace()
+
+            // INTO or IGNORE INTO.
+            let keepsFirstRow = try next() & 0xDF == UInt8(ascii: "G")
+
+            if keepsFirstRow {
+                try expect("IGNORE")
+                try skipSpace()
+            }
+
             try expect("INTO")
             try skipSpace()
 
@@ -96,7 +108,7 @@ struct PlainInsert: Equatable {
 
                 switch try current() {
                 case Byte.comma: index += 1
-                case Byte.semicolon: return PlainInsert(table: table, end: index + 1, letsServerNumber: letsServerNumber)
+                case Byte.semicolon: return PlainInsert(table: table, end: index + 1, letsServerNumber: letsServerNumber, keepsFirstRow: keepsFirstRow)
                 default: throw .other
                 }
             }
@@ -146,7 +158,7 @@ struct PlainInsert: Equatable {
                 return true
             }
 
-            let digits = bytes[range].drop { $0 == Byte.quote }.prefix { $0 != Byte.quote }
+            let digits = bytes[range].drop { $0 == Byte.quote || $0 == Byte.doubleQuote }.prefix { $0 != Byte.quote && $0 != Byte.doubleQuote }
 
             guard !digits.isEmpty else {
                 return true
@@ -160,6 +172,8 @@ struct PlainInsert: Equatable {
 
             switch byte {
             case Byte.quote:
+                try text()
+            case Byte.doubleQuote where !readsDoubleQuotesAsName:
                 try text()
             case Byte.plus, Byte.minus, Byte.period, UInt8(ascii: "0")...UInt8(ascii: "9"):
                 try number()
@@ -335,6 +349,14 @@ struct PlainInsert: Equatable {
             }
 
             return bytes[index]
+        }
+
+        private func next() throws(Stop) -> UInt8 {
+            guard index + 1 < bytes.count else {
+                throw .needsMore
+            }
+
+            return bytes[index + 1]
         }
 
         private mutating func skipSpace() throws(Stop) {

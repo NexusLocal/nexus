@@ -7,6 +7,7 @@ import Foundation
 public final class SQLLoader {
     private struct Mode {
         var readsBackslashAsText = false
+        var readsDoubleQuotesAsName = false
         var characterSet = "utf8mb4"
         var checksForeignKeys = true
         var zeroGivesNumber = true
@@ -58,7 +59,8 @@ public final class SQLLoader {
     private var restoredSettings: Set<String> = []
     private var namesCharacterSet = false
     private var usedDatabase: String?
-    private var isDumpOfTool = false
+    // The last line that the tool of this dump writes.
+    private var lastLine: String?
     private var hasLastLine = false
 
     public init(plan: SQLLoadPlan, descriptor: Int32) throws {
@@ -111,7 +113,7 @@ public final class SQLLoader {
         try input.readMore()
         try checkEncoding()
 
-        isDumpOfTool = DumpEnd.line(ofDumpWithStart: input.bytes.prefix(DumpEnd.startSize)) != nil
+        lastLine = DumpEnd.line(ofDumpWithStart: input.bytes.prefix(DumpEnd.startSize))
 
         while true {
             try queue?.check()
@@ -173,13 +175,27 @@ public final class SQLLoader {
             case .none:
                 return
             case .ends(let end):
-                hasLastLine = hasLastLine || bytes.starts(with: Array("-- \(DumpEnd.mysqlLine)".utf8))
+                noteLastLine(bytes)
                 input.drop(end)
             case .needsMore:
                 guard try input.readMore(max(SQLInput.step, input.count)) else {
                     throw SQLLoadFailure.incomplete("The file ends inside a comment.")
                 }
             }
+        }
+    }
+
+    // Duplicator can write a file for each table, and each one has the first and the last line.
+    private func noteLastLine(_ comment: UnsafeBufferPointer<UInt8>) {
+        guard lastLine == DumpEnd.duplicatorLine else {
+            hasLastLine = hasLastLine || comment.starts(with: Array("-- \(DumpEnd.mysqlLine)".utf8))
+            return
+        }
+
+        if comment.starts(with: Array("/* \(DumpEnd.duplicatorLine)".utf8)) {
+            hasLastLine = true
+        } else if comment.starts(with: Array(DumpEnd.duplicatorStart.utf8)) {
+            hasLastLine = false
         }
     }
 
@@ -255,11 +271,12 @@ public final class SQLLoader {
             throw SQLLoadFailure.incomplete("The file ends inside a procedure, a trigger or an event.")
         }
 
-        guard !isDumpOfTool || hasLastLine else {
-            throw SQLLoadFailure.incomplete(DumpEnd.missingText(DumpEnd.mysqlLine))
+        if let lastLine, !hasLastLine {
+            throw SQLLoadFailure.incomplete(DumpEnd.missingText(lastLine))
         }
 
-        if let name = savedSettings.subtracting(restoredSettings).sorted().first {
+        // Duplicator never sets its settings back.
+        if lastLine != DumpEnd.duplicatorLine, let name = savedSettings.subtracting(restoredSettings).sorted().first {
             throw SQLLoadFailure.incomplete("The file changes a setting and does not set it back: \(name).")
         }
 
@@ -277,7 +294,7 @@ public final class SQLLoader {
 
         while true {
             let bytes = input.bytes
-            let scan = PlainInsert.scan(scanner(bytes), from: 0, zeroGivesNumber: mode.zeroGivesNumber) { name, columns in
+            let scan = PlainInsert.scan(scanner(bytes), from: 0, zeroGivesNumber: mode.zeroGivesNumber, readsDoubleQuotesAsName: mode.readsDoubleQuotesAsName) { name, columns in
                 counter(of: name, columns: columns)
             }
 
@@ -307,7 +324,7 @@ public final class SQLLoader {
     }
 
     private func send(_ sql: [UInt8], _ insert: PlainInsert) throws {
-        try checkText(sql)
+        try checkText(sql, of: tables[insert.table.lowercased()])
 
         guard let queue else {
             return
@@ -323,7 +340,7 @@ public final class SQLLoader {
             return
         }
 
-        if insert.letsServerNumber, !table.needsOrder {
+        if insert.letsServerNumber || insert.keepsFirstRow, !table.needsOrder {
             try queue.wait(for: [table])
             table.needsOrder = true
         }
@@ -340,8 +357,9 @@ public final class SQLLoader {
         try queue.send([ClientSession.Statement(sql)], to: table, inOrder: table.needsOrder)
     }
 
-    private func checkText(_ sql: [UInt8]) throws {
-        guard !namesCharacterSet, mode.characterSet == "utf8mb4", String(validating: sql, as: UTF8.self) == nil else {
+    // Duplicator writes the raw bytes of a binary column into a text.
+    private func checkText(_ sql: [UInt8], of table: LoadTable? = nil) throws {
+        guard !namesCharacterSet, mode.characterSet == "utf8mb4", lastLine != DumpEnd.duplicatorLine || table?.hasBinaryColumn != true, String(validating: sql, as: UTF8.self) == nil else {
             return
         }
 
@@ -632,6 +650,7 @@ public final class SQLLoader {
         }
 
         mode.readsBackslashAsText = values[1].contains("NO_BACKSLASH_ESCAPES")
+        mode.readsDoubleQuotesAsName = values[1].contains("ANSI_QUOTES")
         mode.zeroGivesNumber = !values[1].contains("NO_AUTO_VALUE_ON_ZERO")
         mode.characterSet = values[2]
         // MySQL gives 0 and MariaDB gives OFF.
@@ -806,7 +825,9 @@ public final class SQLLoader {
             return false
         }
 
-        return input.contains(Array("INSERT INTO ".utf8) + name, after: plan.largeTable / 2, before: plan.largeTable + (2 << 20))
+        return ["INSERT INTO ", "INSERT IGNORE INTO "].contains { start in
+            input.contains(Array(start.utf8) + name, after: plan.largeTable / 2, before: plan.largeTable + (2 << 20))
+        }
     }
 
     private static let tableMark = "nexus-table|"
@@ -823,7 +844,7 @@ public final class SQLLoader {
             FROM information_schema.TABLES t WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\(name) AND TABLE_TYPE<>'VIEW'
             """
         let columns = """
-            SELECT CONCAT_WS('|','nexus-column',EXTRA,COLUMN_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\(name) ORDER BY ORDINAL_POSITION
+            SELECT CONCAT_WS('|','nexus-column',EXTRA,DATA_TYPE,COLUMN_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\(name) ORDER BY ORDINAL_POSITION
             """
         let statements = (sql.map { [ClientSession.Statement($0)] } ?? []) + [facts, columns].map { ClientSession.Statement($0) }
 
@@ -840,20 +861,27 @@ public final class SQLLoader {
         table.needsOrder = facts[1].lowercased() != "innodb" || facts[2] == "0"
         table.columns = []
         table.counter = nil
+        table.hasBinaryColumn = false
 
         for line in lines where line.hasPrefix(Self.columnMark) {
-            let values = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            let values = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
 
-            guard values.count == 3 else {
+            guard values.count == 4 else {
                 continue
             }
 
+            let name = values[3].lowercased()
+
             if values[1].lowercased().contains("auto_increment") {
-                table.counter = values[2].lowercased()
+                table.counter = name
             }
 
             if !values[1].uppercased().contains("INVISIBLE") {
-                table.columns.append(values[2].lowercased())
+                table.columns.append(name)
+            }
+
+            if ["binary", "blob"].contains(where: values[2].lowercased().hasSuffix) {
+                table.hasBinaryColumn = true
             }
         }
     }
