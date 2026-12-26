@@ -54,6 +54,8 @@ struct MySQLSwap: Sendable {
         let oldObjects: [SQLObject]
         let newObjects: [SQLObject]
         let lateTables: [LateTable]
+        // Only for an import that replaces some tables.
+        var movedKeys: [MySQLMovedKey]?
         // The old tables are in place again, and only the helper databases must go. Without them, the
         // server looks the same as after a complete swap.
         var isUndone: Bool?
@@ -126,6 +128,35 @@ struct MySQLSwap: Sendable {
                 throw RuntimeError.unsupported("Nexus cannot read the triggers and the routines of \(database). \(failure.text)")
             }
         }.value
+    }
+
+    // For a database that the client of the server loaded. A table with a trigger cannot move, and an event
+    // could run there.
+    func takeObjects(of database: String) async throws -> [SQLObject] {
+        let objects = try await objects(of: database)
+        let script = ObjectScript(objects)
+        let drops = script.names(of: .trigger).map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0))" } + script.names(of: .event).map { "DROP EVENT IF EXISTS \(SQLName.quoted($0))" }
+
+        if !drops.isEmpty {
+            try await client.query(drops.joined(separator: "; "), database: database)
+        }
+
+        return objects
+    }
+
+    // A view cannot take the name of a table that stays.
+    func checkViews(of objects: [SQLObject], live: String, replaced: [String]) async throws {
+        let views = Set(ObjectScript(objects).names(of: .view).map { $0.lowercased() })
+
+        guard !views.isEmpty else {
+            return
+        }
+
+        let leaving = Set(replaced.map { $0.lowercased() })
+
+        if let table = try await tables(of: live).first(where: { views.contains($0.lowercased()) && !leaving.contains($0.lowercased()) }) {
+            throw RuntimeError.unsupported("The file has a view with the name \(table), and \(live) has a table with that name. Remove or rename the table first.")
+        }
     }
 
     // The note must be on the disk before this. Returns a text about the objects that do not work.
@@ -243,17 +274,20 @@ struct MySQLSwap: Sendable {
             + going.filter { !late.contains($0) }.map { "\(Self.place(note.live, $0)) TO \(Self.place(note.old, $0))" }
             + new.filter { $0 != Self.mark && !late.contains($0) }.map { "\(Self.place(note.new, $0)) TO \(Self.place(note.live, $0))" }
             + ["\(Self.place(note.new, Self.mark)) TO \(Self.place(note.old, Self.mark))"]
-        let lateMoves = note.lateTables.flatMap { Self.moves(of: $0, leaves: $0.leaves, arrives: $0.arrives, note) }
+        let lateMoves = Self.moves(of: note.lateTables, note, leaves: \.leaves, arrives: \.arrives)
+        let keys = note.movedKeys ?? []
 
         var script = "SET SESSION lock_wait_timeout = \(lockSeconds);\n"
 
         if tools.kind == .mysql {
-            let locks = (going + views).map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) }
+            let ends = keys.map { Self.place($0.arrives ? note.live : $0.database, $0.arrives ? $0.parent : $0.table) }
+            let locks = (going + views).map { Self.place(note.live, $0) } + new.map { Self.place(note.new, $0) } + Set(ends).sorted()
             script += "LOCK TABLES \(locks.map { "\($0) WRITE" }.joined(separator: ", "));\n"
         }
 
         script += triggers.map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
         script += Self.rename(moves) + Self.rename(lateMoves)
+        script += Self.keyScript(keys.map { ($0, true) }, live: note.live)
 
         // finish makes the triggers again when this part does not run. So each one drops first.
         let again = arriving.names(of: .trigger).map { "DROP TRIGGER IF EXISTS \(SQLName.quoted($0));\n" }.joined()
@@ -264,9 +298,10 @@ struct MySQLSwap: Sendable {
         moves.isEmpty ? "" : "RENAME TABLE \(moves.joined(separator: ",\n"));\n"
     }
 
-    private static func moves(of table: LateTable, leaves: Bool, arrives: Bool, _ note: Note) -> [String] {
-        (leaves ? ["\(place(note.live, table.name)) TO \(place(note.old, table.name))"] : [])
-            + (arrives ? ["\(place(note.new, table.name)) TO \(place(note.live, table.name))"] : [])
+    // All tables leave before the first one arrives, because Orders can take the place of orders.
+    private static func moves(of tables: [LateTable], _ note: Note, leaves: (LateTable) -> Bool, arrives: (LateTable) -> Bool) -> [String] {
+        tables.filter(leaves).map { "\(place(note.live, $0.name)) TO \(place(note.old, $0.name))" }
+            + tables.filter(arrives).map { "\(place(note.new, $0.name)) TO \(place(note.live, $0.name))" }
     }
 
     func lateTables(live: String, new: String, onlyTables: [String]?) async throws -> [LateTable] {
@@ -305,14 +340,12 @@ struct MySQLSwap: Sendable {
         let new = Set(try await tables(of: note.new))
         let live = Set(try await tables(of: note.live))
 
-        let moves = note.lateTables.flatMap { table in
-            Self.moves(
-                of: table,
-                leaves: table.leaves && !old.contains(table.name) && live.contains(table.name),
-                arrives: table.arrives && new.contains(table.name),
-                note
-            )
-        }
+        let moves = Self.moves(
+            of: note.lateTables,
+            note,
+            leaves: { $0.leaves && !old.contains($0.name) && live.contains($0.name) },
+            arrives: { $0.arrives && new.contains($0.name) }
+        )
 
         if !moves.isEmpty {
             try await runScript([Data("SET SESSION lock_wait_timeout = \(lockSeconds);\n\(Self.rename(moves))".utf8)], in: note.live)
@@ -322,6 +355,12 @@ struct MySQLSwap: Sendable {
     // Everything after the move. It can run again after a stop.
     private func finish(_ note: Note) async throws -> String? {
         try await moveLateTables(note)
+
+        let keys = try await keyScript(note)
+
+        if !keys.isEmpty {
+            try await runScript([Data("SET SESSION lock_wait_timeout = \(lockSeconds);\n\(keys)".utf8)], in: note.live)
+        }
 
         let arriving = ObjectScript(note.newObjects)
         let leaving = ObjectScript(note.oldObjects)
@@ -372,7 +411,7 @@ struct MySQLSwap: Sendable {
 
     // MARK: What a database has
 
-    private static func place(_ database: String, _ table: String) -> String {
+    static func place(_ database: String, _ table: String) -> String {
         "\(SQLName.quoted(database)).\(SQLName.quoted(table))"
     }
 

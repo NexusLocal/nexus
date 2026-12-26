@@ -118,10 +118,19 @@ extension NexusEngine {
     // An import or a copy that replaces data has the reservation of the database already. It changes
     // nothing when this save fails.
     func saveBeforeReplacing(_ database: String, on server: DatabaseTarget, with source: String) async throws -> String {
-        let target = RestorePointTarget.server(server, database: database)
-        _ = try await inTurn(target) { try await self.save(target, name: nil, reason: .dumpImport(file: source), site: nil) }
+        _ = try await pointBeforeReplacing(database, on: server, with: source)
+        return Self.savedText(database)
+    }
 
-        return " Nexus saved a restore point of the old \(database) first."
+    func pointBeforeReplacing(_ database: String, on server: DatabaseTarget, with source: String) async throws -> RestorePointRecord {
+        let target = RestorePointTarget.server(server, database: database)
+        let saved = try await inTurn(target) { try await self.save(target, name: nil, reason: .dumpImport(file: source), site: nil) }
+
+        return try restorePoint(saved.point.id)
+    }
+
+    static func savedText(_ database: String) -> String {
+        " Nexus saved a restore point of the old \(database) first."
     }
 
     private func release(_ reserved: String?) {
@@ -459,13 +468,8 @@ extension NexusEngine {
             return try await runTask(.goBack(id: record.id, name: record.name, target: record.target), progress: progress, stopped: { "Going back stopped. Nothing changed in \(name)." }) { progress in
                 try await engine.goBackOrRecover(to: content, in: folder, id: helper, journal: journal, progress: progress)
             }
-        } catch let interrupted as WayBackInterrupted {
-            endJournal(helper, isOpen: true)
-
-            if case .server(let server, _) = record.target {
-                endInterruptedWorkLater(on: server)
-            }
-
+        } catch let interrupted as SwapInterrupted {
+            leaveOpen(helper, of: record.target)
             throw interrupted
         } catch {
             endJournal(helper)

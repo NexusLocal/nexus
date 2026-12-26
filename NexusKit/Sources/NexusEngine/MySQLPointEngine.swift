@@ -73,7 +73,7 @@ struct MySQLPointEngine: PointEngine {
         let new = HelperDatabase.name(.new, id: id)
         let load = MySQLLoad(command: command, tools: tools, client: client, work: work, keepsObjectsForLater: true)
 
-        let problem = try await replace(new: new, id: id, onlyTables: nil, settings: content.settings, journal: journal) {
+        let problem = try await replace(new: new, id: id, onlyItsTables: false, settings: content.settings, journal: journal) {
             try await swap.createDatabase(new, like: database)
 
             let watcher = DumpWatcher(progress: progress, namesTables: true)
@@ -96,16 +96,56 @@ struct MySQLPointEngine: PointEngine {
         return PointReturn(problem: problem)
     }
 
+    // An import that replaces only the tables of the file. The other tables stay. After an error, the
+    // database has its old state. loadCommand loads a file that the loader does not understand. Returns
+    // what the user must know.
+    func replaceTables(with reader: Command, loader: MySQLLoad, loadCommand: (String) -> Command, id: String, journal: URL, observer: () -> (@Sendable (Data) -> Void)?) async throws -> String? {
+        let new = HelperDatabase.name(.new, id: id)
+        var loader = loader
+        loader.keepsObjectsForLater = true
+        var changedValues: String?
+
+        let result = try await orRecover(id: id, journal: journal) {
+            let problem = try await replace(new: new, id: id, onlyItsTables: true, settings: [], journal: journal) {
+                try await swap.createDatabase(new, like: database)
+
+                switch try await loader.run(reader, into: new, observer: observer()) {
+                case .loaded(let report):
+                    changedValues = SQLLoadReport.notice(of: report.changedRows, server: tools.kind.displayName)
+                    return report.objects
+                case .notUnderstood:
+                    try await EmptyDatabase.make(new, settings: try await EmptyDatabase.settings(of: new, on: client), on: client)
+                    try await DumpEnd.pipe(reader, into: loadCommand(new), observer: observer())
+                    return try await swap.takeObjects(of: new)
+                }
+            }
+
+            return PointReturn(problem: problem)
+        }
+
+        let notices = [changedValues, result.problem].compactMap { $0 }
+        return notices.isEmpty ? nil : notices.joined(separator: " ")
+    }
+
     // Loads into a database next to the one of the user, and then puts the tables of it in place. After
     // an error, recover removes the new database.
-    func replace(new: String, id: String, onlyTables: [String]?, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
+    private func replace(new: String, id: String, onlyItsTables: Bool, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
         try await MySQLLoad.withLargePackets(client) {
-            try await loadAndSwap(new: new, id: id, onlyTables: onlyTables, settings: settings, journal: journal, load: load)
+            try await loadAndSwap(new: new, id: id, onlyItsTables: onlyItsTables, settings: settings, journal: journal, load: load)
         }
     }
 
-    private func loadAndSwap(new: String, id: String, onlyTables: [String]?, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
+    private func loadAndSwap(new: String, id: String, onlyItsTables: Bool, settings: [String], journal: URL, load: () async throws -> [SQLObject]) async throws -> String? {
         let objects = try await load()
+        let onlyTables = onlyItsTables ? try await swap.replacedTables(live: database, new: new) : nil
+        var movedKeys: [MySQLMovedKey]?
+
+        if let onlyTables {
+            try await swap.checkViews(of: objects, live: database, replaced: onlyTables)
+            let keys = try await swap.movedKeys(live: database, new: new, replaced: onlyTables)
+            try await swap.check(keys, live: database, new: new)
+            movedKeys = keys
+        }
 
         let note = MySQLSwap.Note(
             instance: tools.id,
@@ -116,7 +156,8 @@ struct MySQLPointEngine: PointEngine {
             settings: settings,
             oldObjects: try await swap.objects(of: database),
             newObjects: objects,
-            lateTables: try await swap.lateTables(live: database, new: new, onlyTables: onlyTables)
+            lateTables: try await swap.lateTables(live: database, new: new, onlyTables: onlyTables),
+            movedKeys: movedKeys
         )
         try Self.write(note, to: journal)
         try Task.checkCancellation()

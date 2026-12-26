@@ -13,10 +13,12 @@ struct PointJournal: Codable, Sendable, Equatable {
     enum Work: String, Codable, Sendable {
         case save
         case goBack = "go_back"
+        // An import that replaces only the tables of the file.
+        case replaceTables = "replace_tables"
     }
 
     let work: Work
-    // The point that the work saves or goes back to.
+    // The point that the work saves or goes back to, or the one that Nexus saved before the import.
     let record: RestorePointRecord
     // The size of the data before the way back.
     let databaseBytes: Int64?
@@ -55,6 +57,14 @@ extension NexusEngine {
 
         if !isOpen {
             try? FileManager.default.removeItem(at: journalFolder(id))
+        }
+    }
+
+    func leaveOpen(_ id: String, of target: RestorePointTarget) {
+        endJournal(id, isOpen: true)
+
+        if case .server(let server, _) = target {
+            endInterruptedWorkLater(on: server)
         }
     }
 
@@ -137,6 +147,11 @@ extension NexusEngine {
         defer { database.removeWork() }
 
         let result = try await database.engine.recover(from: folder, id: id)
+
+        if journal.work == .replaceTables {
+            let end = result == nil ? "has the data from before it" : "has the tables of the file"
+            activity?.write("import", ["The import into \(name) stopped in the middle. \(name) \(end).", result?.problem].compactMap(\.self).joined(separator: " "))
+        }
 
         guard journal.work == .goBack else {
             return

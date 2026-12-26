@@ -101,7 +101,20 @@ extension NexusEngine {
             try await client.checkForeignKeys(to: name)
         }
 
-        let savedText = exists ? try await saveBeforeReplacing(name, on: request.target, with: fileName) : ""
+        let total = await Self.sqlSize(of: file, container: container)
+        let replacer = plan.replacesTables ? importLoader(on: client, work: work) : nil
+
+        if replacer != nil {
+            try checkSpace(for: total ?? 0, at: paths.data, work: "The import")
+        }
+
+        let point = exists ? try await pointBeforeReplacing(name, on: request.target, with: fileName) : nil
+        let savedText = exists ? Self.savedText(name) : ""
+
+        if let replacer, let point, case .done(let notice) = try await replaceTables(plan, with: replacer, point: point, file: fileName, shownName: shownName, total: total) {
+            let message = "\(shownName) is loaded into \(name) on \(server). \(Self.replacedTablesText)"
+            return notice.map { .doneWithNotice(message: "\(message) \($0)\(savedText)") } ?? .done(message: message + savedText)
+        }
 
         if replacesDatabase {
             try await copier.drop(name)
@@ -115,7 +128,6 @@ extension NexusEngine {
 
         let load = plan
         let progress = TaskProgress()
-        let total = await Self.sqlSize(of: file, container: container)
         progress.update { $0.total = total }
 
         var changedText = ""
@@ -155,13 +167,67 @@ extension NexusEngine {
 
         let message = switch request.existing {
         case nil: "\(shownName) is loaded into the new database \(name) on \(server)."
-        case .replaceTables: "\(shownName) is loaded into \(name) on \(server). The tables of the dump replaced their old tables. The other tables stay as they were."
+        case .replaceTables: "\(shownName) is loaded into \(name) on \(server). \(Self.replacedTablesText)"
         case .replaceDatabase: "\(shownName) replaced the database \(name) on \(server)."
         }
         let notice = keptText + changedText
 
         return notice.isEmpty ? .done(message: message + savedText) : .doneWithNotice(message: message + notice + savedText)
     }
+
+    private static let replacedTablesText = "The tables of the dump replaced their old tables. The other tables stay as they were."
+
+    private enum TableReplacement {
+        case done(notice: String?)
+        // The file changes a table that it does not make, for example a file with only rows. Only the
+        // client of the server can load that, in the database itself. Nothing changed yet.
+        case needsTheDatabase
+    }
+
+    // MySQL and MariaDB: all tables of the file get in place at once. After an error or a stop, nothing
+    // changed.
+    private func replaceTables(_ plan: DumpLoad, with loader: MySQLLoad, point: RestorePointRecord, file: String, shownName: String, total: Int64?) async throws -> TableReplacement {
+        let name = plan.name
+        let client = loader.client
+        let engine = MySQLPointEngine(tools: loader.tools, client: client, database: name, command: loader.command, work: loader.work)
+        let helper = HelperDatabase.newID()
+        let journal = try startJournal(PointJournal(work: .replaceTables, record: point, databaseBytes: nil), id: helper)
+        let filter = Self.importFilter(prefix: nil, toMySQL: loader.tools.kind == .mysql)
+        let progress = TaskProgress()
+        progress.update { $0.total = total }
+
+        do {
+            let notice = try await runTask(.importDump(file: file, instance: loader.tools.id, name: name), progress: progress, stopped: {
+                "The import of \(shownName) stopped. \(name) did not change.\(Self.savedText(name))"
+            }) { progress in
+                try await engine.replaceTables(
+                    with: Self.reader(of: plan.file, container: plan.container, dump: plan.dump),
+                    loader: loader,
+                    loadCommand: { client.loadCommand(into: $0, filter: filter, session: Self.importSession) },
+                    id: helper,
+                    journal: journal
+                ) {
+                    ByteCount.observer { done in progress.update { $0.completed = done } }
+                }
+            }
+            endJournal(helper)
+            return .done(notice: notice)
+        } catch let interrupted as SwapInterrupted {
+            leaveOpen(helper, of: point.target)
+            throw interrupted
+        } catch let stopped as TaskStopped {
+            endJournal(helper)
+            throw stopped
+        } catch CommandError.failed(_, _, let output) where output.contains(Self.unknownTable) {
+            endJournal(helper)
+            return .needsTheDatabase
+        } catch {
+            endJournal(helper)
+            throw RuntimeError.unsupported("The dump did not load and \(name) did not change. \(ErrorText.plain(error))\(Self.savedText(name))")
+        }
+    }
+
+    private static let unknownTable = "ERROR 1146 "
 
     // nil for PostgreSQL. Without the program nexus of this build, the client of the server loads the
     // dump.

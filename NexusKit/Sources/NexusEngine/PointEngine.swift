@@ -67,12 +67,12 @@ struct PointReturn: Sendable, Equatable {
     var undo: PointContent?
 }
 
-// The server went away during the last steps, so the way back is neither complete nor undone.
-struct WayBackInterrupted: Error, CustomStringConvertible {
+// The server went away during the last steps, so the way back or the import is neither complete nor undone.
+struct SwapInterrupted: Error, CustomStringConvertible {
     let reason: String
 
     var description: String {
-        "The database server stopped in the middle of the way back. Nexus completes or undoes it when the server runs again. \(reason)"
+        "The database server stopped before Nexus was done. Nexus completes or undoes this when the server runs again. \(reason)"
     }
 }
 
@@ -85,15 +85,21 @@ extension PointEngine {
 
     func hasStopped(since begin: ContinuousClock.Instant) async -> Bool { false }
 
-    // After an error, the database has its old state or the new one, and never a part of both.
     func goBackOrRecover(to content: PointContent, in folder: URL, id: String, journal: URL, progress: TaskProgress) async throws -> PointReturn {
+        try await orRecover(id: id, journal: journal) {
+            try await goBack(to: content, in: folder, id: id, journal: journal, progress: progress)
+        }
+    }
+
+    // After an error, the database has its old state or the new one, and never a part of both.
+    func orRecover(id: String, journal: URL, _ work: () async throws -> PointReturn) async throws -> PointReturn {
         let begin = ContinuousClock.now
 
         do {
-            return try await goBack(to: content, in: folder, id: id, journal: journal, progress: progress)
+            return try await work()
         } catch {
             guard await !Task(operation: { await hasStopped(since: begin) }).value else {
-                throw WayBackInterrupted(reason: ErrorText.plain(error))
+                throw SwapInterrupted(reason: ErrorText.plain(error))
             }
 
             // A stopped task stops each program that it starts. So the recovery has a task of its own.
@@ -103,7 +109,7 @@ extension PointEngine {
             case .success(nil):
                 throw error
             case .failure:
-                throw WayBackInterrupted(reason: ErrorText.plain(error))
+                throw SwapInterrupted(reason: ErrorText.plain(error))
             }
         }
     }
