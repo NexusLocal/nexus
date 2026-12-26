@@ -173,6 +173,12 @@ extension NexusEngine {
         let secret = paths.run.appending(path: ".\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: secret) }
 
+        // The servers delete the temporary tables of the running servers in a shared folder.
+        let temporaryFolder = paths.run.appending(path: ".\(UUID().uuidString).tmp", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: temporaryFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: temporaryFolder) }
+
+        let environment = ["TMPDIR": temporaryFolder.path(percentEncoded: false)]
         let datadir = folder.path(percentEncoded: false)
 
         switch tools.kind {
@@ -187,6 +193,7 @@ extension NexusEngine {
                     "--initialize-insecure",
                     "--init-file=\(secret.path(percentEncoded: false))",
                 ],
+                environment: environment,
                 workingDirectory: tools.runtime.folder
             ))
         case .mariadb:
@@ -203,6 +210,7 @@ extension NexusEngine {
                     "--skip-test-db",
                     "--extra-file=\(secret.path(percentEncoded: false))",
                 ],
+                environment: environment,
                 workingDirectory: tools.runtime.folder
             ))
         case .postgresql:

@@ -339,6 +339,10 @@ public actor ProcessSupervisor {
         let definition = managed.definition
         let log = try LogFile.openForAppending(definition.logFile)
 
+        if let temporaryFolder = definition.environment["TMPDIR"] {
+            try FileManager.default.createDirectory(atPath: temporaryFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+
         let process = Process()
         process.executableURL = definition.executable
         process.arguments = definition.arguments

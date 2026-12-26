@@ -426,6 +426,7 @@ extension NexusEngine {
             "--no-defaults",
             "--basedir=\(tools.runtime.folder.path(percentEncoded: false))",
             "--datadir=\(data.path(percentEncoded: false))",
+            "--tmpdir=\(work.path(percentEncoded: false))",
             "--socket=\(socket)",
             "--pid-file=\(work.appending(path: "m.pid").path(percentEncoded: false))",
             "--log-error=\(work.appending(path: "error.log").path(percentEncoded: false))",

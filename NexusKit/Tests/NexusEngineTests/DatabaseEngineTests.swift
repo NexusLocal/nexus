@@ -261,6 +261,8 @@ extension NexusEngineTests {
         #expect(mysql?.arguments.contains("--datadir=/Nexus/data/mysql-8.4/") == true)
         #expect(mysql?.arguments.contains("--socket=/Nexus/run/mysql-8.4.sock") == true)
         #expect(mysql?.arguments.contains("--mysqlx=OFF") == true)
+        #expect(mysql?.environment["TMPDIR"] == "/Nexus/run/mysql-8.4.tmp")
+        #expect(mariadb?.environment["TMPDIR"] == "/Nexus/run/mariadb-11.4.tmp")
         #expect(mariadb?.executable.path(percentEncoded: false) == "/Nexus/runtimes/mariadb/11.4/bin/mariadbd")
         #expect(mariadb?.arguments.contains("--mysqlx=OFF") == false)
         #expect(postgresql?.arguments.contains("listen_addresses=127.0.0.1") == true)

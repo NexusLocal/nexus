@@ -58,6 +58,11 @@ extension NexusEngineTests {
 
             let before = await engine.handle(.databaseSizes(instance: id))
             _ = try? await client(.newInstance).query("CREATE DATABASE nexus_test")
+
+            if tools.kind.usesMySQLProtocol {
+                #expect(try await client(.newInstance).query("SELECT @@tmpdir") == paths.run.appending(path: "\(id).tmp").path(percentEncoded: false))
+            }
+
             let after = await engine.handle(.databaseSizes(instance: id))
             let changed = await engine.handle(.setAccount(instance: id, account: DatabaseAccount(user: "nexus", password: "s3cret'pw")))
             let newAccountWorks = try? await client(DatabaseAccount(user: "nexus", password: "s3cret'pw")).query("SELECT 1")

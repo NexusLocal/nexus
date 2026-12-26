@@ -292,12 +292,17 @@ public struct ServiceCatalog: Sendable {
             arguments += ["--mysqlx=OFF", "--skip-log-bin"]
         }
 
+        // At its start, a server deletes each temporary table in its TMPDIR, also those of other
+        // servers. So a query of one instance failed when another one started. A tmpdir in the
+        // configuration of the user wins over this folder.
+        let temporaryFolder = socket.deletingPathExtension().appendingPathExtension("tmp").path(percentEncoded: false)
+
         return ServiceDefinition(
             id: id,
             displayName: displayName,
             executable: runtime.folder.appending(path: kind == .mysql ? "bin/mysqld" : "bin/mariadbd"),
             arguments: arguments + extra,
-            environment: environment,
+            environment: environment.merging(["TMPDIR": temporaryFolder]) { _, own in own },
             workingDirectory: data,
             ports: [port],
             logFile: logFile,

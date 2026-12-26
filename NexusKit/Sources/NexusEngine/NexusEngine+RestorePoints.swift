@@ -374,6 +374,12 @@ extension NexusEngine {
             throw RuntimeError.unsupported("\(tools.id) has no database server.")
         }
 
+        defer {
+            if let temporaryFolder = definition.environment["TMPDIR"] {
+                try? FileManager.default.removeItem(atPath: temporaryFolder)
+            }
+        }
+
         let server = ProcessSupervisor()
         try await server.start(definition)
 
