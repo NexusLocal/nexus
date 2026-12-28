@@ -1,8 +1,9 @@
 #!/bin/bash
 # Gives a published release to Homebrew: it writes the recipe and the README of Config/Homebrew
-# into the repository NexusLocal/homebrew-tap. Config/release.sh runs it as its last step.
+# and .github/SECURITY.md into the repository NexusLocal/homebrew-tap, which accepts only signed
+# commits. Config/release.sh runs it as its last step.
 # Usage: Config/homebrew.sh 1.6.0
-# Add --test to write and check the files and push nothing.
+# Add --test to write and check the files, sign a commit in a temporary folder and push nothing.
 
 set -euo pipefail
 
@@ -18,6 +19,13 @@ if [ -n "$MODE" ] && [ "$MODE" != "--test" ]; then
     exit 1
 fi
 
+EMAIL="$(git -C "$ROOT" config user.email)"
+SIGNING_KEY="$(git -C "$ROOT" config --type=path user.signingkey)" || {
+    echo "This repository has no SSH key for signed commits. Set user.signingkey."
+    exit 1
+}
+echo "$EMAIL $(cat "$SIGNING_KEY")" > "$WORK/signers"
+
 # The checksum of the file that a user downloads, not of the file on this Mac.
 curl -fsSL -o "$WORK/Nexus.dmg" "https://github.com/NexusLocal/nexus/releases/download/v$VERSION/Nexus.dmg"
 CHECKSUM="$(shasum -a 256 "$WORK/Nexus.dmg" | cut -d' ' -f1)"
@@ -29,8 +37,9 @@ else
     git clone -q "$(git -C "$ROOT" remote get-url origin | sed 's|/nexus\.git$|/homebrew-tap.git|')" "$WORK/tap"
 fi
 
-mkdir -p "$WORK/tap/Casks"
+mkdir -p "$WORK/tap/Casks" "$WORK/tap/.github"
 cp "$ROOT/Config/Homebrew/README.md" "$WORK/tap/README.md"
+cp "$ROOT/.github/SECURITY.md" "$WORK/tap/.github/SECURITY.md"
 sed -e "s/^  version \"0\.0\.0\"$/  version \"$VERSION\"/" \
     -e "s/^  sha256 \"0*\"$/  sha256 \"$CHECKSUM\"/" \
     "$ROOT/Config/Homebrew/nexus-app.rb" > "$RECIPE"
@@ -38,12 +47,6 @@ sed -e "s/^  version \"0\.0\.0\"$/  version \"$VERSION\"/" \
 grep -qx "  version \"$VERSION\"" "$RECIPE"
 grep -qx "  sha256 \"$CHECKSUM\"" "$RECIPE"
 brew style "$RECIPE"
-
-if [ "$MODE" = "--test" ]; then
-    cat "$RECIPE"
-    echo "Nothing is pushed."
-    exit 0
-fi
 
 git -C "$WORK/tap" add -A
 
@@ -54,7 +57,17 @@ fi
 
 git -C "$WORK/tap" \
     -c user.name="$(git -C "$ROOT" config user.name)" \
-    -c user.email="$(git -C "$ROOT" config user.email)" \
-    commit -q -m "Nexus $VERSION"
+    -c user.email="$EMAIL" \
+    -c gpg.format=ssh \
+    -c user.signingkey="$SIGNING_KEY" \
+    commit -q -S -m "Nexus $VERSION"
+git -C "$WORK/tap" -c gpg.ssh.allowedSignersFile="$WORK/signers" verify-commit HEAD
+
+if [ "$MODE" = "--test" ]; then
+    cat "$RECIPE"
+    echo "Nothing is pushed."
+    exit 0
+fi
+
 git -C "$WORK/tap" push -q origin HEAD:main
 echo "Homebrew has Nexus $VERSION: brew install --cask nexuslocal/tap/nexus-app"
