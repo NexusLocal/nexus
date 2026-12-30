@@ -658,7 +658,7 @@
 				INFOPLIST_FILE = "Config/Nexus-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "$(NEXUS_APP_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright 2026 Rood Fruit B.V.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright 2026 Rood Fruit";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(NEXUS_BUNDLE_ID)";
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
@@ -681,7 +681,7 @@
 				INFOPLIST_FILE = "Config/Nexus-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "$(NEXUS_APP_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright 2026 Rood Fruit B.V.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright 2026 Rood Fruit";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(NEXUS_BUNDLE_ID)";
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
