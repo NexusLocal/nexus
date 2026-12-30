@@ -2961,9 +2961,37 @@ extension NexusEngineTests {
         try await settle(engine)
         #expect(await engine.stateStore.current().worktrees[key] == record)
 
+        try FileManager.default.createDirectory(at: sites, withIntermediateDirectories: true)
+        try await settle(engine)
+        #expect(await engine.stateStore.current().worktrees[key] == record)
+
+        try FileManager.default.removeItem(at: disk)
         try FileManager.default.moveItem(at: away, to: disk)
         try await settle(engine)
         #expect(await workspaces(engine).map(\.name) == ["fix"])
+    }
+
+    @Test func aDeletedProjectInAParkedFolderEndsItsWorkspaces() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sites = root.appending(path: "sites", directoryHint: .isDirectory)
+        let shop = try await repository(in: sites)
+        let worktree = shop.appending(path: ".worktrees/fix", directoryHint: .isDirectory)
+        let key = RealPath.of(shop)
+        try FileManager.default.createDirectory(at: sites.appending(path: "blog"), withIntermediateDirectories: true)
+        var state = EngineState()
+        state.parked = [ParkedFolder(folder: sites, php: "8.4")]
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        try await settle(engine)
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await settle(engine)
+        #expect(await engine.stateStore.current().worktrees[key]?.workspaces.count == 1)
+
+        try FileManager.default.removeItem(at: shop)
+        try await settle(engine)
+
+        #expect(await engine.stateStore.current().worktrees[key] == nil)
     }
 
     @Test func aRecordStaysWhileASiteBehindABrokenLinkCanComeBack() throws {
@@ -2989,6 +3017,9 @@ extension NexusEngineTests {
         #expect(!NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [], records: records))
 
         try fileManager.removeItem(at: link)
+        #expect(NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [parked], records: records))
+
+        try fileManager.createDirectory(at: sites.appending(path: "blog"), withIntermediateDirectories: true)
         #expect(!NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [parked], records: records))
         #expect(!NexusEngine.siteCanComeBack(toRecord: RealPath.of(blog), added: [], parked: [], records: records))
     }

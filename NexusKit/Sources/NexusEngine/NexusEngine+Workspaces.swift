@@ -420,11 +420,10 @@ extension NexusEngine {
 
     // A site whose worktrees git cannot list keeps what it has. Only a list from git can remove
     // a workspace (D53). A site that went away takes its record with it. A folder that does not
-    // exist now keeps its record while its site can still come back. Two
-    // sites can share a project and so one record. A worktree of that project gets a workspace
-    // when the setting of one of these sites is on. A site without a repository gets an empty
-    // record. So a worktree after a later git init counts as new. Returns nil when nexusd cannot
-    // store the change.
+    // exist now keeps its record while its site can still come back. Two sites can share a project
+    // and so one record. A worktree of that project gets a workspace when the setting of one of
+    // these sites is on. A site without a repository gets an empty record. So a worktree after a
+    // later git init counts as new. Returns nil when nexusd cannot store the change.
     private func reconcileWorktrees() async -> WorktreeChange? {
         let state = await stateStore.current()
         let sites = resolvedSites(state).map(\.site)
@@ -489,23 +488,20 @@ extension NexusEngine {
             return false
         }
 
-        let isInParkedFolder = parked.map { RealPath.of($0.folder) }.contains { folder in
-            RealPath.contains(folder, key) || !folderExists(folder) || holdsBrokenLink(folder)
-        }
-
-        return isInParkedFolder || added.contains { site in
+        return parked.contains { waitsForDisk($0) } || added.contains { site in
             let hasNoFolder = !folderExists(site.folder.path(percentEncoded: false))
             return hasNoFolder && records[ProjectFolder.workspaceKey(of: site)]?.workspaces.isEmpty != false
         }
     }
 
-    private static func holdsBrokenLink(_ folder: String) -> Bool {
+    // A disk image can have a parked folder as its mount point. Without the image that folder is
+    // empty. A parked folder can also hold a symbolic link to a project on another disk.
+    private static func waitsForDisk(_ parked: ParkedFolder) -> Bool {
         let fileManager = FileManager.default
-        let names = (try? fileManager.contentsOfDirectory(atPath: folder)) ?? []
+        let folder = RealPath.of(parked.folder)
+        let names = ((try? fileManager.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }
 
-        return names.map { "\(folder)/\($0)" }.contains { path in
-            (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil && !fileManager.fileExists(atPath: path)
-        }
+        return names.isEmpty || names.contains { !fileManager.fileExists(atPath: "\(folder)/\($0)") }
     }
 
     private static func folderExists(_ path: String) -> Bool {
