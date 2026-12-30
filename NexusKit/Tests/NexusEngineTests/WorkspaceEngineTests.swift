@@ -4471,7 +4471,10 @@ extension NexusEngineTests {
         let (shop, engine, worktree) = try await redisApplication(in: root, port: freePort())
         let indexes = Dictionary(uniqueKeysWithValues: (16..<ServiceCatalog.redisDatabaseCount).map { ("KEY_\($0)", $0) })
         let other = Workspace(name: "other", worktree: "/nexus-missing/other", folder: "/nexus-missing/other", state: .ready, redisIndexes: indexes)
-        try await engine.stateStore.update { $0.worktrees["/nexus-missing"] = SiteWorktrees(workspaces: [other]) }
+        try await engine.stateStore.update { state in
+            state.sites.append(Site(host: "other.test", folder: URL(filePath: "/nexus-missing", directoryHint: .isDirectory), php: "8.4"))
+            state.worktrees["/nexus-missing"] = SiteWorktrees(workspaces: [other])
+        }
 
         try await whileRunning(engine) {
             try await settle(engine)
@@ -6106,7 +6109,7 @@ extension NexusEngineTests {
         }
     }
 
-    @Test func aFolderThatDoesNotExistKeepsItsWorkspaceRecord() async throws {
+    @Test func aSiteWhoseFolderDoesNotExistKeepsItsWorkspaceRecord() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let shop = try await repository(in: root)
@@ -6114,7 +6117,10 @@ extension NexusEngineTests {
         let store = await engine.stateStore
         let record = SiteWorktrees(workspaces: [Workspace(name: "fix", worktree: "/nexus/no/such/fix", folder: "/nexus/no/such/fix")])
 
-        try await store.update { $0.worktrees["/nexus/no/such/shop"] = record }
+        try await store.update { state in
+            state.sites.append(Site(host: "away.test", folder: URL(filePath: "/nexus/no/such/shop", directoryHint: .isDirectory), php: "8.4"))
+            state.worktrees["/nexus/no/such/shop"] = record
+        }
         try await settle(engine)
 
         #expect(await store.current().worktrees["/nexus/no/such/shop"] == record)
