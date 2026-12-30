@@ -2913,6 +2913,86 @@ extension NexusEngineTests {
         }
     }
 
+    @Test func aRemovedSiteWhoseFolderIsGoneEndsItsWorkspaces() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shop = try await repository(in: root)
+        let engine = try await engineWithProcesses(["exec sleep 300"], root: root, shop: shop)
+        let worktree = shop.appending(path: ".worktrees/fix", directoryHint: .isDirectory)
+        let key = RealPath.of(shop)
+
+        try await whileRunning(engine) {
+            try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+            try await settle(engine)
+            #expect(await runningProcesses(engine).count == 1)
+
+            try FileManager.default.removeItem(at: shop)
+            try await settle(engine)
+            #expect(await engine.stateStore.current().worktrees[key]?.workspaces.count == 1)
+
+            _ = await engine.handle(.removeSite(host: "shop.test"))
+            try await settle(engine)
+
+            #expect(await engine.stateStore.current().worktrees[key] == nil)
+            #expect(await runningProcesses(engine).isEmpty)
+        }
+    }
+
+    @Test func aParkedSiteOnADiskThatIsNotConnectedKeepsItsWorkspaces() async throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = root.appending(path: "disk", directoryHint: .isDirectory)
+        let away = root.appending(path: "away", directoryHint: .isDirectory)
+        let sites = disk.appending(path: "sites", directoryHint: .isDirectory)
+        let shop = try await repository(in: sites)
+        let worktree = shop.appending(path: ".worktrees/fix", directoryHint: .isDirectory)
+        let key = RealPath.of(shop)
+        var state = EngineState()
+        state.parked = [ParkedFolder(folder: sites, php: "8.4")]
+        let engine = try makeSiteEngine(root: root, state: state)
+
+        try await settle(engine)
+        try await git("worktree", "add", "-q", "-b", "fix", worktree.path(percentEncoded: false), in: shop)
+        try await settle(engine)
+        let record = await engine.stateStore.current().worktrees[key]
+        #expect(record?.workspaces.count == 1)
+
+        try FileManager.default.moveItem(at: disk, to: away)
+        try await settle(engine)
+        #expect(await engine.stateStore.current().worktrees[key] == record)
+
+        try FileManager.default.moveItem(at: away, to: disk)
+        try await settle(engine)
+        #expect(await workspaces(engine).map(\.name) == ["fix"])
+    }
+
+    @Test func aRecordStaysWhileASiteBehindABrokenLinkCanComeBack() throws {
+        let root = shortTemporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = FileManager.default
+        let sites = root.appending(path: "sites", directoryHint: .isDirectory)
+        let blog = root.appending(path: "blog", directoryHint: .isDirectory)
+        let link = sites.appending(path: "shop", directoryHint: .notDirectory)
+        try fileManager.createDirectory(at: sites, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: blog, withIntermediateDirectories: true)
+        try fileManager.createSymbolicLink(atPath: link.path(percentEncoded: false), withDestinationPath: "/Volumes/Nexus test/shop")
+        let key = "/Volumes/Nexus test/shop"
+        let records = [key: SiteWorktrees(workspaces: [Workspace(name: "fix", worktree: "\(key)/fix", folder: "\(key)/fix")])]
+        let linked = Site(host: "shop.test", folder: link, php: "8.4")
+        let other = Site(host: "blog.test", folder: blog, php: "8.4")
+        let parked = ParkedFolder(folder: sites, php: "8.4")
+        let missing = ParkedFolder(folder: root.appending(path: "gone", directoryHint: .isDirectory), php: "8.4")
+
+        #expect(NexusEngine.siteCanComeBack(toRecord: key, added: [other, linked], parked: [], records: records))
+        #expect(NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [parked], records: records))
+        #expect(NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [missing], records: records))
+        #expect(!NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [], records: records))
+
+        try fileManager.removeItem(at: link)
+        #expect(!NexusEngine.siteCanComeBack(toRecord: key, added: [other], parked: [parked], records: records))
+        #expect(!NexusEngine.siteCanComeBack(toRecord: RealPath.of(blog), added: [], parked: [], records: records))
+    }
+
     @Test func aWorkspaceKeepsAPortThatItsListLost() async throws {
         let root = shortTemporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

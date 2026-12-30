@@ -420,13 +420,14 @@ extension NexusEngine {
 
     // A site whose worktrees git cannot list keeps what it has. Only a list from git can remove
     // a workspace (D53). A site that went away takes its record with it. A folder that does not
-    // exist now keeps its record, because a disk that is not connected also removes the site. Two
+    // exist now keeps its record while its site can still come back. Two
     // sites can share a project and so one record. A worktree of that project gets a workspace
     // when the setting of one of these sites is on. A site without a repository gets an empty
     // record. So a worktree after a later git init counts as new. Returns nil when nexusd cannot
     // store the change.
     private func reconcileWorktrees() async -> WorktreeChange? {
-        let sites = resolvedSites(await stateStore.current()).map(\.site)
+        let state = await stateStore.current()
+        let sites = resolvedSites(state).map(\.site)
         let sitesOfRecord = Dictionary(grouping: sites, by: ProjectFolder.workspaceKey(of:))
         let projects = Set(sites.map(ProjectFolder.projectFolder(of:)))
         let repositories = sitesOfRecord.compactMapValues { $0.firstNonNil(ProjectFolder.repository(of:)) }
@@ -451,7 +452,7 @@ extension NexusEngine {
 
         return try? await stateStore.updateWorktrees { known in
             var worktrees = known.filter { key, _ in
-                sitesOfRecord[key] != nil || !FileManager.default.fileExists(atPath: key)
+                sitesOfRecord[key] != nil || Self.siteCanComeBack(toRecord: key, added: state.sites, parked: state.parked, records: known)
             }
 
             for (key, sites) in sitesOfRecord {
@@ -476,6 +477,39 @@ extension NexusEngine {
 
             return worktrees
         }
+    }
+
+    // A disk that is not connected removes the folder of a record, and also the sites of a parked
+    // folder. The path of an added site on that disk can have a symbolic link that Nexus cannot
+    // follow now. The site then has another key without workspaces. So the record stays while one of
+    // these can be its site. Without such a site, nothing shows the workspaces of the record, and
+    // their database servers would run for ever.
+    static func siteCanComeBack(toRecord key: String, added: [Site], parked: [ParkedFolder], records: [String: SiteWorktrees]) -> Bool {
+        guard !folderExists(key) else {
+            return false
+        }
+
+        let isInParkedFolder = parked.map { RealPath.of($0.folder) }.contains { folder in
+            RealPath.contains(folder, key) || !folderExists(folder) || holdsBrokenLink(folder)
+        }
+
+        return isInParkedFolder || added.contains { site in
+            let hasNoFolder = !folderExists(site.folder.path(percentEncoded: false))
+            return hasNoFolder && records[ProjectFolder.workspaceKey(of: site)]?.workspaces.isEmpty != false
+        }
+    }
+
+    private static func holdsBrokenLink(_ folder: String) -> Bool {
+        let fileManager = FileManager.default
+        let names = (try? fileManager.contentsOfDirectory(atPath: folder)) ?? []
+
+        return names.map { "\(folder)/\($0)" }.contains { path in
+            (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil && !fileManager.fileExists(atPath: path)
+        }
+    }
+
+    private static func folderExists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
     }
 
     // A repository that git cannot read has no entry.
